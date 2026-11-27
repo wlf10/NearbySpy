@@ -107,14 +107,80 @@ class PeerAskAnswerTests(unittest.TestCase):
         self.assertEqual(["B", "A", "C"], [str(r["name"]) for r in self.rows()])
 
     def test_answer_is_capped_at_ask_rows(self):
+        # Потолок ответа — ASK_ROWS, и он поднят до 300 (27.11.2026): 15
+        # считалось под СТАРЫЙ транспорт, где ответ уходил в канал чата и его
+        # видели живые люди. С 1.6.5 ответ идёт аддон-сообщением.
+        self.assertEqual(300, self.globals["NSP_CONST"]["ASK_ROWS"])
         for i in range(20):
             self.add_player(f"P{i:02d}-Home", NOW - 10 - i)
         self.request_from_peer(60)
         self.lua.execute("TestClock = TestClock + 1")
         self.answer()
-        self.assertEqual(15, len(self.rows()))
+        self.assertEqual(20, len(self.rows()))
         # отдаём САМЫЕ свежие, а не первые попавшиеся
         self.assertEqual("P00", str(self.rows()[0]["name"]))
+
+    def test_answer_stops_at_three_hundred_rows(self):
+        # Верхняя граница нового потолка проверяется по факту, а не по чтению
+        # константы: 305 своих встреч → в ответ встают ровно 300.
+        for i in range(305):
+            self.add_player(f"Q{i:03d}-Home", NOW - 10 - i)
+        self.request_from_peer(60)
+        self.lua.execute("TestClock = TestClock + 1")
+        self.answer()
+        self.assertEqual(300, len(self.rows()))
+        self.assertEqual("Q000", str(self.rows()[0]["name"]))
+
+    def test_answer_rows_do_not_evict_live_encounters(self):
+        # Ответ встаёт в очередь ЗАЛПОМ: при общем потолке 60 он упёрся бы в
+        # лимит на 60-й строке, а живые встречи вытеснили бы его из очереди.
+        # Два потолка (PEER_QUEUE_MAX / NSP_CONST.PEER_ANSWER_MAX) держат их
+        # раздельно: ответ не вытесняет встречи и не вытесняется ими.
+        queue_new = self.globals["QueuePeerNew"]
+        for i in range(100):
+            self.add_player(f"A{i:03d}-Home", NOW - 10 - i)
+        # Запрос — ПЕРВЫМ: request_from_peer чистит очередь (в ней остаётся
+        # наш собственный Q1), поэтому живые встречи встают после него.
+        self.request_from_peer(60)
+        for i in range(50):
+            queue_new(self.db, self.lua.table_from({
+                "key": f"live{i:02d}", "name": f"L{i:02d}",
+                "realm": "TestRealm PvP", "class": "MAGE", "level": 60,
+                "race": "Human", "faction": "Alliance",
+                "zone": "TestZone", "zoneId": 12, "observedAt": NOW - 5,
+            }))
+        self.assertEqual(50, len(self.queue))
+        self.lua.execute("TestClock = TestClock + 1")
+        self.answer()
+        answers = [it for it in self.rows() if it["ans"] is not None]
+        live = [it for it in self.rows() if it["ans"] is None]
+        self.assertEqual(100, len(answers))
+        # ни одна живая встреча не отдана за место ответу
+        self.assertEqual(50, len(live))
+        self.assertEqual(0, self.stats["askDroppedRows"] or 0)
+
+    def test_live_encounters_keep_their_own_cap(self):
+        # Обратная сторона: 100 ответов в очереди не отменяют потолок живых
+        # встреч. Он остаётся 60, иначе /who-скан на 50 человек и 300 строк
+        # ответа мешали бы друг другу без предела.
+        queue_new = self.globals["QueuePeerNew"]
+        for i in range(100):
+            self.add_player(f"W{i:03d}-Home", NOW - 10 - i)
+        self.request_from_peer(60)
+        self.lua.execute("TestClock = TestClock + 1")
+        self.answer()
+        self.assertEqual(100, len(self.rows()))
+        for i in range(80):
+            queue_new(self.db, self.lua.table_from({
+                "key": f"live{i:02d}", "name": f"L{i:02d}",
+                "realm": "TestRealm PvP", "class": "MAGE", "level": 60,
+                "race": "Human", "faction": "Alliance",
+                "zone": "TestZone", "zoneId": 12, "observedAt": NOW - 5,
+            }))
+        live = [it for it in self.rows() if it["ans"] is None]
+        answers = [it for it in self.rows() if it["ans"] is not None]
+        self.assertEqual(60, len(live))
+        self.assertEqual(100, len(answers))
 
     def test_coordinates_are_never_sent(self):
         self.add_player("Coord-Home", NOW - 60, x=0.4, y=0.6)

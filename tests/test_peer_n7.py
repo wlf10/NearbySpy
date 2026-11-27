@@ -63,6 +63,18 @@ PEER_PROTO = "N7"
 PEER_BATCH_SEP = ","
 PEER_TAIL_SEP = "~"
 PEER_QUEUE_MAX, PEER_TTL = 60, 600
+
+-- Два потолка очереди (27.11.2026): QueuePeerNew спрашивает у PeerQueueCounts,
+-- сколько в очереди рядовых записей и сколько ответов на запрос. Здесь —
+-- настоящая реализация поверх локальной peerQueue харнесса.
+function PeerQueueCounts()
+    local ordinary, answers = 0, 0
+    for i = 1, #peerQueue do
+        if peerQueue[i].ans then answers = answers + 1 else ordinary = ordinary + 1 end
+    end
+    return ordinary, answers
+end
+
 PEER_GAP, PEER_GAP_BUSY, PEER_BUSY_LEN = 0, 0, 999
 PEER_PAYLOAD_MAX = 240
 PEER_BATCH_MAX = 5
