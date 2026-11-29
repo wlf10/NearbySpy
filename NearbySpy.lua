@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.7.0
+    NearbySpy 1.8.0
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -1315,6 +1315,58 @@ function NspMigrateRecords(db)
     return converted, attached
 end
 
+-- NspEvict(db, cap) — вытеснить САМЫЕ СТАРЫЕ записи, чтобы база не упёрлась в
+-- потолок констант Lua при загрузке SavedVariables (30.11.2026).
+--
+-- Зачем: 29.11.2026 файл перестал читаться (`constant table overflow`), и аддон
+-- записал поверх него пустую базу — 59 375 записей в ноль, молча. Предел чанка
+-- ~65 тыс. записей; держим 10 000 (NSP_CONST.REC_CAP).
+--
+-- Амортизация: зовётся из UpsertPlayer только когда записей стало больше
+-- cap + REC_EVICT_SLACK, и режет сразу до cap. Сортировать 10 тыс. записей на
+-- каждое вписывание бессмысленно — встреча одна, а работа на пол-базы.
+--
+-- Возраст — по ЭФФЕКТИВНОМУ времени (своя встреча ИЛИ время пакета канала):
+-- запись, известная только из обмена, не имеет lastSeen и при сортировке по нему
+-- выглядела бы древнее всех и вылетала бы первой, хотя она свежая.
+function NspEvict(db, cap)
+    cap = tonumber(cap) or (type(NSP_CONST) == "table" and NSP_CONST.REC_CAP) or 0
+    if cap <= 0 or type(db) ~= "table" or type(db.players) ~= "table" then return 0, 0 end
+    local keys, n = {}, 0
+    for k, p in pairs(db.players) do
+        n = n + 1
+        local t = 0
+        if type(p) == "table" then t = tonumber(NspEffectiveTime(p)) or 0 end
+        keys[#keys + 1] = { k = k, t = t }
+    end
+    local extra = n - cap
+    if extra <= 0 then
+        db.nPlayers = n
+        return 0, n
+    end
+    table.sort(keys, function(a, b)
+        if a.t == b.t then return tostring(a.k) < tostring(b.k) end
+        return a.t < b.t
+    end)
+    for i = 1, extra do db.players[keys[i].k] = nil end
+    -- Буфер окна держит ссылки на записи: после массового удаления его надо
+    -- перестроить, иначе в списке останутся вытесненные игроки.
+    if NspRecentInvalidate then pcall(NspRecentInvalidate) end
+    -- Кольцо экипировки ссылается на ключи игроков: подчищаем висячие ссылки.
+    if type(db.gearRing) == "table" then
+        local alive = {}
+        for _, key in ipairs(db.gearRing) do
+            if db.players[key] then alive[#alive + 1] = key end
+        end
+        db.gearRing = alive
+    end
+    db.nPlayers = n - extra
+    db.debug = db.debug or {}
+    db.debug.evicted = (tonumber(db.debug.evicted) or 0) + extra
+    db.debug.evictedAt = time()
+    return extra, db.nPlayers
+end
+
 -- shared record/upsert
 -- data.observe == false marks a profile-only update: the source knows who the
 -- player is, but nobody actually saw them in the world. Such updates enrich
@@ -1341,7 +1393,29 @@ local function UpsertPlayer(db, data)
         --     поэтому выгрузка обязана отличать своё наблюдение от чужого;
         --   • peerFrom — провенанс: peer-записи никогда не пересылаются
         --     повторно, значит отправитель и есть первооткрыватель.
+        -- ── Потолок записей (30.11.2026) ──────────────────────────────────
+        -- Вставляем новую запись только после того, как в базе освободилось
+        -- место: иначе она станет (cap + 1)-й и файл однажды перестанет
+        -- читаться (см. NSP_CONST.REC_CAP — там разбор падения 29.11).
+        -- Счётчик nPlayers ведётся инкрементально: считать 10 тыс. записей на
+        -- каждую встречу незачем. Если он потерян (старый SV), считаем ОДИН раз.
+        local have = tonumber(db.nPlayers)
+        if not have then
+            have = 0
+            for _ in pairs(db.players) do have = have + 1 end
+        end
+        if have >= NSP_CONST.REC_CAP + NSP_CONST.REC_EVICT_SLACK then
+            local dropped, left = NspEvict(db, NSP_CONST.REC_CAP)
+            have = left or have
+            -- Первое вытеснение за сессию — в чат одной строкой. Тихая потеря
+            -- записей недопустима: 29.11 база исчезла именно молча.
+            if (dropped or 0) > 0 and not peerStats.evictNoted then
+                peerStats.evictNoted = true
+                P((L("UI_EVICT")):format(dropped, have, NSP_CONST.REC_CAP))
+            end
+        end
         db.players[key] = NspNewPlayerRec(key, data, observed, nowT)
+        db.nPlayers = (tonumber(db.nPlayers) or have) + 1
         newThisSession = newThisSession + 1
         -- Буфер окна (26.11.2026): НОВАЯ запись тоже встаёт в список последних.
         -- Без этого строка появлялась бы в окне только со второго раза
@@ -4593,6 +4667,9 @@ function NspPruneDebug(db)
         zoneIdFixed = true, zoneIdAdded = true, probePruned = true,
         cvarErr = true, hardcoreDeathCount = true, hardcoreDeathSamples = true,
         pruned = true, prunedAt = true,
+        -- потолок записей (30.11.2026): сколько вытеснено за всё время и когда
+        -- последний раз — без этих двух ключей счётчик исчезал бы на входе
+        evicted = true, evictedAt = true,
         -- this migration's own bookkeeping
         debugPrunedCount = true, debugPrunedAt = true,
         -- позиционная схема записей: сколько перенесено и была ли ошибка
@@ -7311,6 +7388,55 @@ local function TacticalRows()
     return shown
 end
 
+-- NspCensus() — снимок переписи из вложенного аддона NearbySpy_Data.
+--
+-- Зачем (30.11.2026): счётчик «ОБНАРУЖЕНО» показывал размер ЛОКАЛЬНОЙ базы, а
+-- она после потолка записей (NSP_CONST.REC_CAP) держит только свежие встречи —
+-- то есть навсегда перестала бы быть числом «сколько игроков я знаю». Полное
+-- число знает сайт: NearbySpy_Data — это его датапак (/api/datapack.lua),
+-- который рядом кладёт таблицы total/levels/classes/factions готовыми.
+-- Своих вычислений здесь нет и быть не должно: любая арифметика поверх снимка
+-- разойдётся с сайтом, а вопрос игрока ровно «как на сайте».
+--
+-- Возвращает nil, если модуля данных нет, он старого формата или в нём нет
+-- среза текущей игры — тогда окно падает на локальные агрегаты (см. TacticalStats).
+function NspCensus(game)
+    local d = _G and _G.NearbySpyData
+    if type(d) ~= "table" or type(d.games) ~= "table" then return nil end
+    local g = d.games[tostring(game or "forever")]
+    if type(g) ~= "table" then return nil end
+    local total = tonumber(g.total) or 0
+    if total <= 0 then return nil end
+    return {
+        total = total,
+        levels = (type(g.levels) == "table") and g.levels or nil,
+        classes = (type(g.classes) == "table") and g.classes or nil,
+        factions = (type(g.factions) == "table") and g.factions or nil,
+        generated = tonumber(d.generated) or 0,
+        source = tostring(d.source or "foragerstats.com"),
+    }
+end
+
+-- NspCensusClasses(c) — отсортированный список классов из снимка в том же виде,
+-- в каком его ждёт отрисовка: {file, label, count}. Доли считает вызывающий —
+-- знаменатель у него общий total, а не сумма классов (они могут не сойтись,
+-- если сайт не знает класс части игроков).
+function NspCensusClasses(c)
+    local out = {}
+    if type(c) ~= "table" or type(c.classes) ~= "table" then return out end
+    for file, count in pairs(c.classes) do
+        local n = tonumber(count) or 0
+        if n > 0 then
+            out[#out + 1] = { file = tostring(file), label = ClassDisplayName(tostring(file)), count = n }
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.count == b.count then return a.file < b.file end
+        return a.count > b.count
+    end)
+    return out
+end
+
 local function TacticalStats()
     -- Кэш агрегатов (26.11.2026). Проход по 61 435 записям стоит ~21 мс в lupa
     -- (~50–100 мс в клиенте) и повторяется на каждую отрисовку, хотя зависит
@@ -7320,8 +7446,12 @@ local function TacticalStats()
     -- Ключ кэша: только настройка «все миры канала» и окно времени. Фильтров
     -- мира/класса/уровня больше нет (26.11.2026), поэтому и в ключе их нет.
     local statsBucket = math.floor(now / 3)
+    -- Снимок сайта читаем ДО ключа кэша: его дата входит в ключ, иначе после
+    -- обновления NearbySpy_Data окно показывало бы старые числа до перезапуска.
+    local census = NspCensus(GetDB().game)
     local cacheKey = table.concat({
         tostring(GetDB().peerAllRealms), tostring(statsBucket),
+        tostring(census and census.generated or "local"),
     }, "|")
     local cached = tactical.statsCache
     if cached and cached.key == cacheKey then
@@ -7357,6 +7487,12 @@ local function TacticalStats()
     st.top = {}
     for _, item in pairs(st.classes) do st.top[#st.top + 1] = item end
     table.sort(st.top, function(a, b) return a.count > b.count end)
+    -- Локальное число записей (что реально лежит в SV) + снимок сайта.
+    -- st.total остаётся ЛОКАЛЬНЫМ: им пользуются оконные карточки и «строк /
+    -- всего». Наружу «сколько всего известно» отдаёт census.
+    st.localN = st.total
+    st.census = census
+    st.censusTop = census and NspCensusClasses(census) or nil
     tactical.statsCache = { key = cacheKey, st = st }
     tactical.statsMiss = (tactical.statsMiss or 0) + 1
     return st
@@ -7524,50 +7660,84 @@ TacticalUpdate = function()
         local st = TacticalStats()
         -- Числа, у которых есть одноимённый таб, берём из отбора списка
         -- (NspTabCounts), иначе «на табе 462» спорит с «в списке 462».
-        -- Карточки-статистики (всего в базе, фракции, уровни, классы, 15m/1h)
-        -- остаются по всей базе: они про базу, а не про список.
+        -- Карточка «ОБНАРУЖЕНО», фракции, график уровней и классы с 30.11.2026
+        -- берутся из СНИМКА САЙТА (NearbySpy_Data): локальная база держит только
+        -- свежие встречи (NSP_CONST.REC_CAP), поэтому на вопрос «сколько всего
+        -- игроков» честно отвечает только она. Локальные числа остались для
+        -- окон (15m/1h/5m/новые за сессию) — они про список, а не про мир.
         local tabN = NspTabCounts(time())
-        tactical.total.value:SetText(NspShortNum(st.total))
+        local cen = st.census
+        local totalKnown = cen and cen.total or st.total
+        tactical.total.value:SetText(NspShortNum(totalKnown))
+        -- Дата снимка прямо в подписи карточки: число от сайта — это данные на
+        -- дату, а не живой счётчик, и игрок должен видеть, на какую.
+        tactical.total.label:SetText(cen and cen.generated > 0
+            and (L("UI_DETECTED") .. " · " .. date("%d.%m", cen.generated))
+            or L("UI_DETECTED"))
         tactical.total.detail:SetText("+" .. NspShortNum(tabN.newAll) .. " " .. L("UI_NEW_SHORT"))
         tactical.fresh.value:SetText(NspShortNum(tabN.freshWin or tabN.fresh))
-        tactical.fresh.detail:SetText(("15m %s; 1h %s"):format(NspShortNum(st.f15), NspShortNum(st.f60)))
-        tactical.factions.value:SetText(("|cffff6666%s %s|r ; |cff6699ff%s %s|r"):format(L("HORDE"), NspShortNum(st.horde), L("ALLIANCE"), NspShortNum(st.alliance)))
-        tactical.factions.detail:SetText(st.unknown > 0 and ("? " .. NspShortNum(st.unknown)) or "")
+        tactical.fresh.detail:SetText((("15m %s; 1h %s"):format(NspShortNum(st.f15), NspShortNum(st.f60))))
+        -- Фракции: из снимка, если он есть. «Неизвестно» — остаток от total, а не
+        -- отдельный счётчик: локальный проход видит только свежие записи и
+        -- показал бы «? 0» при сотнях тысяч на сайте.
+        local nHorde, nAlliance, nUnknown = st.horde, st.alliance, st.unknown
+        if cen then
+            local f = cen.factions or {}
+            nHorde = tonumber(f.Horde) or 0
+            nAlliance = tonumber(f.Alliance) or 0
+            nUnknown = cen.total - nHorde - nAlliance
+            if nUnknown < 0 then nUnknown = 0 end
+        end
+        tactical.factions.value:SetText(("|cffff6666%s %s|r ; |cff6699ff%s %s|r"):format(L("HORDE"), NspShortNum(nHorde), L("ALLIANCE"), NspShortNum(nAlliance)))
+        tactical.factions.detail:SetText(nUnknown > 0 and ("? " .. NspShortNum(nUnknown)) or "")
+
+        -- График уровней: массив снимка (60 значений, индекс = уровень).
+        local level, levelN, levelSum = st.level, st.levelN, st.levelSum
+        if cen and cen.levels then
+            level, levelN, levelSum = {}, 0, 0
+            for i = 1, 60 do
+                local n = tonumber(cen.levels[i]) or 0
+                level[i] = n
+                levelN = levelN + n
+                levelSum = levelSum + n * i
+            end
+        end
 
         local maxCount, peakLevel = 0, 0
-        for level = 1, 60 do
-            local count = st.level[level] or 0
-            if count > maxCount then maxCount, peakLevel = count, level end
+        for levelNum = 1, 60 do
+            local count = level[levelNum] or 0
+            if count > maxCount then maxCount, peakLevel = count, levelNum end
         end
-        for level = 1, 60 do
-            local bar, count = tactical.bars[level], st.level[level] or 0
+        for levelNum = 1, 60 do
+            local bar, count = tactical.bars[levelNum], level[levelNum] or 0
             bar:SetHeight(maxCount > 0 and math.max(1, math.floor(NSP_CONST.LEVEL_CHART_H * count / maxCount + 0.5)) or 1)
-            if level == peakLevel then bar:SetColorTexture(0.98, 0.8, 0.35, 1)
-            else bar:SetColorTexture(0.12, 0.55 + level / 400, 0.42 + level / 500, 0.92) end
+            if levelNum == peakLevel then bar:SetColorTexture(0.98, 0.8, 0.35, 1)
+            else bar:SetColorTexture(0.12, 0.55 + levelNum / 400, 0.42 + levelNum / 500, 0.92) end
         end
         if maxCount > 0 then
             tactical.chartLabel:SetText(L("CHART_LABEL"):format(
-                NspShortNum(st.levelN), NspShortNum(maxCount),
-                peakLevel, st.levelSum / st.levelN))
+                NspShortNum(levelN), NspShortNum(maxCount),
+                peakLevel, levelSum / math.max(1, levelN)))
         else tactical.chartLabel:SetText(L("CHART_EMPTY")) end
 
+        local top = st.censusTop or st.top
         for i = 1, NSP_CONST.CLASS_BARS do
-            local row, item = tactical.classes[i], st.top[i]
-            if item and st.top[1].count > 0 then
+            local row, item = tactical.classes[i], top[i]
+            if item and top[1] and top[1].count > 0 then
                 row:Show()
                 TacticalClassIcon(row.icon, item.file)
                 row.label:SetText(item.label)
                 row.label:SetTextColor(0.85, 0.82, 0.75)
                 -- count + share of all players: the top classes are nearly
                 -- equal (3026/2992/2894), a pure max-relative bar looks flat
-                row.value:SetText(("%s (%.0f%%)"):format(NspShortNum(item.count), 100 * item.count / math.max(1, st.total)))
+                row.value:SetText(("%s (%.0f%%)"):format(NspShortNum(item.count), 100 * item.count / math.max(1, totalKnown)))
                 local r, g, b = ClassColorRGB(item.file)
                 if row.bar then
-                    row.bar:SetMinMaxValues(0, st.top[1].count)
+                    row.bar:SetMinMaxValues(0, top[1].count)
                     row.bar:SetValue(item.count)
                     row.bar:SetStatusBarColor(r, g, b, 0.9)
                 else
-                    row.fill:SetWidth(math.max(1, math.floor(100 * item.count / st.top[1].count + 0.5)))
+                    row.fill:SetWidth(math.max(1, math.floor(100 * item.count / math.max(1, top[1].count) + 0.5)))
                     row.fill:SetColorTexture(r, g, b, 0.9)
                 end
             else row:Hide() end
@@ -9160,8 +9330,9 @@ SlashCmdList["NEARBYSPY"] = function(msg)
                 if (p.realm or "") == myRealm then own = own + 1 else foreign = foreign + 1 end
             end
         end
-        P(("mem: Lua %.1f МБ (%d КБ); записей %d (свой реалм %d, чужие %d); retain %d дн.")
-            :format(kb / 1024, math.floor(kb), total, own, foreign, tonumber(db.retainDays) or 0))
+        P(("mem: Lua %.1f МБ (%d КБ); записей %d из %d (свой реалм %d, чужие %d); retain %d дн.; вытеснено всего %d")
+            :format(kb / 1024, math.floor(kb), total, NSP_CONST.REC_CAP, own, foreign,
+                    tonumber(db.retainDays) or 0, tonumber(db.debug and db.debug.evicted) or 0))
     elseif msg == "retain" or msg:match("^retain%s") then
         -- Срок хранения записей в SavedVariables. Умолчание — 7 дней
         -- (NSP_CONST.RETAIN_DAYS): база растёт от числа встреч, и без срока она
@@ -9932,6 +10103,9 @@ function NspPrune(db, retainDays, now)
     db.debug = db.debug or {}
     db.debug.pruned = (db.debug.pruned or 0) + removed
     db.debug.prunedAt = now
+    -- Счётчик записей обязан пережить удаление (30.11.2026): по нему решается,
+    -- вставлять ли новую запись или сначала вытеснить старые.
+    db.nPlayers = kept
     return removed, kept
 end
 
@@ -9980,6 +10154,19 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
                     local okP, removed = pcall(NspPrune, db, days)
                     if okP and removed and removed > 0 then
                         D(("prune: удалено старых записей при входе: %d (старше %d дн.)"):format(removed, days))
+                    end
+                end
+                -- Потолок записей при входе (30.11.2026): старая база могла быть
+                -- больше REC_CAP, и без этой проверки файл оставался бы в опасной
+                -- зоне до первой новой встречи. Здесь же пересчитываем nPlayers —
+                -- это единственный полный проход по базе за сессию.
+                local n = 0
+                for _ in pairs(db.players) do n = n + 1 end
+                db.nPlayers = n
+                if n > NSP_CONST.REC_CAP then
+                    local okE, dropped, left = pcall(NspEvict, db, NSP_CONST.REC_CAP)
+                    if okE and (dropped or 0) > 0 then
+                        P((L("UI_EVICT")):format(dropped, left or 0, NSP_CONST.REC_CAP))
                     end
                 end
             end

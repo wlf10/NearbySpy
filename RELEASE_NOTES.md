@@ -1,93 +1,48 @@
-## NearbySpy 1.7.0
+## NearbySpy 1.8.0
 
-### Improved: /nspy ask answers you in chat, both ways
+### Fixed: the database can no longer be lost in one silent moment
 
-- The request itself worked all along, but its arrival was invisible: everything
-  about an incoming answer went through the debug channel, which prints to chat
-  only when debug mode is on. A live save showed `askSent=1`, `askIn=12` and
-  twelve merged records while the chat stayed silent, so the command looked dead.
-- Each answer now prints one line per peer with the row count and how many were
-  new or updated. Silence is reported too: after two minutes without an answer you
-  get "no answer yet, the window is open", and a window that closes with nothing
-  in it says so instead of vanishing.
+- On 29 November the client failed to read the saved file, and the addon — seeing
+  no table — started a fresh one and wrote it over the old on the way out: 59 375
+  records became 0, with nothing said in chat. The client log holds the reason:
+  `Error loading .../NearbySpy.lua: constant table overflow`.
+- The cause is a Lua 5.1 limit rather than one bad function: SavedVariables is
+  compiled as a single chunk, and a chunk may hold at most 262 143 constants.
+  Measured on files of this exact shape: 66 000 records still load, 68 000 do not.
+  So the ceiling is about 65 000 records, and the 23 November database (81 347
+  records, 46 MB) was already standing at 96 % of it — loading only by luck.
+- The database now holds at most 10 000 records: about 2.4 MB, 15 % of the limit.
+  The oldest records are evicted as new ones arrive, in one amortised pass every
+  500 records rather than on every sighting. Age is taken from the packet time as
+  well as from your own sighting, so a record learned through the channel is not
+  thrown away as "ancient" only because you never met that player yourself.
+- Eviction is announced rather than silent: the first pass in a session prints one
+  line, and `/nspy mem` shows `records N of 10000` plus how many were dropped in
+  total. On the live save (12 758 records) the cap kept the newest 10 000, aged
+  from 3.8 to 10.5 hours.
 
-### Fixed: a reload no longer throws away an answer in flight
+### Improved: the DETECTED counter shows the full number, as the site does
 
-- A request was remembered only in memory, so `/reload` or a client restart made
-  every arriving answer a stranger's: the log said "answer ignored: no open
-  requests" and the peer's packets were dropped while it was still sending them.
-- The request's nonce, addressee, deadline and row count now live in
-  SavedVariables, and an answer arriving after a reload is matched against them.
+- While the database was one big table, its size was the answer to "how many
+  players do I know". With a record ceiling that is no longer true: the saved file
+  keeps recent encounters only, and a counter on top of it would read 10 000
+  forever.
+- The full number already ships with the addon. `NearbySpy_Data`, the companion
+  module, carries the site's census snapshot with `total`, `levels`, `classes` and
+  `factions` ready to read, so the card, the faction line, the level chart and the
+  class bars all come from it — with no walk over your database at all.
+- The card label carries the snapshot date (`DETECTED · 30.11`): a number from the
+  site is data as of a date, not a live counter, and it should not pretend
+  otherwise. Without the data module the window falls back to local numbers.
+- Windows stay local on purpose: "active < 5 min", 15m/1h and "new this session"
+  describe the list in front of you, not the realm.
 
-### Improved: what /nspy ask brings now shows up in the Exchange tab
+### Fixed: the census snapshot is updated on a schedule, not by hand
 
-- The tab listed only players the channel taught us for the first time. An answer
-  that refreshed records you already had updated the database but never appeared in
-  the tab, so the tab stood still while the chat reported incoming rows.
-- Answers to your own request now carry their own mark (a third bit in the existing
-  flag mask, no new record slot), and the tab shows them.
-
-### Fixed: the Exchange tab counts arrivals while the window is open
-
-- Chat kept reporting "5 new" from the channel while the tab number did not move:
-  channel packets arrive without a sighting of our own, so they never entered the
-  list the tab is built from, and the window only repainted on click.
-- Incoming records now enter the buffer by their packet time, and the window
-  repaints two seconds after the last arrival instead of waiting for a click.
-
-### Improved: one answer carries 600 records instead of 300
-
-- A three-hour request against a live save found 506 usable records, and the old
-  ceiling cut it to 300 of 506. The cost of a full 600-row answer is about 120
-  messages, roughly two minutes of channel at one message per 1.2 seconds.
-- The queue that holds incoming answer rows was raised with it, so the tail of a
-  long answer no longer disappears silently.
-
-### Fixed: a big answer no longer silences live traffic
-
-- Receiving had one budget for everything: 120 messages a minute. A full answer
-  uses almost all of it, and while it was arriving, ordinary packets from the
-  capital were dropped as "rate limit" — live encounters were lost and the channel
-  looked broken.
-- Answers and ordinary packets now have separate budgets (240 and 120 a minute)
-  with a combined guard of 300, so a flood cannot get through by alternating the
-  two kinds. Sending also gives every tenth message of an answer to a waiting live
-  record: an answer in the head of the queue used to occupy the single send slot
-  for its whole length, about 2.4 minutes, and nothing else went out meanwhile.
-  Throughput is unchanged — the channel still carries about 65 messages a minute —
-  but live sightings no longer wait for an answer to finish.
-
-### New: /nspy askall walks the peers of the channel one at a time
-
-- `/nspy askall 180` asks every peer who has spoken in the channel, one by one,
-  each for three hours of their records. The list comes from the channel itself,
-  so there is nothing to type: on a live save it found 20 peers, about 15 minutes
-  of walking.
-- The next request goes out only when the previous answer has drained and 45
-  seconds have passed, so two answers never compete for the channel. Each peer
-  asked is announced in chat; `/nspy askall stop` and `/nspy askall status`
-  control and inspect the walk, and it survives `/reload` because its state lives
-  in SavedVariables.
-
-### New: gender is recorded for every player you meet
-
-- Gender is read whenever a player is observed and stored inside the existing flag
-  mask, so no record grows and older files still parse. It is filled on first
-  sighting and never overwritten, the same rule as race.
-- Reason: the site's 3D viewer has to pick the right character model, and a female
-  character rendered with the male model looks plainly wrong.
-
-### Changed: the "Fresh" tab is now the sum of "New" and "Exchange"
-
-- It used to be a bare five-minute window, so on a long session it read lower than
-  the two tabs it is made of: an hour in a capital gave New 900, Exchange 400 and
-  Fresh 60, three numbers that could not be compared.
-- Fresh now counts its own window plus own finds of this session plus channel
-  records of this session, so it is a superset of both. The "ACTIVE < 5 MIN"
-  metric card keeps the pure five-minute count, as its label promises.
-
-### Changed: /nspy ask and /nspy askall are not in the help window
-
-- Both commands work as before, but they exchange databases between your own
-  installations, so they are not part of the everyday command list. Their chat
-  output is one line per step and nothing else.
+- The data file claimed "Auto-updated weekly", but nothing updated it: it stood at
+  26 November with 110 780 players while the site already knew 162 668 — the
+  counter would have been short by 52 000 and looked broken.
+- `scripts/refresh_datapack.sh` now downloads the snapshot, verifies it in real Lua
+  5.1 (compiles, `total > 0`, all 60 levels present), stamps the companion addon's
+  version with the snapshot date, uploads both addons to the client with an md5
+  check and rebuilds `dist/NearbySpy_Data-<date>.zip`. It runs weekly, Monday 09:15.

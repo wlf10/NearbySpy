@@ -27,6 +27,23 @@ NSP_CONST = {
     -- hash-часть таблицы при удалении полей), поэтому единственный способ
     -- удержать базу в разумных размерах — срок хранения. 0 = не чистить.
     RETAIN_DAYS = 7,
+    -- ── Потолок записей в SavedVariables (30.11.2026) ────────────────────────
+    -- Зачем: 29.11.2026 база перестала загружаться. В логе клиента
+    --   [E][Lua] Error loading .../NearbySpy.lua: constant table overflow
+    -- а аддон, не увидев таблицу, поднял пустую и записал её поверх старой —
+    -- 59 375 записей превратились в 0 без единого слова в чат.
+    -- SavedVariables грузится как ОДИН Lua-чанк, а в Lua 5.1 пул констант на
+    -- функцию ограничен 262 143. Замер loadstring на файлах этого формата:
+    --   40 000 / 60 000 / 64 000 / 66 000 записей — OK
+    --   68 000 и выше — constant table overflow
+    -- то есть потолок ~65 тыс. записей, и база 23.11 (81 347) стояла в 96 %
+    -- предела. 10 000 записей — это ~2.4 МБ и ~15 % предела: запас вчетверо.
+    -- Статистику базы держит не этот список, а снимок сайта (NearbySpy_Data),
+    -- поэтому локально нужны только свежие записи, которые видны в таблице.
+    REC_CAP = 10000,
+    -- Вытеснение амортизированное: раз в столько НОВЫХ записей, а не на каждую.
+    -- Сортировка 10 тыс. записей на каждое вписывание съела бы весь выигрыш.
+    REC_EVICT_SLACK = 500,
     GROUP_TROTTLE = 10,
     GUILD_REFRESH = 600,
     LEVEL_CHART_H = 56,
@@ -448,6 +465,7 @@ NSP_LOCALE = {
         CHART_EMPTY = "Levels 1-60: no data",
         WIN_HINT = "Esc - close; /nspy count - stats; /nspy who - zone scan",
         UI_SUBTITLE = "LIVE SERVER INTELLIGENCE",
+        UI_EVICT = "oldest records dropped: %d (kept %d of %d)",
         UI_DETECTED = "DETECTED", UI_ACTIVE5 = "ACTIVE < 5 MIN", UI_FACTIONS = "FACTIONS",
         UI_CLASSES = "CLASSES", UI_ALL = "All", UI_FRESH = "Fresh", UI_NEW = "New", UI_NEW_SHORT = "new",
         UI_PEER = "Peer",
@@ -532,6 +550,7 @@ NSP_LOCALE = {
         CHART_EMPTY = "等级 1-60: 暂无数据",
         WIN_HINT = "Esc - 关闭; /nspy count - 统计; /nspy who - 区域扫描",
         UI_SUBTITLE = "实时服务器情报",
+        UI_EVICT = "已丢弃最旧记录：%d 条（保留 %d / %d）",
         UI_DETECTED = "已发现", UI_ACTIVE5 = "5分钟内活跃", UI_FACTIONS = "阵营",
         UI_CLASSES = "职业", UI_ALL = "全部", UI_FRESH = "最近", UI_NEW = "新增", UI_NEW_SHORT = "新增",
         UI_PEER = "共享",
@@ -616,6 +635,7 @@ NSP_LOCALE = {
         CHART_EMPTY = "Уровни 1-60: данных нет",
         WIN_HINT = "Esc - закрыть; /nspy count - статистика; /nspy who - скан зоны",
         UI_SUBTITLE = "РАЗВЕДКА СЕРВЕРА В РЕАЛЬНОМ ВРЕМЕНИ",
+        UI_EVICT = "вытеснено старых записей: %d (оставлено %d из %d)",
         UI_DETECTED = "ОБНАРУЖЕНО", UI_ACTIVE5 = "АКТИВНЫ < 5 МИН", UI_FACTIONS = "ФРАКЦИИ",
         UI_CLASSES = "КЛАССЫ", UI_ALL = "Все", UI_FRESH = "Свежие", UI_NEW = "Новые", UI_NEW_SHORT = "новых",
         UI_PEER = "Обмен",
@@ -700,6 +720,7 @@ NSP_LOCALE = {
         CHART_EMPTY = "Stufen 1-60: keine Daten",
         WIN_HINT = "Esc - schließen; /nspy count - Statistik; /nspy who - Zonenscan",
         UI_SUBTITLE = "LIVE-SERVER-AUFKLÄRUNG",
+        UI_EVICT = "älteste Einträge verdrängt: %d (behalten %d von %d)",
         UI_DETECTED = "ENTDECKT", UI_ACTIVE5 = "AKTIV < 5 MIN", UI_FACTIONS = "FRAKTIONEN",
         UI_CLASSES = "KLASSEN", UI_ALL = "Alle", UI_FRESH = "Aktuell", UI_NEW = "Neu", UI_NEW_SHORT = "neu",
         UI_PEER = "Austausch",
@@ -784,6 +805,7 @@ NSP_LOCALE = {
         CHART_EMPTY = "Niveaux 1-60 : aucune donnée",
         WIN_HINT = "Échap - fermer; /nspy count - stats; /nspy who - scan de zone",
         UI_SUBTITLE = "RENSEIGNEMENT SERVEUR EN DIRECT",
+        UI_EVICT = "entrées les plus anciennes évincées : %d (gardé %d sur %d)",
         UI_DETECTED = "DÉTECTÉS", UI_ACTIVE5 = "ACTIFS < 5 MIN", UI_FACTIONS = "FACTIONS",
         UI_CLASSES = "CLASSES", UI_ALL = "Tous", UI_FRESH = "Récents", UI_NEW = "Nouveaux", UI_NEW_SHORT = "nouveaux",
         UI_PEER = "Partage",
@@ -868,6 +890,7 @@ NSP_LOCALE = {
         CHART_EMPTY = "레벨 1-60: 데이터 없음",
         WIN_HINT = "Esc - 닫기; /nspy count - 통계; /nspy who - 지역 스캔",
         UI_SUBTITLE = "실시간 서버 정보",
+        UI_EVICT = "가장 오래된 기록 삭제: %d개 (유지 %d/%d)",
         UI_DETECTED = "발견", UI_ACTIVE5 = "5분 내 활동", UI_FACTIONS = "진영",
         UI_CLASSES = "직업", UI_ALL = "전체", UI_FRESH = "최근", UI_NEW = "신규", UI_NEW_SHORT = "신규",
         UI_PEER = "공유",
