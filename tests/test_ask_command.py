@@ -103,12 +103,18 @@ class DispatcherWiringTests(unittest.TestCase):
         self.assertIn('"^peer ask%s+(.+)$"', line[0])
         self.assertIn('"^ask%s+(.+)$"', line[0], "короткая форма не отдаёт аргументы")
 
-    def test_help_lists_the_command(self):
-        """Команда, которой нет в справке, для игрока не существует."""
+    def test_help_does_not_list_the_command(self):
+        """Просьба владельца 29.11.2026: /nspy ask и /nspy askall из справки убрать.
+
+        Это команды обмена базами между своими установками, а не то, что ищут
+        в общем списке команд окна. Команды продолжают работать — из справки
+        убран только текст.
+        """
         src = SOURCE.read_text(encoding="utf-8")
         block = src[src.index("local HELP_COMMANDS = {"):]
         block = block[:block.index("\n}")]
-        self.assertIn('"/nspy ask"', block, "команды ask нет в списке справки")
+        self.assertNotIn('"/nspy ask"', block)
+        self.assertNotIn('"/nspy askall', block)
 
     def test_every_help_command_has_a_description_in_every_locale(self):
         src = SOURCE.read_text(encoding="utf-8")

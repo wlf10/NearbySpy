@@ -155,8 +155,8 @@ class TabCountTests(unittest.TestCase):
             self.peer("P%d" % i, NOW - 30 - i)
         counts = self.tab_counts()
         self.assertEqual(5, counts["all"])
-        self.assertEqual(5, counts["fresh"])   # все в пределах 5 минут
-        self.assertEqual(3, counts["newAll"])
+        self.assertEqual(5, counts["fresh"])   # 3 своих + 2 из канала, все в окне
+        self.assertEqual(3, counts["newAll"])  # «Новые» — только свои находки
         self.assertEqual(2, counts["peern"])
         for mode in ("fresh", "peern"):
             self.assertEqual(self.buffer_match(mode), counts[mode])
@@ -210,6 +210,31 @@ class TabCountTests(unittest.TestCase):
         self.assertEqual(1, len(line), "подпись таба «Все» задаётся не один раз")
         self.assertNotIn("tabN", line[0],
                          "у таба «Все» осталось число: %s" % line[0].strip())
+
+    def test_fresh_tab_is_new_plus_the_channel(self):
+        """«Свежие» = новые + обмен + всё, что попало в 5-минутное окно.
+
+        Решение владельца 27.11.2026: «Свежие это сумма новые + обмен и ещё что
+        было до сессии». До правки «Свежие» были ТОЛЬКО окном времени и могли
+        оказаться меньше каждой из вкладок, которые их составляют: за час в
+        столице «Новые 900», «Обмен 400», «Свежие 60». Теперь «Свежие» —
+        надмножество обеих.
+        """
+        # свои находки за сессию, но 20 минут назад: в 5-минутное окно не попадают
+        for i in range(3):
+            self.seen("Own%d" % i, NOW - 1200 - i, first_seen=NOW - 1200)
+        # обмен за сессию, тоже давно
+        for i in range(2):
+            self.peer("Chan%d" % i, NOW - 1500 - i)
+        # запись ПРОШЛОЙ сессии, но в пределах 5 минут — попадает по времени
+        self.seen("Earlier", NOW - 60, first_seen=NOW - 90000)
+        counts = self.tab_counts()
+        self.assertEqual(3, counts["newAll"])
+        self.assertEqual(2, counts["peern"])
+        self.assertEqual(6, counts["fresh"],
+                         "«Свежие» меньше суммы «Новые» + «Обмен»")
+        self.assertGreaterEqual(counts["fresh"], counts["newAll"])
+        self.assertGreaterEqual(counts["fresh"], counts["peern"])
 
     def test_counts_use_the_filter_argument_not_the_global_mode(self):
         """Счётчики считают все четыре режима за один проход."""

@@ -2,6 +2,167 @@
 
 Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (2026-10-11): the first public version starts from a clean slate, the history of internal development lives here.
 
+## 1.7.0 (2026-11-29, ВЫПУЩЕНА)
+
+    Дельта к выпущенной 1.6.5.
+
+    1.7.0 (2026-11-27) — gender is recorded for every player you meet.
+    `UnitSex` is read on each observation and stored as a "Male"/"Female" code
+    inside the existing `cfs` bit mask (bits 9-10), so the record layout stays at
+    16 slots: no memory growth, no migration for receivers, and older files keep
+    parsing unchanged. Unknown gender is code 0 and reads back as nil. It is
+    filled on first sighting and never overwritten, the same rule as race.
+    Reason: the site's 3D viewer has to pick the right character model, and a
+    female character rendered with the male model looks plainly wrong.
+
+    1.7.0 (2026-11-27) — the "Fresh" tab is now the sum of "New" and "Exchange".
+    It used to be a bare five-minute window, so on a long session it read LOWER
+    than the two tabs it is made of: an hour in a capital gave New 900,
+    Exchange 400 and Fresh 60, and the three numbers could not be compared. Fresh
+    now counts its window (records of earlier sessions included, as before) plus
+    own finds of this session plus channel records of this session, so it is a
+    superset of both and the list is ordered by effective time, where channel
+    records compete on equal terms. The 500-row ceiling is unchanged, as is the
+    meaning of "New" (own finds only) and "Exchange" (channel, this session).
+    The "ACTIVE < 5 MIN" metric card keeps the pure five-minute count — its label
+    promises exactly that, and it now has its own counter (`freshWin`).
+    Tests: `test_fresh_tab_is_new_plus_the_channel` in `test_tab_counts.py`, red
+    before the change (the tab read 1 where the sum is 6).
+
+    1.7.0 (2026-11-29) — `/nspy ask` now answers you in chat, both ways.
+    The request itself worked: a live save showed `askSent=1`, `askIn=12`,
+    nineteen rows from one peer landed in the database — and not a single line
+    appeared in chat after the send, so the command looked broken. Everything
+    about ARRIVAL went through `D()`, which writes only to the SavedVariables
+    ring unless debug mode is on.
+    Now the arrival is printed like the send is: one line per peer with the row
+    count and the new/updated split (`peer ask: answer from <name> - 19 rows
+    (5 new, 14 updated)`). One line per peer, not per packet: answers travel in
+    batches of five records, and twelve packets would have printed twelve
+    identical lines. An equipment snapshot rides under the same A1 tag but
+    carries no rows, so it no longer uses up that one report.
+    Silence is reported too. If nothing arrives within two minutes the window
+    is still open and the player is told so, with a pointer to `/nspy ask list`
+    and `/nspy ask status`; when the window closes with no answers at all there
+    is a closing line naming the target. Until now the open request sat in
+    memory until the client restarted: the sweep runs on the drain timer, so
+    expired requests are dropped and no longer leak.
+    Tests: `test_ask_feedback.py` — 12 checks (one report per peer, gear packet
+    does not consume it, foreign nonce stays silent, quiet warning fires once
+    and not on every 1.2 s tick, closing line names the addressee, expired
+    entry is removed).
+
+    1.7.0 (2026-11-29) — a reload no longer throws away an answer in flight.
+    A request is remembered only in memory, so `/reload` (or a client restart)
+    right after `/nspy ask` orphaned every answer still being drained: a peer
+    spreads 300 rows over several minutes in packets of five, and each packet
+    was rejected as "no open requests" — a live save recorded exactly that,
+    ten minutes after the request went out, with `askStray=1`. Nothing landed
+    in the database and the exchange tab stayed empty.
+    The request nonce, its addressee, deadline and row count now live in
+    SavedVariables, bounded by the same eight-entry ceiling and expiring on the
+    same 15-minute window; an incoming answer restores the request on the spot,
+    and the sweep clears expired entries so the file does not grow.
+    Tests: `test_ask_feedback.py`, class `ReloadSurvivalTests` — answer after a
+    reload is applied and not counted as foreign, row totals survive, an expired
+    saved request is not restored, live ones are kept.
+
+    1.7.0 (2026-11-29) — what `/nspy ask` brings now shows up in the exchange tab.
+    The tab listed only records the channel taught us for the FIRST time: the
+    "new" mark is set when the player is unknown to us, so an answer about
+    someone we had already met (our own sighting, `/who`, chat) updated the row
+    silently and the request looked like it returned nothing.
+    An answer to our own request now sets a separate mark (third bit of the
+    existing `peerFlags` mask, so the record layout stays at 16 slots and
+    receivers need no migration) and the exchange tab counts it alongside the
+    first-time rows. `/nspy peer new` follows the same rule, so the command and
+    the tab cannot disagree.
+    Tests: `test_ask_tab.py` — mask bits are independent (the old arithmetic
+    dropped everything above the second bit), the answer flag reaches the record,
+    a known player answered by a request appears in the tab while a row from a
+    previous session does not.
+
+    1.7.0 (2026-11-29) — the exchange tab counts new arrivals while the window is open.
+    Chat kept reporting "5 new" from the channel while the tab number stood
+    still. Two silent reasons:
+    · A new channel record never entered the window's recent buffer. The write
+      path guarded the buffer call with `observed`, and exchange packets arrive
+      with observe=false, so for exactly those rows the call never ran: they
+      appeared only after a full rebuild (another tab click, reopening the window).
+    · Nothing repainted on arrival at all. The window was updated from OnShow,
+      a tab click and the "all realms" checkbox only.
+    The buffer now takes a record by its effective time (own sighting, else the
+    packet time), and every write asks for a repaint — coalesced to one per two
+    seconds, so a burst of five records does not repaint the window five times.
+    Measured on a live save with an already-built buffer: five incoming channel
+    records moved the tab from 323 to 327 (one is evicted by the 500-row ceiling),
+    where the old code moved it by zero.
+    Tests: `test_window_live_refresh.py` — the buffer call is not guarded by
+    `observed`, both write paths request a repaint, five calls schedule one paint,
+    a hidden window schedules nothing, a window closed during the wait is not
+    repainted.
+
+    1.7.0 (2026-11-29) — one answer carries 600 records instead of 300.
+    A three-hour request against a live save found 506 usable records at one
+    peer, but the ceiling cut the answer at 300 — and asking again brought the
+    same top, not the remainder, because answers are always ordered newest
+    first. 600 makes a whole three-hour window fit.
+    Cost: 120 messages of five records, about two minutes of channel at the
+    1.2 s drain step (measured on the live save: 506 records → 102 messages →
+    ~2 min). The 15-minute answer window still covers it with room for server
+    throttling. The answer queue capacity moved with it (320 → 640): it is a
+    separate ceiling from ordinary encounters, and leaving it at 320 would have
+    dropped the tail of every full answer without any error.
+    Tests: `test_peer_ask_answer.py` — the ceiling is asserted by behaviour
+    (605 own encounters produce exactly 600 rows, newest first), and a new check
+    keeps the queue capacity at or above the answer ceiling.
+
+    1.7.0 (2026-11-29) — receive limits split, fair drain slot, and /nspy askall.
+
+    Receive had ONE counter for everything (120 messages a minute). A full ask
+    answer goes out as up to 120 messages, so it shared that budget with live
+    traffic in a capital (30-50 a minute), and live packets were dropped as
+    "rate limit" — silent data loss that looked like a channel problem. Answers
+    and ordinary packets now have separate counters (240 and 120) plus a total
+    guard of 300, which is counted over the SUM of the two, so it is a real
+    ceiling rather than decoration: a flood cannot get through by alternating
+    packet types.
+
+    Drain had one slot and a FIFO queue, so an answer in the head occupied it
+    for its whole length: 600 rows = 120 messages ≈ 2.4 minutes during which
+    live encounters were not sent at all. Every tenth message of an answer now
+    yields the slot to an ordinary record if one is waiting. This does not add
+    throughput (the channel still carries ~65 messages a minute) — it removes
+    the blockage. Answer rows keep their order; pulling a record out of the
+    middle only joins the neighbouring answer rows into one batch.
+
+    `/nspy askall [minutes]` walks the peers of the channel one at a time:
+    the list comes from the senders the channel already tracks, the next request
+    goes out only when the drain queue is nearly empty (≤ 8 messages) and 45 s
+    have passed, so two answers never compete for the channel. `/nspy askall
+    stop` and `/nspy askall status` control and inspect the walk. Its state
+    lives in SavedVariables: a /reload used to be able to kill an unattended
+    round silently, the same trap that `peerAskOpen` was saved from. The
+    open-request ceiling grew 8 → 32, because the walk keeps a request open for
+    every peer it has asked until the window expires; at 8 the ninth request
+    evicted the first and that peer's answer arrived as a stray.
+
+    Both `/nspy ask` and `/nspy askall` are removed from the help window (owner's
+    request): they exchange databases between own installations rather than
+    being part of the everyday command list. The commands still work. Their chat
+    output carries progress only — one line per step, no trailing hint lines:
+    `/nspy askall 180` prints `askall: 20 peers, window 180 min`, then one
+    `askall 3/20: <name>`, then `askall done: 20 asked, 0 skipped`. The same
+    trimming removed the "where to look next" hints from `ask`, `ask status`
+    and the quiet-window notices.
+
+    Tests: `test_peer_limits.py` — an answer burst keeps live packets alive,
+    each bucket still has its ceiling, the total guard is below the sum of the
+    buckets and a mixed flood stops exactly on it, a live row jumps ahead after
+    the streak without losing a single answer row, and the walk asks one peer at
+    a time, honours the gap and the drained queue, reports refusals without
+    stalling, announces its end and stops when sharing is off.
+
 ## 1.6.5 (2026-11-26, ВЫПУЩЕНА)
 
     ⚠️ Обе внутренние записи ниже (метки «номер не назначен» от 26.11.2026) ушли

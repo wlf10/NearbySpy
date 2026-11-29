@@ -78,6 +78,10 @@ peerStats = {seen = 0, valid = 0, received = 0, merged = 0, rejected = 0,
              foreign = 0, selfEcho = 0, inStart = 0, inCount = 0, rejectLogged = {}}
 function PeerSync() end
 local function D() end
+-- P — вывод игроку: в аддоне это локальная функция верхнего уровня, а в срезе
+-- она становится глобальной. Приём ответа печатает через неё (29.11.2026),
+-- поэтому стенду нужен стаб, иначе падение в приёме, а не в проверке.
+function P(msg) end
 function PeerEsc(s, n) return tostring(s) end
 DB = {peerEnabled = true, peerAllRealms = true, game = 'forever', players = {}, debug = {}}
 function GetDB() return DB end

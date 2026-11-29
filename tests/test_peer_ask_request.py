@@ -142,10 +142,16 @@ class PeerAskRequestTests(unittest.TestCase):
         self.assertEqual(2, self.open_count())
 
     def test_open_requests_are_capped(self):
-        for i in range(12):
+        # Потолок держится КОНСТАНТОЙ, а не числом в тесте: 29.11.2026 он вырос
+        # с 8 до 32 под обход /nspy askall (обход держит открытым запрос каждого
+        # спрошенного, и при потолке 8 ответы вытесненных приходили «чужими»).
+        cap = int(self.lua.globals()["NSP_CONST"]["ASK_OPEN_MAX"])
+        for i in range(cap + 4):
             self.lua.execute("TestClock = TestClock + 30")
             self.ask(60, "Peer%d" % i)
-        self.assertLessEqual(self.open_count(), 8)
+        self.assertLessEqual(self.open_count(), cap)
+        # и что потолок не «бесконечный»: обход не должен держать сотни записей
+        self.assertLessEqual(cap, 64)
 
     # --- отказы --------------------------------------------------------
     def test_sharing_off_refuses_with_a_reason(self):

@@ -107,10 +107,11 @@ class PeerAskAnswerTests(unittest.TestCase):
         self.assertEqual(["B", "A", "C"], [str(r["name"]) for r in self.rows()])
 
     def test_answer_is_capped_at_ask_rows(self):
-        # Потолок ответа — ASK_ROWS, и он поднят до 300 (27.11.2026): 15
-        # считалось под СТАРЫЙ транспорт, где ответ уходил в канал чата и его
-        # видели живые люди. С 1.6.5 ответ идёт аддон-сообщением.
-        self.assertEqual(300, self.globals["NSP_CONST"]["ASK_ROWS"])
+        # Потолок ответа — ASK_ROWS, и он поднят до 600 (29.11.2026, просьба
+        # владельца): 15 считалось под СТАРЫЙ транспорт, где ответ уходил в канал
+        # чата и его видели живые люди; 300 отдавали только часть топа — живой
+        # замер окна 3 часа дал 506 годных записей у одного пира.
+        self.assertEqual(600, self.globals["NSP_CONST"]["ASK_ROWS"])
         for i in range(20):
             self.add_player(f"P{i:02d}-Home", NOW - 10 - i)
         self.request_from_peer(60)
@@ -120,16 +121,27 @@ class PeerAskAnswerTests(unittest.TestCase):
         # отдаём САМЫЕ свежие, а не первые попавшиеся
         self.assertEqual("P00", str(self.rows()[0]["name"]))
 
-    def test_answer_stops_at_three_hundred_rows(self):
+    def test_answer_stops_at_the_ask_rows_ceiling(self):
         # Верхняя граница нового потолка проверяется по факту, а не по чтению
-        # константы: 305 своих встреч → в ответ встают ровно 300.
-        for i in range(305):
+        # константы: 605 своих встреч → в ответ встают ровно 600.
+        for i in range(605):
             self.add_player(f"Q{i:03d}-Home", NOW - 10 - i)
         self.request_from_peer(60)
         self.lua.execute("TestClock = TestClock + 1")
         self.answer()
-        self.assertEqual(300, len(self.rows()))
+        self.assertEqual(600, len(self.rows()))
         self.assertEqual("Q000", str(self.rows()[0]["name"]))
+
+    def test_answer_queue_holds_a_whole_ceiling_answer(self):
+        """Ёмкость очереди ответа обязана покрывать потолок ответа.
+
+        Иначе хвост ответа молча теряется на собственной ёмкости: при ASK_ROWS
+        600 и старой ёмкости 320 последние ~280 строк не вставали в очередь, а
+        ошибки при этом не было — просто неполный ответ.
+        """
+        const = self.globals["NSP_CONST"]
+        self.assertGreaterEqual(const["PEER_ANSWER_MAX"], const["ASK_ROWS"],
+                                "очередь ответа меньше самого ответа")
 
     def test_answer_rows_do_not_evict_live_encounters(self):
         # Ответ встаёт в очередь ЗАЛПОМ: при общем потолке 60 он упёрся бы в

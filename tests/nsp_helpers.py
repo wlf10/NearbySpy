@@ -138,7 +138,10 @@ def peer_prelude() -> str:
     """
     src = ADDON_FILE.read_text(encoding="utf-8")
     start = src.index("-- Opt-in, realm-local peer exchange.")
-    end = src.index("local function ReceivePeerMessage(message, sender, fromBatch)")
+    # Граница — ИМЯ функции, а не её сигнатура: список параметров меняется
+    # (29.11.2026 добавился fromAnswer), и поиск по строке с аргументами ломал
+    # сборку всех тестов, грузящих этот прелюд.
+    end = src.index("local function ReceivePeerMessage(")
     return (src[start:end]
             + "\nTestPeerQueue, TestPeerStats, TestPeerQueued = peerQueue, peerStats, peerQueued\n"
             + """

@@ -1,76 +1,93 @@
-## NearbySpy 1.6.5
+## NearbySpy 1.7.0
 
-### Improved: sharing no longer waits for a click
+### Improved: /nspy ask answers you in chat, both ways
 
-- Every outgoing packet used to go through the chat channel, and the client only
-  allows a channel message from a hardware event. On a live save, all 66 893 sends
-  came from 66 893 clicks on the 3D world, while moving, casting, targeting and
-  rolling produced 7 000+ attempts, no sends at all, and "action blocked" popups.
-  The queue therefore sat at its ceiling permanently (60 waiting, 0 sent) and
-  equipment snapshots were evicted in batches.
-- Packets now travel as addon messages, drained on a timer at one message per
-  1.2 seconds (the measured ceiling is about 65 per minute). The old transport is
-  still there as a fallback: setting `peerViaAddon` to false brings it back.
-- ⚠️ Compatibility: clients older than 1.6.5 will no longer hear you. They keep
-  feeding your database, so nothing is lost in that direction, but your sightings
-  reach them only after they update.
+- The request itself worked all along, but its arrival was invisible: everything
+  about an incoming answer went through the debug channel, which prints to chat
+  only when debug mode is on. A live save showed `askSent=1`, `askIn=12` and
+  twelve merged records while the chat stayed silent, so the command looked dead.
+- Each answer now prints one line per peer with the row count and how many were
+  new or updated. Silence is reported too: after two minutes without an answer you
+  get "no answer yet, the window is open", and a window that closes with nothing
+  in it says so instead of vanishing.
 
-### Fixed: a queued request could be destroyed by the queue it was waiting in
+### Fixed: a reload no longer throws away an answer in flight
 
-- A database request is inserted at the head of the queue so it leaves first, and
-  freeing room removed the head. In a capital the queue is at its ceiling almost
-  always, so every new encounter deleted the request itself: two requests were
-  made in a live session, none left, and the log said "dropped ?".
-- Eviction now skips control packets and removes the oldest ordinary record, and a
-  queue made only of requests refuses a new record and says so. The window for an
-  answer grew from 3 to 15 minutes, because an answer joins the tail of the
-  sender's queue and the queue drains one message at a time.
+- A request was remembered only in memory, so `/reload` or a client restart made
+  every arriving answer a stranger's: the log said "answer ignored: no open
+  requests" and the peer's packets were dropped while it was still sending them.
+- The request's nonce, addressee, deadline and row count now live in
+  SavedVariables, and an answer arriving after a reload is matched against them.
 
-### Improved: the player window no longer stalls
+### Improved: what /nspy ask brings now shows up in the Exchange tab
 
-- Each repaint made four full passes over the database (61 435 records): a sort
-  costing 74 ms here and 242 to 606 ms in the client, plus 8 001 client API calls
-  for 500 rows, sixteen per row. With seven places that repaint, switching tabs
-  felt like a freeze.
-- The latest-players list is now held in a buffer of 500 (binary-search insert,
-  tail evicted, rebuilt once per session), the list and aggregates are cached for
-  three seconds by the state of the selection rather than by a data version that
-  changed on every record, and row text is written only when it differs.
+- The tab listed only players the channel taught us for the first time. An answer
+  that refreshed records you already had updated the database but never appeared in
+  the tab, so the tab stood still while the chat reported incoming rows.
+- Answers to your own request now carry their own mark (a third bit in the existing
+  flag mask, no new record slot), and the tab shows them.
 
-### Changed: the realm, class and level filters are gone
+### Fixed: the Exchange tab counts arrivals while the window is open
 
-- Filtering by realm, class and level now belongs to the site, which holds the
-  whole database. The window shows recent encounters. The list gained the 32 pixels
-  the filter row used to take.
+- Chat kept reporting "5 new" from the channel while the tab number did not move:
+  channel packets arrive without a sighting of our own, so they never entered the
+  list the tab is built from, and the window only repainted on click.
+- Incoming records now enter the buffer by their packet time, and the window
+  repaints two seconds after the last arrival instead of waiting for a click.
 
-### Changed: tab counters mean what the list shows
+### Improved: one answer carries 600 records instead of 300
 
-- They used to count the whole database (63 401) while the list is built from the
-  last 500: the exchange tab said 953 above a list of 462 rows.
-- "All" carries no number, because the size of the database is not a list.
-  "Fresh" and "Peer new" show the length of the list, counted by the same
-  selection that builds it. "New" shows how many new players the session has in
-  total, even when only 500 fit.
+- A three-hour request against a live save found 506 usable records, and the old
+  ceiling cut it to 300 of 506. The cost of a full 600-row answer is about 120
+  messages, roughly two minutes of channel at one message per 1.2 seconds.
+- The queue that holds incoming answer rows was raised with it, so the tail of a
+  long answer no longer disappears silently.
 
-### Improved: big counters are written short
+### Fixed: a big answer no longer silences live traffic
 
-- 20 257 reads as "20.3k". Up to a thousand nothing changes; above that come k, M
-  and B with one decimal, a point rather than a comma, and a trailing ".0" is
-  dropped. A value that would round to "1000k" steps up a unit instead (999 500
-  reads as "1M"). Bar widths and stored values are untouched.
+- Receiving had one budget for everything: 120 messages a minute. A full answer
+  uses almost all of it, and while it was arriving, ordinary packets from the
+  capital were dropped as "rate limit" — live encounters were lost and the channel
+  looked broken.
+- Answers and ordinary packets now have separate budgets (240 and 120 a minute)
+  with a combined guard of 300, so a flood cannot get through by alternating the
+  two kinds. Sending also gives every tenth message of an answer to a waiting live
+  record: an answer in the head of the queue used to occupy the single send slot
+  for its whole length, about 2.4 minutes, and nothing else went out meanwhile.
+  Throughput is unchanged — the channel still carries about 65 messages a minute —
+  but live sightings no longer wait for an answer to finish.
 
-### Fixed: /nspy ask did nothing
+### New: /nspy askall walks the peers of the channel one at a time
 
-- The command existed as `peer ask`, but there was no branch for `ask`, so the
-  input fell through to the help window silently. The help itself never listed the
-  command under any name, so the only way to learn about it was to read someone
-  else's chat message.
-- Both forms now reach the same branch, argument parsing lives in its own function
-  so it can be tested, and the command is listed in the help in all six languages.
+- `/nspy askall 180` asks every peer who has spoken in the channel, one by one,
+  each for three hours of their records. The list comes from the channel itself,
+  so there is nothing to type: on a live save it found 20 peers, about 15 minutes
+  of walking.
+- The next request goes out only when the previous answer has drained and 45
+  seconds have passed, so two answers never compete for the channel. Each peer
+  asked is announced in chat; `/nspy askall stop` and `/nspy askall status`
+  control and inspect the walk, and it survives `/reload` because its state lives
+  in SavedVariables.
 
-### Fixed: records learned from the channel never appeared as fresh
+### New: gender is recorded for every player you meet
 
-- Age was computed as now minus the last sighting, and a record that arrived from
-  another client has no sighting of our own: its last-seen time is zero, so it
-  looked fifty-six years old and never entered "Fresh". Age and ordering now use
-  the sighting when there is one and the packet time otherwise.
+- Gender is read whenever a player is observed and stored inside the existing flag
+  mask, so no record grows and older files still parse. It is filled on first
+  sighting and never overwritten, the same rule as race.
+- Reason: the site's 3D viewer has to pick the right character model, and a female
+  character rendered with the male model looks plainly wrong.
+
+### Changed: the "Fresh" tab is now the sum of "New" and "Exchange"
+
+- It used to be a bare five-minute window, so on a long session it read lower than
+  the two tabs it is made of: an hour in a capital gave New 900, Exchange 400 and
+  Fresh 60, three numbers that could not be compared.
+- Fresh now counts its own window plus own finds of this session plus channel
+  records of this session, so it is a superset of both. The "ACTIVE < 5 MIN"
+  metric card keeps the pure five-minute count, as its label promises.
+
+### Changed: /nspy ask and /nspy askall are not in the help window
+
+- Both commands work as before, but they exchange databases between your own
+  installations, so they are not part of the everyday command list. Their chat
+  output is one line per step and nothing else.

@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.6.5
+    NearbySpy 1.7.0
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -1186,7 +1186,9 @@ function NspNewPlayerRec(key, data, observed, nowT)
     rec.class = data.class
     rec.faction = data.faction
     rec.source = data.source
+    rec.sex = data.sex
     rec.peerNew = peer or nil
+    rec.askNew = data.askNew
     rec.peerForeign = data.peerForeign
     return rec
 end
@@ -1344,7 +1346,14 @@ local function UpsertPlayer(db, data)
         -- Буфер окна (26.11.2026): НОВАЯ запись тоже встаёт в список последних.
         -- Без этого строка появлялась бы в окне только со второго раза
         -- (catch: тест test_touch_is_called_from_the_single_write_point).
-        if observed and NspRecentTouch then NspRecentTouch(key, db.players[key]) end
+        -- ⚠️ Условия `observed` здесь НЕТ (29.11.2026): запись канала обмена
+        -- приходит с observe=false, и прежняя проверка отсекала ровно её — в
+        -- окно такие строки попадали только после пересборки буфера. Живой
+        -- случай: в чат идут «Peer in: … new» пачками, а вкладка «обмен» стоит
+        -- на месте. NspEffectiveTime сам берёт peerAt, когда lastSeen = 0,
+        -- поэтому запись без нашей встречи встаёт на своё место по времени
+        -- пакета; записи без обоих времён функция просто пропускает.
+        if NspRecentTouch then NspRecentTouch(key, db.players[key]) end
         -- Зона пришла ТЕКСТОМ без id (peer с zoneId=0, чат, чужой клиент) —
         -- восстанавливаем id вшитой таблицей билда. Без этого такие записи
         -- нельзя ни показать на языке интерфейса, ни фильтровать по зоне:
@@ -1376,6 +1385,10 @@ local function UpsertPlayer(db, data)
                 data.zone or "?"))
         end
         if data.source ~= "peer" and observed and QueuePeerNew then QueuePeerNew(db, data) end
+        -- Окно перерисовывается на лету и для НОВОЙ записи (29.11.2026): без
+        -- этого числа на вкладках обновлялись только по OnShow/клику, и при
+        -- открытом окне «Peer in: … new» шли в чат, не меняя вкладку.
+        if NspRequestRepaint then NspRequestRepaint() end
         return true
     end
     -- Значения ДО обновления: по ним видно, изменилось ли что-то, что стоит
@@ -1448,6 +1461,11 @@ local function UpsertPlayer(db, data)
         and (data.source ~= "peer" or not entry.race or entry.race == "Unknown") then
         entry.race = data.race
     end
+    -- Пол: UnitSex доступен только у живого юнита, поэтому заполняем по факту
+    -- наблюдения и никогда не затираем уже известное значение.
+    if data.sex and (data.source ~= "peer" or not entry.sex) then
+        entry.sex = data.sex
+    end
     entry.guid = entry.guid or data.guid
     if data.source == "peer" then
         -- The row already existed: remember when a peer last reported it. This
@@ -1460,6 +1478,11 @@ local function UpsertPlayer(db, data)
         if NspRecentTouch then NspRecentTouch(key, entry) end
         if data.peerRealm then entry.peerRealm = data.peerRealm end
         if data.peerForeign then entry.peerForeign = true end
+        -- Ответ на наш /nspy ask: помечаем и УЖЕ ИЗВЕСТНУЮ запись, иначе вкладка
+        -- «обмен» не показывала ничего из того, что принёс запрос (29.11.2026).
+        -- Флаг снимается только вместе с записью: вкладка отбирает ещё и по
+        -- времени сессии, поэтому старые пометки её не засоряют.
+        if data.askNew then entry.askNew = true end
         -- the latest sender wins: the row is "last corroborated by" this character
         if data.peerFrom then entry.peerFrom = data.peerFrom end
         -- Place from a peer only fills a gap — unless the packet is FRESHER than
@@ -1522,6 +1545,12 @@ local function UpsertPlayer(db, data)
             QueuePeerNew(db, upd)
         end
     end
+    -- Окно перерисовывается на лету (29.11.2026). Раньше TacticalUpdate звался
+    -- только на OnShow и на клик по табу, поэтому при ОТКРЫТОМ окне числа на
+    -- вкладках стояли на месте, пока в чат шли «Peer in: … new»: выглядело как
+    -- «вкладка обмен не растёт». Зовём здесь, в единственной точке записи, —
+    -- сама функция решает, показано ли окно, и склеивает вызовы в один.
+    if NspRequestRepaint then NspRequestRepaint() end
     return false
 end
 
@@ -1577,14 +1606,14 @@ local PEER_PROTO = "N7"
 -- и остаются конечными: зависшая запись всё равно не копится в очереди вечно.
 local PEER_QUEUE_MAX, PEER_TTL = 60, 600
 -- Очередь ОТВЕТОВ на запрос (Q1) считается отдельно от рядовых встреч
--- (27.11.2026). Раньше действовал общий потолок 60: ответ на 300 записей
+-- (27.11.2026). Раньше действовал общий потолок 60: ответ на сотни записей
 -- вытеснил бы из очереди все живые встречи, а сам упёрся бы в тот же потолок
 -- на 60-й записи. Теперь у ответов своя ёмкость и своя жизнь:
---   • ёмкость 320 — ответ на 300 строк влезает целиком с запасом;
+--   • ёмкость 640 — ответ на ASK_ROWS (600) строк влезает целиком с запасом;
 --   • TTL 1500 с — ответы встают в очередь ЗАЛПОМ, и при серверном троттлинге
 --     (интервал 15 с вместо 1.2) 60 сообщений растягиваются на 15 минут;
 --     обычные 600 с убили бы последнюю треть неотправленной;
---   • вытеснению ответы не подлежат: 300 записей от пира несоизмеримо дороже
+--   • вытеснению ответы не подлежат: сотни записей от пира несоизмеримо дороже
 --     одной встречи, которую можно увидеть снова.
 -- Сами числа — в NSP_CONST (PEER_ANSWER_MAX / PEER_ANSWER_TTL): главный чанк
 -- стоит у потолка Lua 5.1 в 200 локалов, свободных оставалось два.
@@ -1640,7 +1669,7 @@ end
 -- дороже одной встречи — он приводит десятки записей от пира, а встреча одна.
 -- Записи добавляются в хвост, поэтому первая найденная рядовая — самая старая.
 -- Ответы на чужой запрос (есть `ans`) тоже не вытесняются: они пришли залпом
--- на 300 строк, и потеря одной из них означает дыру в ответе, который пир уже
+-- на сотни строк, и потеря одной из них означает дыру в ответе, который пир уже
 -- собрал и отправил (27.11.2026).
 function PeerEvictIndex()
     for i = 1, #peerQueue do
@@ -1652,9 +1681,9 @@ end
 
 -- PeerQueueCounts() — сколько в очереди рядовых записей и сколько ответов.
 -- Два потолка вместо одного: живые встречи (PEER_QUEUE_MAX) и ответы на запрос
--- (PEER_ANSWER_MAX). Общий потолок 60 не давал ответу на 300 строк встать в
+-- (PEER_ANSWER_MAX). Общий потолок 60 не давал ответу на сотни строк встать в
 -- очередь вовсе, а поднятие общего пустило бы /who-скан на 50 человек в ту же
--- очередь, что и 300 чужих записей.
+-- очередь, что и сотни чужих записей.
 function PeerQueueCounts()
     local ordinary, answers = 0, 0
     for i = 1, #peerQueue do
@@ -2282,9 +2311,9 @@ QueuePeerNew = function(db, data)
     if #PayloadOf(rec) > PEER_PAYLOAD_MAX then rec = BuildRec("-", "-", false) end
     if #PayloadOf(rec) > PEER_PAYLOAD_MAX then return end
     -- Два потолка (27.11.2026): рядовые встречи и ответы на запрос считаются
-    -- РАЗДЕЛЬНО. Общий потолок 60 не давал ответу на 300 строк встать в
+    -- РАЗДЕЛЬНО. Общий потолок 60 не давал ответу на сотни строк встать в
     -- очередь вовсе (первая же вставка упиралась в лимит), а поднятие общего
-    -- пустило бы /who-скан на 50 человек в ту же очередь, что и 300 чужих
+    -- пустило бы /who-скан на 50 человек в ту же очередь, что и сотни чужих
     -- записей, — и живой трафик вытеснял бы ответ пира.
     local ordinaryN, answerN = PeerQueueCounts()
     local cap, have = PEER_QUEUE_MAX, ordinaryN
@@ -2602,6 +2631,73 @@ function PeerRegisterPrefix(db)
     return ok == true or registered == "true"
 end
 
+-- ── Свип открытых запросов (29.11.2026) ───────────────────────────────────
+--
+-- Записи peerStats.askOpen раньше чистились ТОЛЬКО при следующей отправке
+-- запроса и при приёме ответа. Значит: если ответа не пришло, запись висела до
+-- перезапуска клиента, а игрок не узнавал главного — «никто не ответил». Живой
+-- случай 29.11.2026: `/nspy ask` ушёл (askSent=1), ответы не пришли, в чате
+-- после отправки ни одной строки. Тишина и была жалобой «команда не работает».
+--
+-- Функция вызывается из тика таймера слива, то есть раз в PEER_TIMER_STEP,
+-- и не зависит от того, есть ли что отправлять.
+function PeerAskSweep()
+    local okDb, db = pcall(GetDB)
+    if not okDb or type(db) ~= "table" then db = nil end
+    -- Записи в SavedVariables чистятся ЗДЕСЬ же: после /reload памяти нет, и без
+    -- этого прохода просроченные nonce жили бы в файле до следующего запроса.
+    local saved = db and db.peerAskOpen
+    if type(saved) ~= "table" then saved = nil end
+    local open = peerStats.askOpen
+    if type(open) ~= "table" then
+        -- Память пуста (только что перезагрузились). Живые запросы из SV
+        -- восстанавливаются лениво — при первом ответе, там же, где известен
+        -- nonce пакета; здесь только чистим просроченные, чтобы файл не рос.
+        if not saved then return end
+        local nowT = time()
+        for nonce, r in pairs(saved) do
+            if type(r) ~= "table" or nowT > (tonumber(r.expires) or 0) then
+                saved[nonce] = nil
+            end
+        end
+        return
+    end
+    local nowT = time()
+    for nonce, req in pairs(open) do
+        if type(req) == "table" then
+            -- Строки берём из req.rows: он переживает /reload (см. приём ответа),
+            -- поэтому после перезагрузки окно не закроется с ложным «никто не
+            -- ответил» при уже принятых строках.
+            local rows = tonumber(req.rows) or 0
+            if rows == 0 and type(req.answers) == "table" then
+                for _, st in pairs(req.answers) do
+                    if type(st) == "table" then rows = rows + (tonumber(st.rows) or 0) end
+                end
+            end
+            local expires = tonumber(req.expires) or 0
+            if nowT > expires then
+                open[nonce] = nil
+                if saved then saved[nonce] = nil end
+                if rows == 0 then
+                    P(("peer ask: window closed, nobody answered (%s)")
+                        :format(req.target and ("asked " .. PeerEsc(tostring(req.target), 40))
+                            or "asked everyone"))
+                    PeerSync()
+                end
+            elseif rows == 0 and not req.quietNoted
+                and nowT >= (tonumber(req.at) or 0) + NSP_CONST.ASK_QUIET then
+                -- Раннее предупреждение: окно ещё открыто, поэтому это не
+                -- «не работает», а «пока молчат». Печатается ОДИН раз.
+                req.quietNoted = true
+                local left = math.floor((expires - nowT) / 60)
+                if left < 1 then left = 1 end
+                P(("peer ask: no answer yet, the window is open (%d min left)"):format(left))
+                PeerSync()
+            end
+        end
+    end
+end
+
 -- PeerStartTimer() — слив очереди по таймеру (26.11.2026).
 --
 -- До этой правки очередь уходила ТОЛЬКО с клика по 3D-миру: клиент пускал
@@ -2633,6 +2729,24 @@ function PeerStartTimer()
                 local ok, err = pcall(DrainPeerTimer)
                 if not ok then DbgErr("peerTimerDrain", err) end
             end
+        end
+        -- Свип открытых запросов идёт СВОИМ тиком, независимо от отправки:
+        -- отсутствие ответа — это как раз то, о чём игрок должен узнать, а не
+        -- то, что само пройдёт (29.11.2026). Условие пускает тик и тогда, когда
+        -- в памяти пусто, а в SV остался запрос прошлой сессии: иначе его
+        -- просроченная запись не вычистилась бы никогда, а ответы на живой
+        -- запрос восстанавливаются лениво в приёме A1.
+        if peerStats.askOpen ~= nil
+            or (okDb and type(db) == "table" and type(db.peerAskOpen) == "table") then
+            local okSweep, errSweep = pcall(PeerAskSweep)
+            if not okSweep then DbgErr("peerAskSweep", errSweep) end
+        end
+        -- Обход пиров (/nspy askall): своим тиком, потому что он ставит СЛЕДУЮЩИЙ
+        -- запрос, а не отправляет уже готовый. Внутри проверяются оба условия —
+        -- шаг по времени и разгруженная очередь (29.11.2026).
+        if okDb and type(db) == "table" and type(db.peerAskAll) == "table" then
+            local okAll, errAll = pcall(PeerAskAllStep, db)
+            if not okAll then DbgErr("peerAskAll", errAll) end
         end
         C_Timer.After(NSP_CONST.PEER_TIMER_STEP, Step)
     end
@@ -2858,6 +2972,35 @@ local function DrainPeerQueue()
     -- имени/зоне). Пачка собирается только из записей ОДНОГО game+realm:
     -- мир — часть заголовка, иначе его пришлось бы повторять в каждой записи,
     -- съев весь выигрыш.
+    -- ── Справедливый слот живому обмену (29.11.2026) ─────────────────────────
+    -- Пока голова очереди — строка ответа, она занимает ЕДИНСТВЕННЫЙ слот слива:
+    -- 600 строк = 120 сообщений = ~2.4 минуты, и всё это время живые встречи
+    -- стоят неотправленными. Замер не нужен: шаг слива один (1.2 с), очередь
+    -- FIFO, а строки ответа встают в голову залпом.
+    -- Решение — не второй канал (выигрыш висел бы на неизвестном: серверный
+    -- лимит считается на канал или на клиента — не измерено), а честное
+    -- деление имеющегося слота: каждый N-й слот отдаётся рядовой записи, если
+    -- она есть в очереди. Ответ удлиняется на ~10%, зато перестаёт быть пробкой.
+    -- Порядок строк ответа при этом не меняется: вынутая из середины рядовая
+    -- запись только СКЛЕИВАЕТ соседние строки ответа в пачку.
+    do
+        local head0 = peerQueue[1]
+        if head0 and head0.ans and (peerStats.ansStreak or 0) >= NSP_CONST.PEER_ANS_STREAK then
+            local pick = 0
+            for i = 2, #peerQueue do
+                local it = peerQueue[i]
+                if not it.ans and type(it.raw) ~= "string" then pick = i; break end
+            end
+            if pick > 0 then
+                local urgent = table.remove(peerQueue, pick)
+                table.insert(peerQueue, 1, urgent)
+                peerStats.ansStreak = 0
+                D(("Peer fair slot: %s goes ahead of an answer (q=%d)")
+                    :format(PeerEsc(PeerItemLabel(urgent), 40), #peerQueue))
+            end
+        end
+    end
+
     local head = peerQueue[1]
     -- Игра в заголовке — один символ: "forever" (7 байт) -> "f". Если
     -- значение не в таблице (новая игра), уходит как есть, чтобы не потерять
@@ -2962,6 +3105,13 @@ local function DrainPeerQueue()
     peerStats.lastSend = nowT
     peerStats.sent = peerStats.sent + #batch
     peerStats.batched = (peerStats.batched or 0) + ((#batch > 1) and 1 or 0)
+    -- Счётчик подряд идущих сообщений ОТВЕТА (29.11.2026). По нему слив решает,
+    -- когда уступить слот живой записи; см. блок «справедливый слот».
+    if headAns then
+        peerStats.ansStreak = (peerStats.ansStreak or 0) + 1
+    else
+        peerStats.ansStreak = 0
+    end
     db.debug.peerSendError = nil
     D(("Peer sent: %s%s q=%d sent=%d"):format(
         table.concat(names, ", "), (#batch > 1) and (" [batch " .. #batch .. "]") or "",
@@ -3012,7 +3162,7 @@ end
 --
 -- Ответ ограничен не размером базы, а каналом: в сообщение влезает 5 записей,
 -- шаг слива 1.2 с, то есть ~250 записей в минуту. Отсюда верхушка по свежести
--- (NSP_CONST.ASK_ROWS = 300 записей ≈ 72 с канала) плюс несколько снапшотов
+-- (NSP_CONST.ASK_ROWS = 600 записей ≈ 2.5 мин канала) плюс несколько снапшотов
 -- (NSP_CONST.ASK_GEAR). Замер 27.11.2026: 15 стояло под старый транспорт, где
 -- ответ уходил в чат и его видели люди; 300 — под аддон-сообщения.
 
@@ -3163,6 +3313,33 @@ function PeerAskSend(db, minutes, target)
         -- Поле НЕ называем until: это зарезервированное слово Lua, и
         -- `req.until` не компилируется вовсе (ловится первым же прогоном).
         expires = nowT + NSP_CONST.ASK_OPEN_TTL}
+    -- Копия в SavedVariables (29.11.2026): /reload стирает таблицу в памяти, а
+    -- пир продолжает сливать ответ ещё несколько минут — без сохранённого nonce
+    -- эти пакеты отбивались как чужие (живой SV: «Peer answer ignored: no open
+    -- requests» через 10 минут после отправки). Хранится только nonce, адресат,
+    -- срок и число строк: ничего секретного, и оно само истекает по TTL.
+    if type(db) == "table" then
+        if type(db.peerAskOpen) ~= "table" then db.peerAskOpen = {} end
+        local kept, n = {}, 0
+        for n2, r in pairs(db.peerAskOpen) do
+            if type(r) == "table" and nowT <= (tonumber(r.expires) or 0) then
+                kept[n2] = r
+                n = n + 1
+            end
+        end
+        -- Потолок как у таблицы в памяти: иначе SV копил бы nonce годами.
+        if n > NSP_CONST.ASK_OPEN_MAX then
+            local oldest, oldestAt
+            for n2, r in pairs(kept) do
+                local at = tonumber(r.at) or 0
+                if not oldestAt or at < oldestAt then oldest, oldestAt = n2, at end
+            end
+            if oldest then kept[oldest] = nil end
+        end
+        kept[nonce] = {target = target, minutes = minutes, at = nowT,
+            expires = nowT + NSP_CONST.ASK_OPEN_TTL, rows = 0}
+        db.peerAskOpen = kept
+    end
     peerStats.askOut = (peerStats.askOut or 0) + 1
     D(("Peer ask queued: %s"):format(payload))
     PeerSync()
@@ -3188,6 +3365,73 @@ function PeerAskKnownPeers(db)
         return a.count > b.count
     end)
     return out
+end
+
+-- PeerAskAllStep(db) — обход пиров по очереди (/nspy askall, 29.11.2026).
+--
+-- Зачем: адресный запрос — единственный способ забрать у пира много записей,
+-- не заставляя отвечать ВСЕХ сразу (вещательный /nspy ask при ASK_ROWS 600
+-- занимает канал на десятки минут). Но вбивать ники руками по одному из
+-- /nspy ask list — ручная работа, а список уже есть в счётчике отправителей
+-- канала (db.debug.peerSenders), то есть это ровно те, кто в канале говорят.
+--
+-- Условия шага — ОБА, и второе важнее первого:
+--   • прошёл ASK_ALL_GAP от предыдущего запроса (не забивать канал подряд);
+--   • очередь слива разгружена (<= ASK_ALL_QUEUE_LOW сообщений). Без него
+--     следующий запрос встаёт, пока предыдущий ответ ещё идёт: два-три ответа
+--     по 120 сообщений упираются в канал (у него ~65 сообщений в минуту), и
+--     часть выбрасывается молча.
+--
+-- Состояние живёт в SavedVariables (db.peerAskAll): /reload иначе убивал бы
+-- обход МОЛЧА — ровно та же ловушка, из-за которой пришлось сохранять
+-- peerAskOpen.
+function PeerAskAllStep(db)
+    if type(db) ~= "table" then return false end
+    local job = db.peerAskAll
+    if type(job) ~= "table" then return false end
+    local list = job.list
+    if type(list) ~= "table" or #list == 0 then
+        db.peerAskAll = nil
+        return false
+    end
+    if not db.peerEnabled then
+        db.peerAskAll = nil
+        P("askall: stopped - sharing is off (/nspy peer on)")
+        PeerSync()
+        return false
+    end
+    local nowT = time()
+    if nowT < (tonumber(job.nextAt) or 0) then return false end
+    if #peerQueue > NSP_CONST.ASK_ALL_QUEUE_LOW then return false end
+    local i = tonumber(job.index) or 1
+    if i > #list then
+        -- Конец обхода: снимаем задание и говорим только итог. Никаких
+        -- подсказок — по просьбе владельца (29.11.2026) askall печатает лишь
+        -- прогресс, а справка живёт в /nspy help.
+        db.peerAskAll = nil
+        P(("askall done: %d asked, %d skipped"):format(
+            tonumber(job.sent) or 0, tonumber(job.skipped) or 0))
+        PeerSync()
+        return false
+    end
+    local name = tostring(list[i] or "")
+    -- Индекс двигаем ДО отправки: если PeerAskSend падает по pcall, обход не
+    -- должен вечно стоять на одном имени.
+    job.index = i + 1
+    job.nextAt = nowT + NSP_CONST.ASK_ALL_GAP
+    local okS, done, payload = pcall(PeerAskSend, db, job.minutes, name)
+    if okS and done then
+        job.sent = (tonumber(job.sent) or 0) + 1
+        P(("askall %d/%d: %s"):format(i, #list, name))
+        -- Чтобы streak ответов не блокировал живые записи между запросами.
+        peerStats.ansStreak = 0
+    else
+        job.skipped = (tonumber(job.skipped) or 0) + 1
+        P(("askall %d/%d: %s skipped (%s)")
+            :format(i, #list, name, tostring(okS and payload or done)))
+    end
+    PeerSync()
+    return true
 end
 
 -- PeerAnswerDue(db) — собрать ответ на пришедший Q1, когда прошла случайная
@@ -3344,7 +3588,7 @@ function ReceivePeerAsk(fields, sender)
     PeerSync()
 end
 
-local function ReceivePeerMessage(message, sender, fromBatch)
+local function ReceivePeerMessage(message, sender, fromBatch, fromAnswer)
     -- fromBatch: строку вызвал разбор пачки N5. Счётчики сообщений и лимит
     -- частоты считаются ОДИН раз на сообщение, а не на каждую запись внутри
     -- него — иначе пачка из 5 человек съедала бы 5/120 минутного лимита.
@@ -3406,11 +3650,43 @@ local function ReceivePeerMessage(message, sender, fromBatch)
             "[" .. PeerChannelName() .. "] " .. sender:gsub("|", "?") .. ": " .. message:gsub("|", "?"))
     end
     local nowT = time()
+    -- ── Два лимита вместо одного (29.11.2026) ────────────────────────────────
+    -- Ответ на /nspy ask (пакет A1) встаёт залпом до 120 сообщений. Пока лимит
+    -- был ОДИН на 120 в минуту, этот залп делил его с живым обменом в столице
+    -- (30–50/мин), и живые пакеты отбивались «rate limit» — приём терял данные
+    -- молча, а виноватым выглядел канал. Разделяем: у ответов свой счётчик.
+    -- Тип определяем по ПРЕФИКСУ, до разбора полей: разбор ниже стоит денег, а
+    -- лимит должен отбивать раньше него.
+    local isAnswer = (message:sub(1, 3) == "A1;")
     if nowT - peerStats.inStart >= 60 then
         peerStats.inStart, peerStats.inCount = nowT, 0
     end
+    if nowT - (tonumber(peerStats.inAnsStart) or 0) >= 60 then
+        peerStats.inAnsStart, peerStats.inAnsCount = nowT, 0
+    end
+    if nowT - (tonumber(peerStats.inOrdStart) or 0) >= 60 then
+        peerStats.inOrdStart, peerStats.inOrdCount = nowT, 0
+    end
     peerStats.inCount = peerStats.inCount + 1
-    if peerStats.inCount > 120 then return Reject("rate limit") end
+    if isAnswer then
+        peerStats.inAnsCount = (tonumber(peerStats.inAnsCount) or 0) + 1
+        if peerStats.inAnsCount > NSP_CONST.PEER_IN_ANSWER_MAX then
+            return Reject("rate limit")
+        end
+    else
+        peerStats.inOrdCount = (tonumber(peerStats.inOrdCount) or 0) + 1
+        if peerStats.inOrdCount > NSP_CONST.PEER_IN_MAX then
+            return Reject("rate limit")
+        end
+    end
+    -- Общий предохранитель: без него флуд просто делится на два счётчика.
+    -- Складываем РАЗНЫЕ корзины (рядовые + ответы), а не «всё» и «ответы»:
+    -- иначе ответ считался бы дважды и занижал бы настоящий потолок.
+    -- Наше собственное эхо сюда НЕ доходит — оно отфильтровано выше.
+    if (tonumber(peerStats.inOrdCount) or 0) + (tonumber(peerStats.inAnsCount) or 0)
+        > NSP_CONST.PEER_IN_TOTAL_MAX then
+        return Reject("rate limit")
+    end
     local fields = {}
     for part in (message .. ";"):gmatch("(.-);") do fields[#fields + 1] = part end
     -- Состав канала по протоколам (22.11.2026). Без него не видно, шлют ли пиры
@@ -3675,6 +3951,13 @@ local function ReceivePeerMessage(message, sender, fromBatch)
         -- уже известные поля. У N2/N3 времени нет — тогда nil и работает
         -- старое правило «peer только заполняет пустое».
         peerObservedAt = observedAt,
+        -- Ответ на НАШ /nspy ask (29.11.2026). Отдельный признак нужен потому,
+        -- что peerNew ставится только новой для нас записи: если игрок уже был в
+        -- базе (видели сами, /who, чат), ответ её обновлял, но во вкладку
+        -- «обмен» она не попадала — ровно жалоба владельца «ask не показывает
+        -- полученное в обмене». Признак живёт третьим битом маски peerFlags,
+        -- поэтому схема остаётся 16-слотовой.
+        askNew = fromAnswer and true or nil,
         -- the packet has only the file key; translate it once at intake so the
         -- stored record matches what a local observation would have written
         classLoc = ClassLocFromFile(class),
@@ -3737,11 +4020,28 @@ function ReceivePeerAnswer(message, sender)
     -- ищем nonce в таблице, а не сверяем с единственным «текущим».
     local nowT = time()
     local open = peerStats.askOpen
-    if type(open) ~= "table" then return Ignore("no open requests") end
+    if type(open) ~= "table" then open = {}; peerStats.askOpen = open end
     local req = open[nonce]
+    if type(req) ~= "table" then
+        -- /reload (и перезапуск клиента) стирает peerStats: таблица открытых
+        -- запросов живёт только в памяти. Живой случай 29.11.2026 — запрос
+        -- ушёл, игрок перезагрузил клиент за свежей версией аддона, и дальше
+        -- КАЖДЫЙ ответ отбивался как «no open requests»: пир сливает ответ
+        -- минутами (300 строк по 5 в пачке), поэтому после перезагрузки
+        -- терялся почти целиком. nonce не секрет (он наш собственный), срок
+        -- жизни тот же ASK_OPEN_TTL, поэтому держим его в SavedVariables.
+        local saved = type(db.peerAskOpen) == "table" and db.peerAskOpen[nonce] or nil
+        if type(saved) == "table" and nowT <= (tonumber(saved.expires) or 0) then
+            req = {target = saved.target, minutes = saved.minutes,
+                at = saved.at, expires = saved.expires, rows = saved.rows,
+                restored = true}
+            open[nonce] = req
+        end
+    end
     if type(req) ~= "table" then return Ignore("answer for another request") end
     if nowT > (tonumber(req.expires) or 0) then
         open[nonce] = nil
+        if type(db.peerAskOpen) == "table" then db.peerAskOpen[nonce] = nil end
         return Ignore("answer window closed")
     end
     -- Отвечал тот, кого просили? Для вещания адресата нет. Несовпадение НЕ
@@ -3760,9 +4060,56 @@ function ReceivePeerAnswer(message, sender)
     end
     peerStats.askIn = (peerStats.askIn or 0) + 1
     PeerSync()
+    -- Обратная связь игроку (29.11.2026). Живой случай: запрос ушёл, 12 ответов
+    -- пришли, 19 записей легли в базу — а в чат не вышло ни строки, потому что
+    -- всё про приход печатается через D(), а D при выключенном debugMode писал
+    -- только в кольцо SV. Игрок читает «команда не работает» там, где ответ уже
+    -- получен, поэтому приход печатается через P(), как и отправка.
+    --
+    -- Считаем ДЕЛЬТУ счётчиков приёма: ReceivePeerMessage синхронный, поэтому
+    -- разница до/после — это ровно строки из этого пакета. Отчёт один на пира,
+    -- а не на пакет: ответ приходит пачками по 5 записей, и 12 пакетов дали бы
+    -- 12 одинаковых строк.
+    local beforeNew, beforeMerged = peerStats.received or 0, peerStats.merged or 0
     -- fromBatch = true: сообщение уже посчитано снаружи, второй раз seen не
-    -- увеличиваем (как и у записей внутри пачки).
-    return ReceivePeerMessage(inner, sender, true)
+    -- увеличиваем (как и у записей внутри пачки). fromAnswer = true: это ответ
+    -- на НАШ запрос — по нему записи помечаются признаком askNew и попадают во
+    -- вкладку «обмен», даже если игрок нам уже был известен.
+    local resRecv = ReceivePeerMessage(inner, sender, true, true)
+    local dNew = (peerStats.received or 0) - beforeNew
+    local dMerged = (peerStats.merged or 0) - beforeMerged
+    local rows = dNew + dMerged
+    local answers = req.answers
+    if type(answers) ~= "table" then answers = {}; req.answers = answers end
+    local who = tostring(sender or "?")
+    local st = answers[who]
+    if type(st) ~= "table" then
+        st = {rows = 0, new = 0, merged = 0, packets = 0, gear = 0}
+        answers[who] = st
+    end
+    st.packets = st.packets + 1
+    if rows > 0 then
+        st.rows = st.rows + rows
+        st.new = st.new + dNew
+        st.merged = st.merged + dMerged
+        if not st.announced then
+            st.announced = true
+            P(("peer ask: answer from %s - %d rows (%d new, %d updated)")
+                :format(PeerEsc(who, 40), rows, dNew, dMerged))
+        end
+    else
+        -- Снапшот экипировки (G7) идёт под тем же тегом A1, но строк не несёт.
+        -- Отдельный счётчик, чтобы такой пакет не «съел» единственный отчёт.
+        st.gear = st.gear + 1
+    end
+    -- Итог строк по запросу: он же переживает /reload (см. восстановление nonce
+    -- выше). Без этого после перезагрузки окно закрывалось бы с ложным «никто
+    -- не ответил», хотя ответы уже лежат в базе.
+    req.rows = (tonumber(req.rows) or 0) + rows
+    if type(db.peerAskOpen) == "table" and type(db.peerAskOpen[nonce]) == "table" then
+        db.peerAskOpen[nonce].rows = req.rows
+    end
+    return resRecv
 end
 
 -- ── Приём снапшота экипировки/билда (пакет G7, 20.11.2026) ─────────────────
@@ -4367,6 +4714,15 @@ local function Record(unit)
     local raceFile = nil
     local okR, raceLoc, raceFileRet = pcall(UnitRace, unit)
     if okR then raceFile = raceFileRet end
+
+    -- Пол: UnitSex отдаёт 1=нейтральный, 2=мужской, 3=женский. У незнакомых
+    -- юнитов данных может не быть — тогда поле остаётся nil и в маску идёт 0.
+    local sex = nil
+    local okS, sexCode = pcall(UnitSex, unit)
+    if okS then
+        if sexCode == 2 then sex = "Male"
+        elseif sexCode == 3 then sex = "Female" end
+    end
     local faction = GetFaction(unit)
     if (not faction or faction == "Unknown") and raceFile then
         local set = LearnedFactions(db, raceFile)
@@ -4394,6 +4750,7 @@ local function Record(unit)
         level = level,
         faction = faction,
         race = raceFile,
+        sex = sex,
         guid = UnitGUID(unit),
         zone = PlayerZone(),
         zoneId = PlayerZoneId(),
@@ -6320,20 +6677,20 @@ local HELP_COMMANDS = {
     "/nspy [show]", "/nspy help", "/nspy suggest",
     "/nspy who", "/nspy whostop", "/nspy announce",
     "/nspy peer on", "/nspy peer off", "/nspy peer new",
-    -- ask добавлен 26.11.2026: команда существовала, но в справке её не было —
-    -- узнать о ней можно было только из чужого сообщения.
-    "/nspy ask", "/nspy ask status",
+    -- ask и askall из справки УБРАНЫ по просьбе владельца (29.11.2026): это
+    -- команды для обмена базами между своими установками, а не то, что ищут в
+    -- общем списке команд окна.
     "/nspy reset", "/nspy server", "/nspy menu",
     "/nspy minimap", "/nspy settings", "/nspy me",
 }
 
 local HELP_TEXT = {
-    enUS = { "Player window", "This command list", "Assisted /who: you click search; repeat to stop", "Assisted wide /who: you click search", "Stop a /who scan", "Toggle new-encounter chat messages", "Join the optional player-sharing channel", "Leave the channel and clear pending sends", "What the channel delivered - new to us only", "Ask peers for their newest records over the channel", "Ask: counters and open requests, nothing sent", "Clear the player database", "Server census window (needs NearbySpy_Data)", "Menu window (hub)", "Show/hide the minimap button", "Settings window (peer sharing)", "This character's journal: playtime, zones, encounters, level"},
-    zhCN = { "玩家窗口", "命令列表", "辅助 /who：点击搜索；再次输入可停止", "辅助广域 /who：点击搜索", "停止 /who 扫描", "切换新遇见玩家的聊天提示", "加入可选的玩家共享频道", "退出频道并清空待发队列", "频道带来的新记录（仅新增）", "通过频道向其他玩家请求他们的最新记录", "请求：计数器和待答请求（不发送）", "清空玩家数据库", "服务器普查窗口(需要 NearbySpy_Data)", "菜单窗口 (hub)", "显示/隐藏小地图按钮", "设置窗口 (共享开关)", "本角色的日志：游戏时长、区域、遇见、等级"},
-    ruRU = { "Окно игроков", "Список команд", "Помощник /who: нажимай лупу; повтор — стоп", "Широкий /who: жми лупу", "Остановить скан /who", "Вкл/выкл сообщения о новых встречах", "Вступить в канал обмена игроками", "Покинуть канал и очистить очередь", "Что пришло из канала — только новые для нас", "Спросить у пиров их свежие записи через канал", "Запрос: счётчики и открытые запросы, без отправки", "Очистить базу игроков", "Окно ценза сервера (нужен NearbySpy_Data)", "Окно меню (hub)", "Показать/скрыть кнопку миникарты", "Окно настроек (обмен)", "Журнал персонажа: время в игре, зоны, встречи, уровень"},
-    deDE = { "Spielerfenster", "Befehlsübersicht", "Assistiertes /who: Suche anklicken; erneut = Stopp", "Breites /who: Suche anklicken", "/who-Scan stoppen", "Meldungen über neue Begegnungen umschalten", "Optionalem Austauschkanal beitreten", "Kanal verlassen und Warteschlange leeren", "Was der Kanal geliefert hat - nur neue für uns", "Andere Spieler über den Kanal nach ihren neuesten Einträgen fragen", "Abfrage: Zähler und offene Anfragen, ohne Senden", "Spielerdatenbank leeren", "Server-Zensusfenster (benötigt NearbySpy_Data)", "Menüfenster (Hub)", "Minimap-Button ein-/ausblenden", "Einstellungsfenster (Peer-Austausch)", "Journal dieses Charakters: Spielzeit, Zonen, Begegnungen, Stufe"},
-    frFR = { "Fenêtre des joueurs", "Liste des commandes", "/who assisté : cliquer sur recherche ; répéter pour arrêter", "/who large assisté : cliquer recherche", "Arrêter le scan /who", "Activer/désactiver les annonces de rencontres", "Rejoindre le canal de partage facultatif", "Quitter le canal et vider la file", "Ce que le canal a livré - nouveaux uniquement", "Demander aux autres joueurs leurs entrées les plus récentes via le canal", "Requête : compteurs et demandes en attente, sans envoi", "Effacer la base des joueurs", "Fenêtre de recensement (nécessite NearbySpy_Data)", "Fenêtre de menu (hub)", "Afficher/masquer le bouton de la minicarte", "Fenêtre des réglages (partage peer)", "Journal du personnage : temps de jeu, zones, rencontres, niveau"},
-    koKR = { "플레이어 창", "명령어 목록", "보조 /who: 검색 클릭, 다시 입력하면 중지", "보조 전체 /who: 검색 클릭", "/who 스캔 중지", "새 만남 채팅 알림 전환", "선택적 플레이어 공유 채널 참가", "채널 나가기 및 전송 대기열 비우기", "채널에서 받은 신규 기록만", "채널로 다른 플레이어에게 최신 기록을 요청합니다", "요청: 카운터와 대기 중인 요청 (전송 없음)", "플레이어 데이터베이스 삭제", "서버 센서스 창 (NearbySpy_Data 필요)", "메뉴 창 (허브)", "미니맵 버튼 표시/숨기기", "설정 창 (피어 공유)", "이 캐릭터의 일지: 플레이 시간, 지역, 만남, 레벨"},
+    enUS = { "Player window", "This command list", "Assisted /who: you click search; repeat to stop", "Assisted wide /who: you click search", "Stop a /who scan", "Toggle new-encounter chat messages", "Join the optional player-sharing channel", "Leave the channel and clear pending sends", "What the channel delivered - new to us only", "Clear the player database", "Server census window (needs NearbySpy_Data)", "Menu window (hub)", "Show/hide the minimap button", "Settings window (peer sharing)", "This character's journal: playtime, zones, encounters, level"},
+    zhCN = { "玩家窗口", "命令列表", "辅助 /who：点击搜索；再次输入可停止", "辅助广域 /who：点击搜索", "停止 /who 扫描", "切换新遇见玩家的聊天提示", "加入可选的玩家共享频道", "退出频道并清空待发队列", "频道带来的新记录（仅新增）", "清空玩家数据库", "服务器普查窗口(需要 NearbySpy_Data)", "菜单窗口 (hub)", "显示/隐藏小地图按钮", "设置窗口 (共享开关)", "本角色的日志：游戏时长、区域、遇见、等级"},
+    ruRU = { "Окно игроков", "Список команд", "Помощник /who: нажимай лупу; повтор — стоп", "Широкий /who: жми лупу", "Остановить скан /who", "Вкл/выкл сообщения о новых встречах", "Вступить в канал обмена игроками", "Покинуть канал и очистить очередь", "Что пришло из канала — только новые для нас", "Очистить базу игроков", "Окно ценза сервера (нужен NearbySpy_Data)", "Окно меню (hub)", "Показать/скрыть кнопку миникарты", "Окно настроек (обмен)", "Журнал персонажа: время в игре, зоны, встречи, уровень"},
+    deDE = { "Spielerfenster", "Befehlsübersicht", "Assistiertes /who: Suche anklicken; erneut = Stopp", "Breites /who: Suche anklicken", "/who-Scan stoppen", "Meldungen über neue Begegnungen umschalten", "Optionalem Austauschkanal beitreten", "Kanal verlassen und Warteschlange leeren", "Was der Kanal geliefert hat - nur neue für uns", "Spielerdatenbank leeren", "Server-Zensusfenster (benötigt NearbySpy_Data)", "Menüfenster (Hub)", "Minimap-Button ein-/ausblenden", "Einstellungsfenster (Peer-Austausch)", "Journal dieses Charakters: Spielzeit, Zonen, Begegnungen, Stufe"},
+    frFR = { "Fenêtre des joueurs", "Liste des commandes", "/who assisté : cliquer sur recherche ; répéter pour arrêter", "/who large assisté : cliquer recherche", "Arrêter le scan /who", "Activer/désactiver les annonces de rencontres", "Rejoindre le canal de partage facultatif", "Quitter le canal et vider la file", "Ce que le canal a livré - nouveaux uniquement", "Effacer la base des joueurs", "Fenêtre de recensement (nécessite NearbySpy_Data)", "Fenêtre de menu (hub)", "Afficher/masquer le bouton de la minicarte", "Fenêtre des réglages (partage peer)", "Journal du personnage : temps de jeu, zones, rencontres, niveau"},
+    koKR = { "플레이어 창", "명령어 목록", "보조 /who: 검색 클릭, 다시 입력하면 중지", "보조 전체 /who: 검색 클릭", "/who 스캔 중지", "새 만남 채팅 알림 전환", "선택적 플레이어 공유 채널 참가", "채널 나가기 및 전송 대기열 비우기", "채널에서 받은 신규 기록만", "플레이어 데이터베이스 삭제", "서버 센서스 창 (NearbySpy_Data 필요)", "메뉴 창 (허브)", "미니맵 버튼 표시/숨기기", "설정 창 (피어 공유)", "이 캐릭터의 일지: 플레이 시간, 지역, 만남, 레벨"},
 }
 local EffectiveLocale -- forward: defined with the settings selectors below
 local helpWin
@@ -6613,7 +6970,17 @@ local function TacticalVisible(p, now, filt)
         -- поэтому в «Свежих» peer-записей не было никогда (замечание владельца
         -- 26.11.2026: «эти новые по обмену надо показывать в списке свежие»).
         local t = NspEffectiveTime(p)
-        return t > 0 and (now - t) <= TACTICAL_FRESH
+        if t > 0 and (now - t) <= TACTICAL_FRESH then return true end
+        -- ⚠️ Окно времени — не единственное условие (27.11.2026, решение
+        -- владельца: «Свежие это сумма новые + обмен и ещё что было до сессии»).
+        -- Раньше «Свежие» были ТОЛЬКО окном 5 минут и потому могли оказаться
+        -- меньше каждой из вкладок, из которых состоят: за час в столице
+        -- «Новые 900», «Обмен 400», «Свежие 60» — сравнивать бессмысленно.
+        -- Теперь к окну добавлены «Новые» (свои находки за сессию) и «Обмен»
+        -- (записи канала за сессию), то есть «Свежие» — надмножество обеих.
+        -- Записи прошлых сессий попадают сюда по времени, как и раньше.
+        if (p.firstSeen or 0) >= tactical.started then return true end
+        return (p.peerAt or 0) >= tactical.started
     elseif filt == "new" then
         -- Only OUR OWN finds. A peer record gets firstSeen at the moment the
         -- packet arrives, so it satisfied the time check and filled "New" with
@@ -6622,12 +6989,18 @@ local function TacticalVisible(p, now, filt)
         -- their own filter.
         return (p.firstSeen or 0) >= tactical.started and p.source ~= "peer"
     elseif filt == "peern" then
-        -- Только то, чему канал научил ЗА ЭТУ СЕССИЮ. peerNew/peerAt лежат в
+        -- Только то, чему канал научил ЗА ЭТУ СЕССИЮ. peerAt/peerNew лежат в
         -- SavedVariables и живут после релога, поэтому без проверки на
         -- tactical.started вкладка показывала все записи канала за всё время
         -- (на живом файле — 1451 строка за 19 часов). Это ровно та же ошибка,
         -- что была у фильтра "new", и лечится так же.
-        return (p.peerAt or 0) >= tactical.started and p.peerNew == true
+        -- askNew (29.11.2026): запись пришла ОТВЕТОМ на наш /nspy ask. Раньше
+        -- вкладка требовала peerNew, а он ставится только если игрок был нам
+        -- НЕИЗВЕСТЕН: ответ по уже известному игроку обновлял его молча, и
+        -- «спросил — ничего не появилось» (жалоба владельца). Теперь запрос
+        -- виден во вкладке и по знакомым игрокам.
+        return (p.peerAt or 0) >= tactical.started
+            and (p.peerNew == true or p.askNew == true)
     end
     return true
 end
@@ -6696,6 +7069,15 @@ function NspTabCounts(now)
         if TacticalVisible(p, now, "new") then newAll = newAll + 1 end
     end
     out.newAll = newAll
+    -- Отдельно — чистое окно 5 минут для карточки-метрики «АКТИВНЫ < 5 МИН»:
+    -- таб «Свежие» с 27.11.2026 шире (новые + обмен), а подпись карточки
+    -- обещает ровно пять минут, и врать она не должна. Считается по тому же
+    -- буферу, отдельного прохода по базе нет.
+    local _, win = NspTopPlayers(db, "lastSeen", NSP_CONST.MAX_ROWS, function(p)
+        local t = NspEffectiveTime(p)
+        return t > 0 and (now - t) <= TACTICAL_FRESH
+    end)
+    out.freshWin = win or 0
     tactical.tabCache = { key = key, n = out }
     return out
 end
@@ -7147,7 +7529,7 @@ TacticalUpdate = function()
         local tabN = NspTabCounts(time())
         tactical.total.value:SetText(NspShortNum(st.total))
         tactical.total.detail:SetText("+" .. NspShortNum(tabN.newAll) .. " " .. L("UI_NEW_SHORT"))
-        tactical.fresh.value:SetText(NspShortNum(tabN.fresh))
+        tactical.fresh.value:SetText(NspShortNum(tabN.freshWin or tabN.fresh))
         tactical.fresh.detail:SetText(("15m %s; 1h %s"):format(NspShortNum(st.f15), NspShortNum(st.f60)))
         tactical.factions.value:SetText(("|cffff6666%s %s|r ; |cff6699ff%s %s|r"):format(L("HORDE"), NspShortNum(st.horde), L("ALLIANCE"), NspShortNum(st.alliance)))
         tactical.factions.detail:SetText(st.unknown > 0 and ("? " .. NspShortNum(st.unknown)) or "")
@@ -7204,6 +7586,33 @@ TacticalUpdate = function()
         tactical.status:SetText("|cff45dc9b+|r " .. L("UI_LIVE") .. " ; " .. TacticalSources())
     end)
     if not ok then P(L("ERR_LIST") .. tostring(err)) end
+end
+
+-- NspRequestRepaint() — «перерисуй окно скоро», а не на каждый пакет.
+--
+-- Зачем (29.11.2026): TacticalUpdate вызывался только из OnShow, клика по табу
+-- и галочки «все миры». Пока окно открыто, приход записей из канала ничего не
+-- перерисовывал: в чат шли «Peer in: … new» пачками, а числа на вкладках стояли
+-- на месте (жалоба владельца «вкладка обмен не увеличивается»).
+--
+-- Звать TacticalUpdate прямо из приёма нельзя: он пересчитывает агрегаты и
+-- перебирает базу — на пачке из 5 записей это несколько полных перерисовок в
+-- секунду. Поэтому вызовы СКЛЕИВАЮТСЯ: первый ставит отложенную перерисовку,
+-- остальные в окне ожидания ничего не делают. Задержка — REPAINT_DELAY.
+function NspRequestRepaint()
+    local win = _G and _G.NearbySpyWindow
+    if not win or type(win.IsShown) ~= "function" or not win:IsShown() then return end
+    if tactical.repaintDue then return end
+    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
+        pcall(TacticalUpdate)   -- клиент без таймеров: лучше сразу, чем никогда
+        return
+    end
+    tactical.repaintDue = true
+    C_Timer.After(NSP_CONST.REPAINT_DELAY, function()
+        tactical.repaintDue = nil
+        local w = _G and _G.NearbySpyWindow
+        if w and type(w.IsShown) == "function" and w:IsShown() then pcall(TacticalUpdate) end
+    end)
 end
 
 local function BuildWindow()
@@ -9037,7 +9446,6 @@ SlashCmdList["NEARBYSPY"] = function(msg)
                 :format(tostring(type(peerStats.askPending) == "table"),
                         peerStats.askNotMe or 0, peerStats.askWrongSender or 0,
                         tostring(peerStats.askLastFrom or "nobody")))
-            P("peer ask: an answer is the newest rows the peer saw in the window - the channel carries ~10 messages a minute, not a whole dump")
         elseif askMode == "list" then
             local peers = PeerAskKnownPeers(db)
             if #peers == 0 then
@@ -9060,12 +9468,71 @@ SlashCmdList["NEARBYSPY"] = function(msg)
                 P("peer ask not sent: " .. tostring(payload))
             else
                 P(("peer ask queued: %s"):format(tostring(payload)))
-                if target then
-                    P(("  only %s will answer, so you can go through peers one by one"):format(target))
-                else
-                    P("  everybody who has this version will answer - add a name to ask one peer only")
+            end
+            if PeerSync then pcall(PeerSync) end
+        end
+    elseif msg == "askall" or msg:match("^askall%s")
+        or msg == "peer askall" or msg:match("^peer askall%s") then
+        -- Обход пиров по очереди (29.11.2026):
+        --   /nspy askall 180        спросить КАЖДОГО пира по очереди, за 3 часа
+        --   /nspy askall            то же с окном по умолчанию (60 мин)
+        --   /nspy askall stop       остановить обход
+        --   /nspy askall status     где обход сейчас
+        -- Имена берутся из канала (db.debug.peerSenders) — это ровно те, кто в
+        -- нём говорят, поэтому отдельный список вводить не нужно.
+        local restAll = msg:match("^peer askall%s+(.+)$") or msg:match("^askall%s+(.+)$")
+        restAll = restAll and restAll:gsub("^%s+", ""):gsub("%s+$", "") or nil
+        if restAll == "stop" then
+            if type(db.peerAskAll) == "table" then
+                local done = tonumber(db.peerAskAll.sent) or 0
+                local all = type(db.peerAskAll.list) == "table" and #db.peerAskAll.list or 0
+                db.peerAskAll = nil
+                P(("askall: stopped at %d of %d"):format(done, all))
+            else
+                P("askall: not running")
+            end
+            if PeerSync then pcall(PeerSync) end
+        elseif restAll == "status" then
+            local job = db.peerAskAll
+            if type(job) ~= "table" then
+                P("askall: not running")
+            else
+                local all = type(job.list) == "table" and #job.list or 0
+                local idx = tonumber(job.index) or 1
+                local left = (tonumber(job.nextAt) or 0) - time()
+                if left < 0 then left = 0 end
+                P(("askall: %d of %d asked, %d skipped, window %d min, next in %ds, queue %d")
+                    :format((tonumber(job.sent) or 0), all, tonumber(job.skipped) or 0,
+                            tonumber(job.minutes) or 60, math.floor(left), #peerQueue))
+            end
+        else
+            local minutes = tonumber(restAll) or 60
+            local peers = PeerAskKnownPeers(db)
+            local list = {}
+            for i = 1, #peers do
+                local nm = tostring(peers[i].name or "")
+                if nm ~= "" and not PeerIsMe(nm) then list[#list + 1] = nm end
+            end
+            if #list == 0 then
+                P("askall: nobody has spoken in the channel yet")
+            else
+                -- Потолок открытых запросов: обход держит запрос каждого
+                -- спрошенного до истечения окна, и сверх потолка ранние
+                -- вытеснялись бы — их ответы пришли бы «чужими».
+                local capped = #list
+                if capped > NSP_CONST.ASK_OPEN_MAX then capped = NSP_CONST.ASK_OPEN_MAX end
+                local picked = {}
+                for i = 1, capped do picked[i] = list[i] end
+                db.peerAskAll = {
+                    list = picked, index = 1, minutes = minutes,
+                    nextAt = 0, sent = 0, skipped = 0, at = time(),
+                }
+                peerStats.ansStreak = 0
+                P(("askall: %d peers, window %d min"):format(#picked, minutes))
+                if #list > #picked then
+                    P(("askall: %d left out, open-request ceiling is %d")
+                        :format(#list - #picked, NSP_CONST.ASK_OPEN_MAX))
                 end
-                P("  it leaves on the next click in the world (hardware gate); /nspy peer send forces it")
             end
             if PeerSync then pcall(PeerSync) end
         end
@@ -9103,9 +9570,13 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         for _, p in pairs(db.players) do
             if (p.peerAt or 0) > 0 then
                 local thisSession = (p.peerAt or 0) >= tactical.started
-                if p.peerNew and thisSession then fresh = fresh + 1 end
+                -- askNew — ответ на наш /nspy ask; считается «новым» для списка
+                -- наравне с peerNew (29.11.2026), иначе команда показывала бы
+                -- не то, что вкладка.
+                local isNewRow = thisSession and (p.peerNew or p.askNew)
+                if isNewRow then fresh = fresh + 1 end
                 if p.peerForeign then foreign = foreign + 1 end
-                if not onlyNew or (p.peerNew and thisSession) then list[#list + 1] = p end
+                if not onlyNew or isNewRow then list[#list + 1] = p end
             end
         end
         if #list == 0 then
@@ -9119,7 +9590,7 @@ SlashCmdList["NEARBYSPY"] = function(msg)
                 local p = list[i]
                 P(("%d. %s (%s %s, %s) - %s, %s%s"):format(i, p.name or "?",
                     p.class or "?", tostring(p.level or "?"), p.faction or "?",
-                    p.peerNew and L("PEER_TAG_NEW") or L("PEER_TAG_UPD"),
+                    (p.peerNew or p.askNew) and L("PEER_TAG_NEW") or L("PEER_TAG_UPD"),
                     TimeAgo(p.peerAt),
                     p.peerForeign and (" [" .. PeerEsc(p.realm or "?", 40) .. "]") or ""))
             end
