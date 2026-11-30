@@ -141,6 +141,27 @@ class AutoRealmTests(unittest.TestCase):
         self.setv("REALM_GET", KNOWN[0])
         self.assertIsNone(self.auto())
 
+    def test_empty_realm_list_is_not_cached(self):
+        # Аддон данных грузится ПОЗЖЕ NearbySpy: на ADDON_LOADED снимка ещё нет.
+        # Если закэшировать пустоту, автодетект молчит всю сессию — так и вышло
+        # 30.11.2026 (realm: unknown в логе при живом SelectedRealmName).
+        src = SOURCE.read_text(encoding="utf-8")
+        block = src[src.index("function NspKnownRealms()"):src.index("\nfunction NspIsKnownRealm")]
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("NSP_KNOWN_REALMS = nil\nNearbySpyDB = { game = 'forever' }\n"
+                    "function GetDB() return NearbySpyDB end")
+        lua.execute(block)
+        known = lua.globals()["NspKnownRealms"]
+        # 1. снимка нет — список пуст и НЕ закэширован
+        self.assertEqual(0, len(known()), "без снимка список пуст")
+        self.assertIsNone(lua.eval("NSP_KNOWN_REALMS"), "пустой список нельзя кэшировать")
+        # 2. снимок появился — тот же вызов обязан его увидеть
+        lua.execute("NearbySpyData = { games = { forever = { realms = "
+                    "{ ['CAMWOW EU5 Realm 1 PvE'] = 10 } } } }")
+        got = known()
+        self.assertEqual(1, len(got), "после загрузки снимка список должен наполниться")
+        self.assertEqual("CAMWOW EU5 Realm 1 PvE", str(got[1]))
+
     def test_missing_battlenet_is_survivable(self):
         # C_BattleNet в этом билде может отсутствовать целиком.
         self.lua.execute("C_BattleNet = nil")
