@@ -5041,6 +5041,13 @@ function NspAutoRealm()
         return C_BattleNet.GetGameAccountInfoByGUID(UnitGUID("player"))
     end)
     if hit then return hit end
+    -- Данные персонажа: на retail несут name/race/class, а в некоторых сборках и
+    -- поле мира. Дешёвый локальный геттер, поэтому пробуем.
+    hit = try(function()
+        if not (C_PlayerInfo and C_PlayerInfo.GetPlayerCharacterData) then return nil end
+        return C_PlayerInfo.GetPlayerCharacterData(UnitGUID("player"))
+    end)
+    if hit then return hit end
     hit = try(function()
         if type(GetGuildInfo) ~= "function" then return nil end
         return GetGuildInfo("player")
