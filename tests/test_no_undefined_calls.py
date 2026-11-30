@@ -96,6 +96,7 @@ UIDropDownMenu_Initialize UIDropDownMenu_SetText UIDropDownMenu_SetWidth
 canaccessvalue
 GetNormalizedRealmName GetPlayerInfoByGUID GetAutoCompleteRealms UnitFullName
 GetGuildInfo BNGetInfo GetCurrentRegion
+SelectedRealmName GetNameAndServerNameFromGUID
 UnitIsPVP UnitIsPVPFreeForAll GetPVPDesired IsPVPTimerRunning GetPVPTimer
 C_PvP C_AutoComplete GetInstanceInfo UnitFactionGroup
 """.split())

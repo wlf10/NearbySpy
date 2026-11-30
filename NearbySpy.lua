@@ -4993,7 +4993,18 @@ function NspAutoRealm()
         return pickAny(unpack(packed, 2, 16))
     end
 
-    local hit = try(function() return GetRealmName() end)
+    -- SelectedRealmName и GetNameAndServerNameFromGUID (30.11.2026) — найдены
+    -- полным инвентарём клиентского API (11 167 имён в 274 пространствах, снят
+    -- зондом NspApiList). Оба чистые геттеры: первый читает выбранный мир,
+    -- второй разбирает GUID на имя и мир. Проверены в игре отдельным зондом.
+    local hit = try(function() return SelectedRealmName() end)
+    if hit then return hit end
+    hit = try(function()
+        if type(GetNameAndServerNameFromGUID) ~= "function" then return nil end
+        return unpack({ GetNameAndServerNameFromGUID(UnitGUID("player")) }, 2, 4)
+    end)
+    if hit then return hit end
+    hit = try(function() return GetRealmName() end)
     if hit then return hit end
     hit = try(function() return GetNormalizedRealmName() end)
     if hit then return hit end
