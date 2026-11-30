@@ -6,3 +6,4 @@
 ## X-Website: https://foragerstats.com
 
 NearbySpyData.lua
+NearbySpy_Realm.lua

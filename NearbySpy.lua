@@ -5009,11 +5009,13 @@ function NspAutoRealm()
         return pickAny(unpack(packed, 2, 16))
     end
 
+    -- hit объявляется здесь: подсказка из файла проверяется ПОСЛЕ живых API.
+    local hit
     -- SelectedRealmName и GetNameAndServerNameFromGUID (30.11.2026) — найдены
     -- полным инвентарём клиентского API (11 167 имён в 274 пространствах, снят
     -- зондом NspApiList). Оба чистые геттеры: первый читает выбранный мир,
     -- второй разбирает GUID на имя и мир. Проверены в игре отдельным зондом.
-    local hit = try(function() return SelectedRealmName() end)
+    hit = try(function() return SelectedRealmName() end)
     if hit then return hit end
     hit = try(function()
         if type(GetNameAndServerNameFromGUID) ~= "function" then return nil end
@@ -5051,6 +5053,24 @@ function NspAutoRealm()
     hit = try(function()
         if type(GetGuildInfo) ~= "function" then return nil end
         return GetGuildInfo("player")
+    end)
+    if hit then return hit end
+
+    -- Подсказка из файла (30.11.2026) — ПОСЛЕ всех живых API, но ДО ростера
+    -- гильдии: ростер может быть кросс-реалмовым и ничего не сказать о нас, а
+    -- подсказка сверена со снимком сайта и подтверждена тремя аддонами.
+    --
+    -- Зачем вообще: клиент Forever не отдаёт имя мира НИКАКИМ способом —
+    -- проверено полным инвентарём (11 167 имён) и адресными вызовами в игре
+    -- (все возвращают "" или 0). Поэтому мир засевается снаружи:
+    -- scripts/seed_realm.py пишет его в NearbySpy_Data/NearbySpy_Realm.lua,
+    -- беря значение из SV других аддонов, где клиент записал мир сам.
+    -- Если клиент когда-нибудь начнёт отдавать мир, живой ответ будет главнее —
+    -- подсказка стоит ниже всех API-путей.
+    hit = try(function()
+        local hint = rawget(_G, "NearbySpyRealmHint")
+        if type(hint) ~= "table" then return nil end
+        return hint.realm
     end)
     if hit then return hit end
 
