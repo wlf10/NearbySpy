@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.6.7
+    NearbySpy 1.6.8
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -4667,37 +4667,134 @@ function NspIsKnownRealm(name)
     return false
 end
 
--- Что ФАКТИЧЕСКИ отдают клиентские API про мир. Возвращает список пар
--- {api, значение}; значение уже строкой — так его печатают и так пишут в SV.
+-- Что ФАКТИЧЕСКИ отдают клиентские API про мир, регион и тип PvP.
+-- Возвращает список пар {api, значение}; значение уже строкой — так его печатают
+-- и так пишут в SV.
+--
+-- Зачем так широко (30.11.2026): дамп API клиента (272 пространства, 4950
+-- функций) показал, что прямого «тип реалма» в нём НЕТ — есть только
+-- C_PvP.GetZonePVPInfo, C_PvP.IsPVPMap, C_PvP.IsWarMode* и
+-- C_AutoComplete.GetAutoCompleteRealms. Значит PvE/PvP выводится из признаков
+-- зоны и флага игрока, а не читается готовым. Каждый кандидат вызывается ПОД
+-- pcall: в этом билде часть имён существует как заглушка, а часть отсутствует.
 function NspRealmProbe()
     local out = {}
     local function add(label, fn)
-        local ok, a, b = pcall(fn)
+        local ok, a, b, c = pcall(fn)
         local value
         if not ok then
             value = "error: " .. tostring(a)
         elseif type(a) == "table" then
             local parts = {}
-            for i, x in ipairs(a) do parts[i] = tostring(x) end
-            value = "{" .. table.concat(parts, ", ") .. "}"
+            local n = 0
+            for i, x in ipairs(a) do parts[i] = tostring(x); n = i end
+            value = (n > 0) and ("{" .. table.concat(parts, ", ") .. "}") or "{}"
         elseif a == nil and b ~= nil then
-            value = tostring(b)
+            value = "nil, " .. tostring(b) .. (c ~= nil and (", " .. tostring(c)) or "")
+        elseif b ~= nil then
+            value = tostring(a) .. ", " .. tostring(b) .. (c ~= nil and (", " .. tostring(c)) or "")
         else
             value = string.format("%q", tostring(a))
         end
         out[#out + 1] = { label, value }
     end
+
+    -- 1. Имя мира: четыре дороги, все пустые в этом билде (проверено 30.11).
     add("GetRealmName", function() return GetRealmName() end)
     add("GetNormalizedRealmName", function() return GetNormalizedRealmName() end)
-    add("UnitName", function() local n, r = UnitName("player"); return n, r end)
-    add("UnitFullName", function() local n, r = UnitFullName("player"); return n, r end)
     add("GetPlayerInfoByGUID", function()
         local _, _, _, _, _, _, realm = GetPlayerInfoByGUID(UnitGUID("player"))
         return realm
     end)
-    add("GetAutoCompleteRealms", function() return GetAutoCompleteRealms() end)
+    add("C_AutoComplete.GetAutoCompleteRealms", function()
+        return C_AutoComplete and C_AutoComplete.GetAutoCompleteRealms
+            and C_AutoComplete.GetAutoCompleteRealms() or "no api"
+    end)
+
+    -- 2. Тип PvP: свойство ЗОНЫ, а не реалма. На PvP-реалме в спорной зоне флаг
+    --    PvP держится включённым постоянно, на PvE — только по /pvp.
+    add("C_PvP.GetZonePVPInfo", function()
+        return C_PvP and C_PvP.GetZonePVPInfo and C_PvP.GetZonePVPInfo() or "no api"
+    end)
+    add("C_PvP.IsPVPMap", function()
+        return C_PvP and C_PvP.IsPVPMap and C_PvP.IsPVPMap() or "no api"
+    end)
+    add("C_PvP.IsWarModeFeatureEnabled", function()
+        return C_PvP and C_PvP.IsWarModeFeatureEnabled and C_PvP.IsWarModeFeatureEnabled() or "no api"
+    end)
+    add("C_PvP.IsWarModeActive", function()
+        return C_PvP and C_PvP.IsWarModeActive and C_PvP.IsWarModeActive() or "no api"
+    end)
+    add("C_PvP.IsWarModeDesired", function()
+        return C_PvP and C_PvP.IsWarModeDesired and C_PvP.IsWarModeDesired() or "no api"
+    end)
+
+    -- 3. Флаг PvP самого игрока: главный признак при отсутствии готового типа.
+    --    В этом билде часть имён может отсутствовать — проверяем существование,
+    --    иначе probe печатает "attempt to call a nil value" вместо ответа.
+    local function callv(name, ...)
+        local fn = rawget(_G, name)
+        if type(fn) ~= "function" then return "no api" end
+        local ok, a = pcall(fn, ...)
+        if not ok then return "error: " .. tostring(a) end
+        return a
+    end
+    add("UnitIsPVP", function() return callv("UnitIsPVP", "player") end)
+    add("UnitIsPVPFreeForAll", function() return callv("UnitIsPVPFreeForAll", "player") end)
+    add("GetPVPDesired", function() return callv("GetPVPDesired") end)
+    add("IsPVPTimerRunning", function() return callv("IsPVPTimerRunning") end)
+    add("GetPVPTimer", function() return callv("GetPVPTimer") end)
+
+    -- 4. Где мы вообще: тип инстанса и тип карты. Вне инстанса и вне столицы
+    --    признак флага PvP осмыслен; в санктуарии — нет.
+    add("GetInstanceInfo", function() return GetInstanceInfo() end)
+    add("C_Map.GetMapInfo", function()
+        local id = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+        if not id then return "no map" end
+        local info = C_Map.GetMapInfo(id)
+        if type(info) ~= "table" then return tostring(id) end
+        return table.concat({ tostring(id), tostring(info.mapType), tostring(info.name) }, ", ")
+    end)
+    add("UnitFactionGroup", function() return UnitFactionGroup("player") end)
     add("GetCVar portal", function() return GetCVar("portal") end)
     return out
+end
+
+-- PvE/PvP мира по признакам, которые есть (готового типа реалма в API нет).
+-- Возвращает "pvp", "pve" или nil («не определить»).
+--
+-- Логика: на PvP-мире в открытом мире PvP-флаг держится включённым сам, на
+-- PvE — только если игрок включил его вручную. Поэтому:
+--   * в инстансе и в санктуарии/столице признак НЕ считается (там флаг гасится
+--     на любом мире) → nil, а не догадка;
+--   * флаг включён и мы в открытом мире → "pvp";
+--   * флаг выключен → "pve" (ручной /pvp на PvE-мире даёт ложный "pvp", но
+--     обратной ошибки не бывает: выключенный флаг на PvP-мире невозможен).
+function NspPvpModeGuess()
+    local inInstance = (GetInstanceInfo and GetInstanceInfo()) and true or false
+    if inInstance then
+        local _, itype = GetInstanceInfo()
+        if itype and itype ~= "none" and itype ~= "" then return nil end
+    end
+    local zoneType
+    if C_PvP and C_PvP.GetZonePVPInfo then
+        local ok, a = pcall(C_PvP.GetZonePVPInfo)
+        if ok then zoneType = a end
+    end
+    -- Санктуарий и своя столица гасят флаг на любом мире: там признак пустой.
+    if zoneType == "sanctuary" or zoneType == "friendly" then return nil end
+    local flag
+    if type(UnitIsPVP) == "function" then
+        local ok, v = pcall(UnitIsPVP, "player")
+        if ok then flag = v end
+    end
+    if flag == nil and type(GetPVPDesired) == "function" then
+        local ok, v = pcall(GetPVPDesired)
+        if ok then flag = v end
+    end
+    if flag == nil then return nil end
+    if flag then return "pvp" end
+    return "pve"
 end
 
 -- Автоопределение: пробуем кандидатов и принимаем ПЕРВОЕ значение, которое есть
@@ -4726,6 +4823,19 @@ function NspAutoRealm()
     end)
     hit = ok and pick(v)
     if hit then return hit end
+    return nil
+end
+
+-- Тип правил из ИМЕНИ мира: "CAMWOW EU5 Realm 1 PvE" -> "PvE", "... PvP" -> "PvP",
+-- "... RP PvP" -> "RP PvP". Отдельного поля в снимке нет — сайт отдаёт только
+-- total, так что имя единственный источник. Возвращает nil, если суффикса нет.
+function NspRealmRules(name)
+    if type(name) ~= "string" or name == "" then return nil end
+    if name:match("RP%s+[Pp][Vv][Pp]") then return "RP PvP" end
+    local rules = name:match("([Pp][Vv][Ee])%s*$")
+    if rules then return "PvE" end
+    rules = name:match("([Pp][Vv][Pp])%s*$")
+    if rules then return "PvP" end
     return nil
 end
 
@@ -9554,6 +9664,13 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         local cur = (type(db.realm) == "string" and db.realm ~= "") and db.realm or nil
         if arg == nil then
             P(cur and ("realm: " .. cur) or "realm: unknown")
+            -- Тип правил из имени + определённый по признакам флага PvP. Две
+            -- разные вещи: первое — свойство выбранного мира, второе — догадка
+            -- клиента. Печатаем обе, чтобы расхождение было видно сразу.
+            local rules = NspRealmRules(cur)
+            local guess = NspPvpModeGuess()
+            P(("rules: %s; flag says: %s")
+                :format(rules or "?", guess or "unknown"))
             if #known == 0 then
                 P("realm: list unavailable (NearbySpy_Data not loaded)")
             else
@@ -9565,15 +9682,25 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             for _, pair in ipairs(NspRealmProbe()) do
                 P(("realm probe %s = %s"):format(tostring(pair[1]), tostring(pair[2])))
             end
+            P("realm probe pvp mode guess = " .. tostring(NspPvpModeGuess() or "unknown"))
         else
             local name = arg
             local idx = tonumber(arg)
             if idx and known[idx] then name = known[idx] end
+            -- Сверка с признаком: не отказ, а предупреждение одной строкой.
+            -- Признак выведен из флага PvP и может врать (ручной /pvp на PvE),
+            -- поэтому решает игрок, а не эвристика.
+            local rules = NspRealmRules(name)
+            local guess = NspPvpModeGuess()
             local fixed, merged = NspSetRealm(db, name)
             if fixed == nil then
                 P("realm: not set (" .. tostring(merged or "?") .. ")")
             else
                 P(("realm: %s; records %d, merged %d"):format(db.realm, fixed, merged))
+                if rules and guess and string.lower(rules) ~= string.lower(guess) then
+                    P(("realm: warning, %s world but the PvP flag says %s")
+                        :format(rules, guess))
+                end
                 if type(NspRequestRepaint) == "function" then NspRequestRepaint() end
             end
         end

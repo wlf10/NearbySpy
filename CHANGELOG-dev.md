@@ -2,6 +2,34 @@
 
 Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (2026-10-11): the first public version starts from a clean slate, the history of internal development lives here.
 
+## 1.6.8 (2026-11-30, ВЫПУЩЕНА)
+
+    Дельта к выпущенной 1.6.7.
+
+    1.6.8 (2026-11-30) — PvE/PvP мира выводится, хотя клиент его не отдаёт.
+    Дамп API клиента (272 пространства, 4950 функций) не содержит ни одной
+    функции, отдающей тип реалма: есть только признаки. Что вернул зонд в игре
+    (билд 1.60.1.71139):
+        GetRealmName = ""            GetNormalizedRealmName = ""
+        GetPlayerInfoByGUID = ""     GetAutoCompleteRealms = {}
+        GetCVar portal = "EU"        UnitName/UnitFullName = "Wolfy"
+    Сделано:
+      - `NspRealmProbe()` переписан: 18 вызовов вместо 7, каждый под pcall и с
+        проверкой существования (`rawget(_G, name)`, иначе в билде без функции
+        probe печатал бы "attempt to call a nil value" вместо ответа). Покрыты
+        четыре пути к имени мира, `C_PvP.GetZonePVPInfo`, `C_PvP.IsPVPMap`,
+        три `IsWarMode*`, флаг PvP (`UnitIsPVP`, `GetPVPDesired`, таймер),
+        `GetInstanceInfo`, `C_Map.GetMapInfo` (mapType) и `GetCVar portal`;
+      - `NspPvpModeGuess()` — PvE/PvP по флагу PvP игрока, с явными МОЛЧАНИЯМИ:
+        в инстансе, в санктуарии и в своей столице флаг гасится на любом мире,
+        поэтому там ответ nil, а не догадка;
+      - `NspRealmRules()` — тип правил из имени мира ("... PvE" / "... PvP" /
+        "... RP PvP"); проверено на всех 11 мирах снимка, ни один не спутан;
+      - `/nspy realm` печатает тип правил выбранного мира и что говорит флаг;
+        `/nspy realm <N>` предупреждает одной строкой, если тип мира и флаг
+        расходятся (решает игрок — эвристика может врать на ручном /pvp).
+    Проверки: 945 тестов, Lua 5.1 8/8, новый `test_pvp_mode.py` (17).
+
 ## 1.6.7 (2026-11-30, ВЫПУЩЕНА)
 
     Дельта к выпущенной 1.6.6.
