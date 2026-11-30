@@ -95,6 +95,7 @@ LFGParentFrameTab3_OnClick UIDropDownMenu_AddButton UIDropDownMenu_CreateInfo
 UIDropDownMenu_Initialize UIDropDownMenu_SetText UIDropDownMenu_SetWidth
 canaccessvalue
 GetNormalizedRealmName GetPlayerInfoByGUID GetAutoCompleteRealms UnitFullName
+GetGuildInfo BNGetInfo GetCurrentRegion
 UnitIsPVP UnitIsPVPFreeForAll GetPVPDesired IsPVPTimerRunning GetPVPTimer
 C_PvP C_AutoComplete GetInstanceInfo UnitFactionGroup
 """.split())

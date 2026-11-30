@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.6.8
+    NearbySpy 1.6.9
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -326,6 +326,13 @@ local function PlayerRealm()
                 return (type(NspAutoRealm) == "function") and NspAutoRealm() or nil
             end)
             NSP_REALM_AUTO = (okA and type(a) == "string" and a ~= "") and a or false
+            -- Найденный мир сразу пишем в базу: иначе каждая сессия начиналась бы
+            -- с перебора заново, а записи успевали бы получить ключ "Имя-?".
+            if NSP_REALM_AUTO then
+                db.realm = NSP_REALM_AUTO
+                db.debug = db.debug or {}
+                db.debug.realmAuto = NSP_REALM_AUTO
+            end
         end
         if NSP_REALM_AUTO then
             NSP_REALM_LAST = NSP_REALM_AUTO
@@ -4757,6 +4764,111 @@ function NspRealmProbe()
     end)
     add("UnitFactionGroup", function() return UnitFactionGroup("player") end)
     add("GetCVar portal", function() return GetCVar("portal") end)
+
+    -- 5. Остальные кандидаты (30.11.2026, второй заход). Порядок — по убыванию
+    --    надежды: сначала то, что знает про СВОЙ аккаунт, потом гильдия, потом
+    --    переменные клиента. Значение принимается только если совпало с именем
+    --    мира из снимка сайта, поэтому мусор здесь безопасен.
+    local function dumpTable(t, limit)
+        if type(t) ~= "table" then return tostring(t) end
+        local keys = {}
+        for k in pairs(t) do keys[#keys + 1] = k end
+        table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+        local parts = {}
+        for i = 1, math.min(#keys, limit or 12) do
+            local k = keys[i]
+            local v = t[k]
+            if type(v) ~= "table" then
+                parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+            end
+        end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    end
+
+    -- Battle.net: у своего персонажа есть запись аккаунта, и в ней бывает
+    -- normalizedRealmName / realmName. Это самый прямой путь, если он живой.
+    add("C_BattleNet.GetAccountInfoByGUID(self)", function()
+        if not (C_BattleNet and C_BattleNet.GetAccountInfoByGUID) then return "no api" end
+        return dumpTable(C_BattleNet.GetAccountInfoByGUID(UnitGUID("player")))
+    end)
+    add("C_BattleNet.GetGameAccountInfoByGUID(self)", function()
+        if not (C_BattleNet and C_BattleNet.GetGameAccountInfoByGUID) then return "no api" end
+        return dumpTable(C_BattleNet.GetGameAccountInfoByGUID(UnitGUID("player")))
+    end)
+    add("BNGetInfo", function()
+        if type(BNGetInfo) ~= "function" then return "no api" end
+        return BNGetInfo()
+    end)
+
+    -- Гильдия: у ростера и GetGuildInfo бывает поле мира (кросс-реалмовые гильдии).
+    add("GetGuildInfo(player)", function()
+        if type(GetGuildInfo) ~= "function" then return "no api" end
+        return GetGuildInfo("player")
+    end)
+    add("GetGuildRosterInfo(1)", function()
+        if type(GetGuildRosterInfo) ~= "function" or not IsInGuild or not IsInGuild() then
+            return "no api / not in guild"
+        end
+        return GetGuildRosterInfo(1)
+    end)
+
+    -- Клуб (гильдия как community): в GetClubInfo бывает memberCount и имя, но
+    -- проверяем и вложенные таблицы — вдруг там есть мир.
+    add("C_Club.GetClubInfo(guild)", function()
+        if not (C_Club and C_Club.GetGuildClubId and C_Club.GetClubInfo) then return "no api" end
+        local id = C_Club.GetGuildClubId()
+        if not id then return "no guild" end
+        return dumpTable(C_Club.GetClubInfo(id))
+    end)
+
+    -- Переменные клиента: имя мира иногда лежит в CVar (portal уже дал "EU").
+    add("C_CVar realmName/lastRealm/cluster", function()
+        if not (C_CVar and C_CVar.GetCVarInfo) then
+            if not (C_CVar and C_CVar.GetCVar) then return "no api" end
+        end
+        local out = {}
+        for _, name in ipairs({ "realmName", "lastRealm", "clusterName",
+                "agentUID", "realmList", "battleNetRealm" }) do
+            local v
+            if C_CVar.GetCVarInfo then
+                local info = C_CVar.GetCVarInfo(name)
+                v = type(info) == "table" and info.value or nil
+            end
+            if v == nil and C_CVar.GetCVar then v = C_CVar.GetCVar(name) end
+            out[#out + 1] = name .. "=" .. tostring(v)
+        end
+        return table.concat(out, ", ")
+    end)
+
+    -- Каналы: у кросс-реалмовых каналов имя иногда содержит мир.
+    add("GetChannelList", function()
+        if type(GetChannelList) ~= "function" then return "no api" end
+        local ok, list = pcall(GetChannelList)
+        if not ok or type(list) ~= "table" then return "no list" end
+        local out = {}
+        for i = 1, math.min(#list, 8) do out[#out + 1] = tostring(list[i]) end
+        return "{" .. table.concat(out, " | ") .. "}"
+    end)
+
+    -- Юниты вокруг: у ДРУГОГО игрока мир бывает вторым возвратом UnitName /
+    -- UnitFullName. Если хоть один чужой мир придёт — этот путь сработает и для
+    -- нас, когда нас увидят чужие.
+    add("UnitFullName(target/focus/mouseover)", function()
+        local out = {}
+        for _, u in ipairs({ "target", "focus", "mouseover" }) do
+            local ok, n, r = pcall(UnitFullName, u)
+            if ok and n and not UnitIsUnit(u, "player") then
+                out[#out + 1] = u .. "=" .. tostring(n) .. "/" .. tostring(r)
+            end
+        end
+        return (#out > 0) and table.concat(out, "; ") or "no unit"
+    end)
+
+    -- Регион: не мир, но полезен для списка миров нужного кластера.
+    add("GetCurrentRegion", function()
+        if type(GetCurrentRegion) ~= "function" then return "no api" end
+        return GetCurrentRegion()
+    end)
     return out
 end
 
@@ -4797,13 +4909,25 @@ function NspPvpModeGuess()
     return "pve"
 end
 
--- Автоопределение: пробуем кандидатов и принимаем ПЕРВОЕ значение, которое есть
--- в списке миров снимка. Возвращает имя мира или nil. Проверка по списку — то,
--- что отличает определение от догадки: пустая строка, огрызок имени и чужой
--- мир отсеиваются здесь, а не превращаются в ключ записи.
+-- Автоопределение: перебираем ВСЕ известные пути к имени мира и принимаем
+-- первое значение, которое есть в списке миров снимка сайта.
+--
+-- Порядок (30.11.2026, по убыванию надёжности):
+--   1. GetRealmName / GetNormalizedRealmName — штатные, но в Forever пусты;
+--   2. GetPlayerInfoByGUID по своему GUID — в Forever отдаёт "";
+--   3. запись аккаунта Battle.net по своему GUID (normalizedRealmName/realmName):
+--      самый вероятный живой путь, потому что это данные АККАУНТА, а не мира;
+--   4. GetGuildInfo("player") — у кросс-реалмовых гильдий бывает поле мира;
+--   5. ростер гильдии: принимаем, только если ВСЕ записи согласны об одном мире
+--      (гильдия одного мира) — иначе это догадка и она отбрасывается.
+--
+-- Проверка по списку — то, что отличает определение от догадки: пустая строка,
+-- огрызок имени, мир другого кластера и мусор из таблицы отсеиваются здесь, а
+-- не превращаются в ключ записи.
 function NspAutoRealm()
     local known = NspKnownRealms()
     if #known == 0 then return nil end
+
     local function pick(v)
         if type(v) ~= "string" or v == "" then return nil end
         for _, r in ipairs(known) do
@@ -4811,18 +4935,93 @@ function NspAutoRealm()
         end
         return nil
     end
-    local ok, v = pcall(GetRealmName)
-    local hit = ok and pick(v)
+
+    -- Ищем известный мир в произвольном наборе возвратов: строка, таблица с
+    -- вложенной таблицей, просто несколько значений. Формат не важен, важно
+    -- совпадение с именем мира.
+    local function pickAny(...)
+        for i = 1, select("#", ...) do
+            local v = select(i, ...)
+            local hit = pick(v)
+            if hit then return hit end
+            if type(v) == "table" then
+                for _, key in ipairs({ "normalizedRealmName", "realmName",
+                        "virtualRealmName", "realm", "name" }) do
+                    hit = pick(v[key])
+                    if hit then return hit end
+                end
+                for _, sub in pairs(v) do
+                    if type(sub) == "table" then
+                        for _, key in ipairs({ "normalizedRealmName", "realmName",
+                                "virtualRealmName", "realm" }) do
+                            hit = pick(sub[key])
+                            if hit then return hit end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    -- Пробуем вызов и ищем мир во ВСЕХ его возвратах. Пять значений — мало:
+    -- у GetPlayerInfoByGUID мир бывает седьмым, у ростера — пятнадцатым.
+    local function try(fn)
+        local packed = { pcall(fn) }
+        if not packed[1] then return nil end
+        return pickAny(unpack(packed, 2, 16))
+    end
+
+    local hit = try(function() return GetRealmName() end)
     if hit then return hit end
-    ok, v = pcall(function() return GetNormalizedRealmName() end)
-    hit = ok and pick(v)
+    hit = try(function() return GetNormalizedRealmName() end)
     if hit then return hit end
-    ok, v = pcall(function()
-        local _, _, _, _, _, _, realm = GetPlayerInfoByGUID(UnitGUID("player"))
-        return realm
+    hit = try(function()
+        -- Порядок возвратов GetPlayerInfoByGUID в разных сборках разный (мир то
+        -- 7-й, то 8-й), поэтому ищем совпадение по всем возвратам, а не по номеру.
+        local packed = { GetPlayerInfoByGUID(UnitGUID("player")) }
+        return unpack(packed, 2, 12)
     end)
-    hit = ok and pick(v)
     if hit then return hit end
+    hit = try(function()
+        if not (C_BattleNet and C_BattleNet.GetAccountInfoByGUID) then return nil end
+        return C_BattleNet.GetAccountInfoByGUID(UnitGUID("player"))
+    end)
+    if hit then return hit end
+    hit = try(function()
+        if not (C_BattleNet and C_BattleNet.GetGameAccountInfoByGUID) then return nil end
+        return C_BattleNet.GetGameAccountInfoByGUID(UnitGUID("player"))
+    end)
+    if hit then return hit end
+    hit = try(function()
+        if type(GetGuildInfo) ~= "function" then return nil end
+        return GetGuildInfo("player")
+    end)
+    if hit then return hit end
+
+    -- Ростер гильдии: принимаем только единогласное мнение. Кросс-реалмовая
+    -- гильдия даст несколько миров, и тогда ответа нет — это не ошибка.
+    local okR, rosterRealm = pcall(function()
+        if type(GetGuildRosterInfo) ~= "function" then return nil end
+        if type(IsInGuild) == "function" and not IsInGuild() then return nil end
+        local num = (type(GetNumGuildMembers) == "function" and GetNumGuildMembers()) or 0
+        local seen, agreed
+        for i = 1, math.min(num, 100) do
+            -- Собираем ВСЕ возвраты ростера в таблицу: имени мира у него быть
+            -- 15-м, и брать только первые пять — значит не увидеть его вовсе.
+            local packed = { pcall(GetGuildRosterInfo, i) }
+            if packed[1] then
+                local r = pickAny(unpack(packed, 2, 20))
+                if r then
+                    if seen and r ~= seen then agreed = false end
+                    seen = seen or r
+                    if agreed == false then return nil end
+                end
+            end
+        end
+        return agreed == false and nil or seen
+    end)
+    if okR and rosterRealm then return rosterRealm end
     return nil
 end
 
@@ -4997,6 +5196,7 @@ function NspPruneDebug(db)
         -- мир игрока (30.11.2026): какой мир записан и сколько записей он
         -- переиндексировал. Без этих ключей единственный след настройки
         -- (/nspy realm) исчезал бы при следующем входе.
+        realmAuto = true,
         realmSet = true, realmSetFixed = true, realmSetMerged = true, realmSetDropped = true,
         -- this migration's own bookkeeping
         debugPrunedCount = true, debugPrunedAt = true,

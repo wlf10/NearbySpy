@@ -31,7 +31,7 @@ def cut(start: str, end: str) -> str:
 
 
 RULES_BLOCK = lambda: cut("function NspRealmRules(name)", "\n-- NspSetRealm(db, name)")
-GUESS_BLOCK = lambda: cut("function NspPvpModeGuess()", "\n-- Автоопределение: пробуем")
+GUESS_BLOCK = lambda: cut("function NspPvpModeGuess()", "\n-- Автоопределение: перебираем ВСЕ")
 
 
 class RulesParsingTests(unittest.TestCase):
