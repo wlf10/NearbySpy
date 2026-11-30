@@ -309,7 +309,7 @@ NSP_REC.V2 = {
 NSP_REC.FIELDS = {
     "name", "class", "level", "realm", "zone", "zoneId", "lastSeen", "firstSeen",
     "count", "race", "faction", "guid", "peerAt", "peerNew", "peerForeign",
-    "askNew", "peerRealm", "peerFrom", "source", "gear",
+    "askNew", "peerSelf", "peerRealm", "peerFrom", "source", "gear",
 }
 
 -- Числовые слоты: nil превращается в 0, а не в false — иначе парсер сайта
@@ -341,7 +341,7 @@ NSP_REC.MT = {
             if type(m) ~= "number" then return nil end
             local code = math.floor(m / 512) % 4
             return code ~= 0 and NSP_REC.SEX_NAME[code] or nil
-        elseif i == "peerNew" or i == "peerForeign" or i == "askNew" then
+        elseif i == "peerNew" or i == "peerForeign" or i == "askNew" or i == "peerSelf" then
             local m = rawget(t, NSP_REC.peerFlags)
             if type(m) ~= "number" then return nil end
             -- Бит: 1 = запись пришла из канала и была нам новой, 2 = пришла с
@@ -349,7 +349,9 @@ NSP_REC.MT = {
             -- /nspy ask (29.11.2026). Третий бит нужен, чтобы вкладка «обмен»
             -- показывала и то, что запрос принёс по УЖЕ известным игрокам: у
             -- таких записей peerNew остаётся пустым, и они были невидимы.
-            local bit = (i == "peerNew") and 1 or (i == "peerForeign") and 2 or 4
+            -- 8 (30.11.2026) = персонаж опубликовал САМ СЕБЯ, это не встреча.
+            local bit = (i == "peerNew") and 1 or (i == "peerForeign") and 2
+                or (i == "askNew") and 4 or 8
             return (math.floor(m / bit) % 2 == 1) or nil
         elseif i == "x" or i == "y" then
             return nil   -- с v4 координаты наблюдателя не хранятся
@@ -391,14 +393,18 @@ NSP_REC.MT = {
             rawset(t, NSP_REC.cfs, m + code * div)
             return
         end
-        if i == "peerNew" or i == "peerForeign" or i == "askNew" then
+        if i == "peerNew" or i == "peerForeign" or i == "askNew" or i == "peerSelf" then
             local m = rawget(t, NSP_REC.peerFlags)
             if type(m) ~= "number" then m = 0 end
-            -- Биты маски: 1 peerNew, 2 peerForeign, 4 askNew. Пишем маской, а не
-            -- арифметикой «младший/старший»: прежняя ветка для peerForeign
-            -- (`m % 2 + bit * 2`) затирала биты выше второго, и третий признак
-            -- молча стирался бы при любом обновлении записи.
-            local bit = (i == "peerNew") and 1 or (i == "peerForeign") and 2 or 4
+            -- Биты маски: 1 peerNew, 2 peerForeign, 4 askNew, 8 peerSelf. Пишем
+            -- маской, а не арифметикой «младший/старший»: прежняя ветка для
+            -- peerForeign (`m % 2 + bit * 2`) затирала биты выше второго, и
+            -- третий признак молча стирался бы при любом обновлении записи.
+            -- peerSelf (30.11.2026): запись пришла от САМОГО персонажа — он
+            -- опубликовал себя, а не наблюдатель его встретил. Такой записи мир
+            -- можно верить: у остальных realm — мир того, кто записал.
+            local bit = (i == "peerNew") and 1 or (i == "peerForeign") and 2
+                or (i == "askNew") and 4 or 8
             local on = (v == true or v == 1)
             local had = (math.floor(m / bit) % 2 == 1)
             if on and not had then

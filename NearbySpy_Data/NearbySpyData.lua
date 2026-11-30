@@ -1,18 +1,11 @@
 -- NearbySpy_Data — aggregated census snapshot from RealmPulse
--- Generated: 2026-11-30 08:08 UTC. Auto-updated weekly. Do not edit.
+-- Generated: 2026-11-30 08:31 UTC. Auto-updated weekly. Do not edit.
 NearbySpyData = {
-  generated = 1796026087,
+  generated = 1796027495,
   source = "foragerstats.com",
   format = 2,
   realmsBySid = {
-    ["6841"] = "CAMWOW EU5 Realm 1 PvE",
     ["6855"] = "CAMWOW EU5 Realm 1 PvE",
-    ["6937"] = "CAMWOW EU5 Realm 1 PvE",
-    ["6939"] = "CAMWOW EU5 Realm 1 PvE",
-    ["6941"] = "CAMWOW EU5 Realm 1 PvE",
-    ["6945"] = "CAMWOW EU5 Realm 1 PvE",
-    ["6947"] = "CAMWOW EU5 Realm 1 PvE",
-    ["6949"] = "CAMWOW EU5 Realm 1 PvE",
   },
   games = {
     ["forever"] = {

@@ -1256,6 +1256,7 @@ function NspNewPlayerRec(key, data, observed, nowT)
     rec.sex = data.sex
     rec.peerNew = peer or nil
     rec.askNew = data.askNew
+    rec.peerSelf = data.peerSelf
     rec.peerForeign = data.peerForeign
     return rec
 end
@@ -1624,6 +1625,10 @@ local function UpsertPlayer(db, data)
         -- Флаг снимается только вместе с записью: вкладка отбирает ещё и по
         -- времени сессии, поэтому старые пометки её не засоряют.
         if data.askNew then entry.askNew = true end
+        -- Персонаж опубликовал сам себя (30.11.2026). Помечаем и уже известную
+        -- запись — иначе признак «это аддон-юзер, говорит о себе» появлялся бы
+        -- только у новых, а известные молча оставались бы «наблюдением».
+        if data.peerSelf then entry.peerSelf = true end
         -- the latest sender wins: the row is "last corroborated by" this character
         if data.peerFrom then entry.peerFrom = data.peerFrom end
         -- Place from a peer only fills a gap — unless the packet is FRESHER than
@@ -4102,6 +4107,13 @@ local function ReceivePeerMessage(message, sender, fromBatch, fromAnswer)
         -- полученное в обмене». Признак живёт третьим битом маски peerFlags,
         -- поэтому схема остаётся 16-слотовой.
         askNew = fromAnswer and true or nil,
+        -- Запись от САМОГО персонажа (30.11.2026). Аддон теперь публикует и себя,
+        -- поэтому в канал приходит запись, где автор говорит про себя. Признак
+        -- ставим, когда отправитель пакета и записанный персонаж — одно лицо.
+        -- Практический смысл: мир в такой записи АВТОРИТЕТЕН. У остальных
+        -- realm — мир наблюдения, и один персонаж лежит в базе под несколькими
+        -- мирами (у нашего — 7); здесь мир назвал сам игрок.
+        peerSelf = (sender == name) and true or nil,
         -- the packet has only the file key; translate it once at intake so the
         -- stored record matches what a local observation would have written
         classLoc = ClassLocFromFile(class),
@@ -5244,6 +5256,81 @@ function NspSetRealm(db, name)
     return fixed, merged
 end
 
+-- ── Публикация записи о СЕБЕ (30.11.2026) ───────────────────────────────────
+-- ЗАЧЕМ. Раньше в канал уходили только ВСТРЕЧЕННЫЕ игроки, поэтому аддон-юзер
+-- попадал в базу лишь когда его кто-то видел. Теперь он публикует и себя —
+-- данные о тех, у кого аддон установлен, собираются без личной встречи.
+--
+-- ВТОРАЯ ПОЛЬЗА, важнее первой: мир в такой записи АВТОРИТЕТЕН. Для чужих
+-- записей realm — мир НАБЛЮДАТЕЛЯ (Record пишет PlayerRealm() того, кто записал),
+-- из-за чего один персонаж лежит в базе под несколькими мирами. Здесь персонаж
+-- говорит сам за себя, и его мир попадает к получателю правильным.
+--
+-- Ограничение: без известного мира публиковать нечего (пустой мир получатель
+-- отбивает). Поэтому сначала работает кэш мира, потом публикация.
+NSP_SELF_GAP = 1800   -- раз в 30 минут: чаще незачем, зона и уровень меняются реже
+
+-- Собрать запись о себе. nil, если данных не хватает (нет имени/мира/класса) —
+-- лучше промолчать, чем отправить мусор, который получатель отобьёт.
+function NspSelfData(db)
+    if type(db) ~= "table" then return nil end
+    local okN, name, surname = pcall(UnitName, "player")
+    if not okN or type(name) ~= "string" or name == "" then return nil end
+    if surname and surname ~= "" then name = name .. " " .. surname end
+    local realm = (type(PlayerRealm) == "function") and PlayerRealm() or nil
+    if type(realm) ~= "string" or realm == "" or realm == "?" then return nil end
+    local okC, _, classFile = pcall(UnitClass, "player")
+    if not okC or type(classFile) ~= "string" or classFile == "" then return nil end
+    local okL, level = pcall(UnitLevel, "player")
+    level = (okL and tonumber(level)) or nil
+    local okR, _, raceFile = pcall(UnitRace, "player")
+    if not okR then raceFile = nil end
+    -- Фракция: UnitFactionGroup, а НЕ GetFaction. GetFaction объявлена ниже по
+    -- файлу как локальная, значит из этой функции не видна (лексическая область
+    -- видимости), и type(GetFaction) вернул бы nil — фракция молча стала бы "?".
+    local okF, fac = pcall(UnitFactionGroup, "player")
+    if not okF or (fac ~= "Alliance" and fac ~= "Horde") then fac = "?" end
+    return {
+        -- Отдельный ключ дедупа: "self|" не совпадёт с ключом встречи, иначе
+        -- запись о себе блокировала бы отправку настоящей встречи с собой.
+        key = "self|" .. name,
+        name = name,
+        realm = realm,
+        class = classFile,
+        level = level,
+        race = raceFile,
+        faction = fac,
+        zone = (type(PlayerZone) == "function") and PlayerZone() or nil,
+        zoneId = (type(PlayerZoneId) == "function") and PlayerZoneId() or nil,
+        selfRec = true,
+    }
+end
+
+-- Поставить себя в очередь на отправку. Троттлинг: не чаще NSP_SELF_GAP, но
+-- force обходит его (вход в мир, смена уровня).
+function NspPublishSelf(db, force)
+    if type(db) ~= "table" or db.peerEnabled == false then return false end
+    local now = time()
+    if not force and db.selfSentAt
+        and (now - (tonumber(db.selfSentAt) or 0)) < NSP_SELF_GAP then
+        return false
+    end
+    local data = NspSelfData(db)
+    if not data or not data.level or data.level < 1 then return false end
+    -- isUpdate: ключ дедупа включает уровень и зону, поэтому новое значение
+    -- уйдёт, а повтор того же — нет. Иначе первая же отправка заблокировала бы
+    -- все последующие до конца сессии, и рост уровня никогда бы не уехал.
+    data.isUpdate = true
+    local before = #peerQueue
+    local okQ = pcall(QueuePeerNew, db, data)
+    if not okQ or #peerQueue <= before then return false end
+    db.selfSentAt = now
+    db.selfSentN = (tonumber(db.selfSentN) or 0) + 1
+    db.debug = db.debug or {}
+    db.debug.selfOut = (tonumber(db.debug.selfOut) or 0) + 1
+    return true
+end
+
 -- ── Мир в ОТДЕЛЬНОМ файле (30.11.2026) ──────────────────────────────────────
 -- ЗАЧЕМ. Мир игрока хранится в db.realm, а db — это один Lua-чанк на весь файл
 -- SavedVariables. 29.11.2026 база перевалила лимит Lua 5.1 (262 143 константы) и
@@ -5515,7 +5602,7 @@ function NspPruneDebug(db)
         -- (/nspy realm) исчезал бы при следующем входе.
         realmAuto = true, realmAutoAt = true,
         realmFromSid = true, realmFromSidMerged = true, sidIn = true, sidOut = true,
-        realmFromSnapshot = true,
+        realmFromSnapshot = true, selfOut = true,
         realmSet = true, realmSetFixed = true, realmSetMerged = true, realmSetDropped = true,
         -- this migration's own bookkeeping
         debugPrunedCount = true, debugPrunedAt = true,
@@ -10057,6 +10144,68 @@ function NspParseAsk(rest)
     return (rest:gsub("%s+", " ")), nil, nil
 end
 
+-- NspDumpSelfGear() — снять экипировку СВОЕГО персонажа в SavedVariables.
+--
+-- Зачем: аддон умеет снимать чужую экипировку (пассивный инспект), но сою
+-- никто не записывал — своего персонажа нельзя проинспектировать штатно.
+-- А для офлайн-сборки 3D-модели (scripts/wow3d) нужны именно эти данные:
+-- раса, пол и 19 слотов. Записываем в db.meGear, /reload сохраняет файл.
+--
+-- global: в главном чанке нет свободных локалов под таблицу слотов, поэтому
+-- обходимся числовым диапазоном 1..19 (порядок слотов INVSLOT).
+function NspDumpSelfGear()
+    local db = GetDB()
+    if type(db) ~= "table" then return nil, "нет db" end
+
+    local name, realm = UnitName("player")
+    if not name then return nil, "нет имени игрока" end
+    local _, classFile = UnitClass("player")
+    local raceName, raceFile = UnitRace("player")
+    local level = UnitLevel("player") or 0
+    -- UnitSex: 1 неизвестно, 2 мужской, 3 женский. В WoW 3.3.5 функции нет.
+    local sex
+    if UnitSex then
+        local okS, sVal = pcall(UnitSex, "player")
+        if okS then sex = sVal end
+    end
+
+    local items, names = {}, {}
+    for slot = 1, 19 do
+        local link = GetInventoryItemLink and GetInventoryItemLink("player", slot) or nil
+        local id
+        if link then id = tonumber(link:match("item:(%d+)")) end
+        if not id and GetInventoryItemID then
+            local okI, iVal = pcall(GetInventoryItemID, "player", slot)
+            if okI then id = iVal end
+        end
+        if id then
+            items[slot] = id
+            local nm = link and link:match("%[(.-)%]")
+            if nm then names[slot] = nm end
+        end
+    end
+
+    -- guid — точное сопоставление своего персонажа с его записью при выгрузке.
+    -- Приёмник ищет игрока по тройке name+realm, а клиент отдаёт своё имя
+    -- коротко («Wolfy» / мир «Moon»), тогда как запись того же персонажа в SV
+    -- названа развёрнуто («Wolfy Moon» / «CAMWOW EU5 Realm 1 PvE»). Без guid
+    -- парсеру приходится угадывать, и снимок молча пропускается.
+    db.meGear = {
+        name = name,
+        guid = UnitGUID and UnitGUID("player") or "",
+        realm = realm or "",
+        race = raceName or "",
+        raceFile = raceFile or "",
+        class = classFile or "",
+        level = level,
+        sex = sex,
+        at = time and time() or 0,
+        items = items,
+        names = names,
+    }
+    return db.meGear
+end
+
 SlashCmdList["NEARBYSPY"] = function(msg)
     -- Оригинальный текст до приведения к нижнему регистру: имена миров
     -- регистрозависимы ("CAMWOW EU5 Realm 1 PvE"), и /nspy realm <имя>
@@ -10086,6 +10235,19 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         --   /nspy whotest              three send paths, 15 s each
         --   /nspy whotest gap 150 4    four button clicks, 150 s apart
         StartWhoTest(msg:match("^whotest%s+(.*)$"))
+    elseif msg == "me" then
+        -- Снимок СВОЕЙ экипировки в SavedVariables (для офлайн-сборки модели).
+        --   /nspy me         записать и попросить /reload
+        local okM, res = pcall(NspDumpSelfGear)
+        if okM and type(res) == "table" then
+            local n = 0
+            for _ in pairs(res.items or {}) do n = n + 1 end
+            P(string.format("me: %s (%s %s %d), slots=%d. Run /reload to save.",
+                tostring(res.name), tostring(res.raceFile), tostring(res.class),
+                tonumber(res.level) or 0, n))
+        else
+            P("me: failed: " .. tostring(res))
+        end
     elseif msg == "gear" or msg:match("^gear%s") then
         -- passive gear/talent snapshots taken on encounters (no window opened)
         --   /nspy gear           status + counters
@@ -11135,6 +11297,19 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         -- есть в каждом GUID, и его достаточно для сопоставления. Повторяем раз
         -- в 5 минут — мир может определиться позже входа.
         pcall(NspPublishRealmSid, db, true)
+        -- Публикация себя (30.11.2026): данные о тех, у кого аддон установлен,
+        -- собираются даже без личной встречи. Порядок важен — сперва мир
+        -- (NspPublishRealmSid восстанавливает его из кэша), иначе NspSelfData
+        -- вернёт nil без мира и публикация не состоится.
+        pcall(NspPublishSelf, db, true)
+        if not NSP_SELF_TICKER and type(C_Timer) == "table"
+            and type(C_Timer.NewTicker) == "function" then
+            NSP_SELF_TICKER = true
+            pcall(C_Timer.NewTicker, NSP_SELF_GAP, function()
+                local okD, d = pcall(GetDB)
+                if okD and type(d) == "table" then pcall(NspPublishSelf, d) end
+            end)
+        end
         if not NSP_SID_TICKER and type(C_Timer) == "table"
             and type(C_Timer.NewTicker) == "function" then
             NSP_SID_TICKER = true
@@ -11243,10 +11418,27 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
             local okJ, errJ = pcall(NSP_JOURNAL.Zone, GetDB(), PlayerZone(), PlayerZoneId())
             if not okJ then DbgErr("journalZone", errJ) end
         end
+        -- Смена зоны — повод сообщить о себе (30.11.2026): запись у получателя
+        -- несёт зону, и без этого она оставалась бы с зоной входа в мир.
+        -- Троттлинг внутри NspPublishSelf, отдельный force здесь не нужен.
+        do
+            local okD, db = pcall(GetDB)
+            if okD and type(db) == "table" and type(NspPublishSelf) == "function" then
+                pcall(NspPublishSelf, db)
+            end
+        end
     elseif event == "PLAYER_LEVEL_UP" then
         if NSP_JOURNAL then
             local okJ, errJ = pcall(NSP_JOURNAL.LevelUp, GetDB(), arg1)
             if not okJ then DbgErr("journalLevel", errJ) end
+        end
+        -- Новый уровень (30.11.2026): force, потому что это заметное изменение,
+        -- и получатель должен увидеть его сразу, а не через полчаса.
+        do
+            local okD, db = pcall(GetDB)
+            if okD and type(db) == "table" and type(NspPublishSelf) == "function" then
+                pcall(NspPublishSelf, db, true)
+            end
         end
     elseif event == "PLAYER_DEAD" then
         if NSP_JOURNAL then
