@@ -2,11 +2,12 @@
 
 Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (2026-10-11): the first public version starts from a clean slate, the history of internal development lives here.
 
-## 1.8.0 (2026-11-30, ВЫПУЩЕНА)
+## 1.6.6 (2026-11-30, ВЫПУЩЕНА)
 
-    Дельта к выпущенной 1.7.0.
+    Дельта к выпущенной 1.6.5. Собирает всю работу 29–30 ноября;
+    нумерация 1.7.0/1.8.0 была внутренней и публикации не получила.
 
-    1.8.0 (2026-11-30) — база перестала теряться целиком: потолок записей.
+    1.6.6 (2026-11-30) — база перестала теряться целиком: потолок записей.
     29.11.2026 клиент не смог прочитать SavedVariables, и база исчезла молча:
         [E][Lua] Error loading .../NearbySpy.lua: constant table overflow
     Аддон, не увидев таблицу, поднял пустую и на выходе записал её поверх старой:
@@ -26,7 +27,7 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     Проверка на живом SV (12 758 записей): осталось 10 000, вытеснены самые
     старые, у оставшихся возраст 3.8–10.5 ч.
 
-    1.8.0 (2026-11-30) — счётчик «ОБНАРУЖЕНО» показывает полное число, как на сайте.
+    1.6.6 (2026-11-30) — счётчик «ОБНАРУЖЕНО» показывает полное число, как на сайте.
     Пока база была одна и большая, размер локальной таблицы и был ответом на
     «сколько игроков я знаю». С потолком записей это перестало быть правдой: в
     SV лежат только свежие встречи. Полное число знает сайт — и оно уже лежит в
@@ -39,7 +40,7 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     Локальными остались только окна: «активны < 5 мин», 15m/1h, «новые за
     сессию» — они про список, а не про мир.
 
-    1.8.0 (2026-11-30) — датапак обновляется кроном, а не руками.
+    1.6.6 (2026-11-30) — датапак обновляется кроном, а не руками.
     В шапке `NearbySpyData.lua` было написано «Auto-updated weekly», но обновлять
     было нечем: файл стоял от 26.11 с 110 780 игроками, тогда как сайт уже знал
     162 668. Новый `scripts/refresh_datapack.sh` качает снимок, проверяет его в
@@ -57,10 +58,6 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     вставки, при входе oversized файл тоже режется, prune держит nPlayers.
 
 
-
-## 1.7.0 (2026-11-29, ВЫПУЩЕНА)
-
-    Дельта к выпущенной 1.6.5.
 
     1.7.0 (2026-11-27) — gender is recorded for every player you meet.
     `UnitSex` is read on each observation and stored as a "Male"/"Female" code
@@ -85,7 +82,7 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     Tests: `test_fresh_tab_is_new_plus_the_channel` in `test_tab_counts.py`, red
     before the change (the tab read 1 where the sum is 6).
 
-    1.7.0 (2026-11-29) — `/nspy ask` now answers you in chat, both ways.
+    1.6.6 (2026-11-29) — `/nspy ask` now answers you in chat, both ways.
     The request itself worked: a live save showed `askSent=1`, `askIn=12`,
     nineteen rows from one peer landed in the database — and not a single line
     appeared in chat after the send, so the command looked broken. Everything
@@ -108,7 +105,7 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     and not on every 1.2 s tick, closing line names the addressee, expired
     entry is removed).
 
-    1.7.0 (2026-11-29) — a reload no longer throws away an answer in flight.
+    1.6.6 (2026-11-29) — a reload no longer throws away an answer in flight.
     A request is remembered only in memory, so `/reload` (or a client restart)
     right after `/nspy ask` orphaned every answer still being drained: a peer
     spreads 300 rows over several minutes in packets of five, and each packet
@@ -123,7 +120,7 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     reload is applied and not counted as foreign, row totals survive, an expired
     saved request is not restored, live ones are kept.
 
-    1.7.0 (2026-11-29) — what `/nspy ask` brings now shows up in the exchange tab.
+    1.6.6 (2026-11-29) — what `/nspy ask` brings now shows up in the exchange tab.
     The tab listed only records the channel taught us for the FIRST time: the
     "new" mark is set when the player is unknown to us, so an answer about
     someone we had already met (our own sighting, `/who`, chat) updated the row
@@ -138,7 +135,7 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     a known player answered by a request appears in the tab while a row from a
     previous session does not.
 
-    1.7.0 (2026-11-29) — the exchange tab counts new arrivals while the window is open.
+    1.6.6 (2026-11-29) — the exchange tab counts new arrivals while the window is open.
     Chat kept reporting "5 new" from the channel while the tab number stood
     still. Two silent reasons:
     · A new channel record never entered the window's recent buffer. The write
@@ -158,7 +155,7 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     a hidden window schedules nothing, a window closed during the wait is not
     repainted.
 
-    1.7.0 (2026-11-29) — one answer carries 600 records instead of 300.
+    1.6.6 (2026-11-29) — one answer carries 600 records instead of 300.
     A three-hour request against a live save found 506 usable records at one
     peer, but the ceiling cut the answer at 300 — and asking again brought the
     same top, not the remainder, because answers are always ordered newest
@@ -173,7 +170,7 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     (605 own encounters produce exactly 600 rows, newest first), and a new check
     keeps the queue capacity at or above the answer ceiling.
 
-    1.7.0 (2026-11-29) — receive limits split, fair drain slot, and /nspy askall.
+    1.6.6 (2026-11-29) — receive limits split, fair drain slot, and /nspy askall.
 
     Receive had ONE counter for everything (120 messages a minute). A full ask
     answer goes out as up to 120 messages, so it shared that budget with live
