@@ -314,6 +314,17 @@ local function PlayerRealm()
             NSP_REALM_LAST = db.realm
             return db.realm
         end
+        -- Мир в ОТДЕЛЬНОМ файле (30.11.2026). База могла погибнуть целиком (так
+        -- вышло 29.11: переполнение констант унесло и записи, и мир), а кэш в
+        -- своём файле это переживает. Читаем ДО автоопределения: если мир уже
+        -- известен, перебирать API незачем.
+        if type(NspRealmCacheSync) == "function" then
+            local okC, cached = pcall(NspRealmCacheSync, db)
+            if okC and type(cached) == "string" and cached ~= "" then
+                NSP_REALM_LAST = cached
+                return cached
+            end
+        end
         -- ⚠️ GetRealmName() в клиенте Forever возвращает "" ВСЕГДА (30.11.2026):
         -- живые данные — db.realm не появился ни за одну сессию, 5552 записи из
         -- 10142 лежали с realm="?", в т.ч. ВСЕ свои встречи (unit/guild/chat).
@@ -333,6 +344,11 @@ local function PlayerRealm()
                 db.realm = NSP_REALM_AUTO
                 db.debug = db.debug or {}
                 db.debug.realmAuto = NSP_REALM_AUTO
+                -- Мир в отдельный файл (30.11.2026): найденное значение должно
+                -- пережить гибель базы, иначе история повторится.
+                if type(NspRealmCacheWrite) == "function" then
+                    pcall(NspRealmCacheWrite, NSP_REALM_AUTO)
+                end
                 -- Записи, накопленные с ключом "Имя-?", надо переложить на новый
                 -- ключ ОДИН раз, иначе автоопределение починит только новые
                 -- встречи, а старые навсегда останутся без мира. Порог защищает
@@ -5159,6 +5175,11 @@ function NspSetRealm(db, name)
     NSP_REALM_LAST = name
     NSP_REALM_AUTO = name
     db.debug = db.debug or {}
+    -- Мир в отдельный файл (30.11.2026): если база погибнет, мир останется.
+    if type(NspRealmCacheWrite) == "function" then
+        pcall(NspRealmCacheWrite, name,
+            (type(NspMyRealmId) == "function") and NspMyRealmId() or nil)
+    end
 
     local out, fixed, merged, dropped = {}, 0, 0, 0
     for _, p in pairs(db.players) do
@@ -5221,6 +5242,66 @@ function NspSetRealm(db, name)
     db.debug.realmSetMerged = merged
     if dropped > 0 then db.debug.realmSetDropped = dropped end
     return fixed, merged
+end
+
+-- ── Мир в ОТДЕЛЬНОМ файле (30.11.2026) ──────────────────────────────────────
+-- ЗАЧЕМ. Мир игрока хранится в db.realm, а db — это один Lua-чанк на весь файл
+-- SavedVariables. 29.11.2026 база перевалила лимит Lua 5.1 (262 143 константы) и
+-- файл перестал грузиться ЦЕЛИКОМ: вместе с 59 тыс. записей пропал и мир. После
+-- этого восстановить его стало нечем: GetRealmName() (и все прочие API) с
+-- 21-22.11.2026 возвращают пусто — это видно по базе сайта, доля записей с
+-- известным миром падает 100% → 66% → 52% → 22% по мере перезапуска клиентов,
+-- то есть мир у людей живёт КЭШЕМ, а не чтением.
+--
+-- Поэтому мир получает СВОЙ файл (## SavedVariables: NearbySpyRealmCache).
+-- Он крошечный, в лимит не упрётся никогда и гибель базы его не уносит.
+function NspRealmCacheRead()
+    local c = rawget(_G, "NearbySpyRealmCache")
+    if type(c) ~= "table" then return nil end
+    local r = c.realm
+    if type(r) ~= "string" or r == "" or r == "?" then return nil end
+    return r
+end
+
+function NspRealmCacheWrite(realm, sid)
+    if type(realm) ~= "string" or realm == "" or realm == "?" then return false end
+    -- id мира нужен сайту для авторитетной пары «id + мир»; берём свой, если не
+    -- передан. Функция объявлена ниже по файлу, но вызов идёт уже после загрузки.
+    if not sid and type(NspMyRealmId) == "function" then sid = NspMyRealmId() end
+    local c = rawget(_G, "NearbySpyRealmCache")
+    if type(c) ~= "table" then
+        c = {}
+        rawset(_G, "NearbySpyRealmCache", c)
+    end
+    if c.realm == realm and (sid == nil or c.sid == sid) then return false end
+    c.realm = realm
+    if sid then c.sid = sid end
+    c.at = time()
+    return true
+end
+
+-- Перенос мира из базы в отдельный кэш и обратно: на первом запуске кэша ещё
+-- нет, а мир в db уже лежит (у тех, кто базу не терял).
+function NspRealmCacheSync(db)
+    if type(db) ~= "table" then return nil end
+    local cached = NspRealmCacheRead()
+    local inDb = db.realm
+    inDb = (type(inDb) == "string" and inDb ~= "" and inDb ~= "?") and inDb or nil
+    if cached and not inDb then
+        -- Кэш есть, база пустая (как раз наш случай 30.11.2026): возвращаем мир
+        -- в базу и СРАЗУ переиндексируем записи с "?", иначе автоопределение
+        -- починит только новые встречи, а старые останутся без мира навсегда.
+        db.realm = cached
+        NSP_REALM_LAST = cached
+        if db.realmFixed ~= true and type(NspSetRealm) == "function" then
+            pcall(NspSetRealm, db, cached)
+        end
+        return cached
+    end
+    if inDb and not cached then
+        NspRealmCacheWrite(inDb, (type(NspMyRealmId) == "function") and NspMyRealmId() or nil)
+    end
+    return cached or inDb
 end
 
 -- ── Карта «id мира -> имя мира» (30.11.2026) ────────────────────────────────
@@ -11041,10 +11122,18 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         db.debug = db.debug or {}
         db.debug.gateSession = 0
         db.debug.blockedSession = 0
+        -- Свой id мира (30.11.2026). Хранится в базе, чтобы выгрузка на сайт
+        -- могла отправить АВТОРИТЕТНУЮ пару «id + мир»: только сам клиент знает
+        -- свой мир, из чужих наблюдений он не выводится (realm в чужой записи —
+        -- мир наблюдателя). По этой паре сайт наполняет карту для всех.
+        do
+            local sid = (type(NspMyRealmId) == "function") and NspMyRealmId() or nil
+            if sid and db.mySid ~= sid then db.mySid = sid end
+        end
         -- Публикация «id мира ; имя мира» (30.11.2026). Соседи по кластеру
         -- получают свой мир от нас, даже если их клиент имя не отдаёт: id мира
         -- есть в каждом GUID, и его достаточно для сопоставления. Повторяем раз
-        -- в 5 минут — мир может определиться позже входа (карта, подсказка).
+        -- в 5 минут — мир может определиться позже входа.
         pcall(NspPublishRealmSid, db, true)
         if not NSP_SID_TICKER and type(C_Timer) == "table"
             and type(C_Timer.NewTicker) == "function" then
