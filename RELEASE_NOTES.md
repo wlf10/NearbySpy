@@ -1,4 +1,31 @@
+## NearbySpy 1.6.7
+
+### Fixed: the realm is found again, and the "?" is gone from the list
+
+- The client in Forever returns an EMPTY string from `GetRealmName()` every time.
+  Over every session the saved `db.realm` key never appeared once, so the addon
+  honestly fell back to `"?"` and stored records under keys like `Name-?`.
+  Measured on a live save on 30 November: 5 552 of 10 142 records carried
+  `realm="?"` — every one of your own sightings (unit 1 145, guild 104, chat 32)
+  and 4 271 records from the channel, whose senders have the same problem.
+- The question mark you saw in the list was that value being drawn as a realm
+  badge on every second row. A row with an unknown realm now simply carries no
+  realm line; "unknown" stays in the player card.
+- Auto-detection tries `GetRealmName`, `GetNormalizedRealmName` and
+  `GetPlayerInfoByGUID`, and accepts an answer ONLY if it matches a realm name
+  from the site snapshot. Guessing was never an option: a wrong realm rewrites
+  record keys and corrupts the upload.
+- When the client stays silent, `/nspy realm` prints the realms known to the site,
+  `/nspy realm 3` picks one, and `/nspy realm <name>` sets an exact name (case is
+  preserved). `/nspy realm probe` shows what the client actually returns, which is
+  what narrowed this down. Records of your own sightings are rewritten and
+  re-keyed, duplicates merged; records from the channel are left alone, because
+  their `"?"` is about another player.
+- `/nspy mem` reported "own realm 0" on any database because it asked
+  `GetRealmName()` too; it now uses the resolved realm.
+
 ## NearbySpy 1.6.6
+
 
 ### Fixed: the database can no longer be lost in one silent moment
 

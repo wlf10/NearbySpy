@@ -94,6 +94,7 @@ GetAddOnMetadata LoadAddOn IsAddOnLoaded
 LFGParentFrameTab3_OnClick UIDropDownMenu_AddButton UIDropDownMenu_CreateInfo
 UIDropDownMenu_Initialize UIDropDownMenu_SetText UIDropDownMenu_SetWidth
 canaccessvalue
+GetNormalizedRealmName GetPlayerInfoByGUID GetAutoCompleteRealms UnitFullName
 """.split())
 
 # Имена, которые приходят ПАРАМЕТРАМИ функции (колбэки): вызываются, но

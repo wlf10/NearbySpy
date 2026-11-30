@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.6.6
+    NearbySpy 1.6.7
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -138,6 +138,15 @@ GetDB = function()
     -- from. Player records carry their own realm, so they never rely on this.
     if not db.realm then
         local r = GetRealmName and GetRealmName() or nil
+        if type(r) ~= "string" or r == "" then
+            -- GetRealmName() в Forever отдаёт пустую строку ВСЕГДА — пробуем
+            -- остальные клиентские API (см. NspAutoRealm). Значение проходит
+            -- сверку по списку миров из снимка сайта, поэтому это не догадка.
+            if type(NspAutoRealm) == "function" then
+                local okA, a = pcall(NspAutoRealm)
+                if okA and type(a) == "string" and a ~= "" then r = a end
+            end
+        end
         if type(r) == "string" and r ~= "" then db.realm = r end
     end
     if not db.game then
@@ -287,6 +296,7 @@ end
 -- 54 имени задвоены — одна строка с пустым миром, другая с настоящим. Отсюда же
 -- шли битые peer-пакеты "G7;f;;Имя;…", которые отбивал каждый получатель.
 NSP_REALM_LAST = nil
+NSP_REALM_AUTO = nil   -- автоопределение за сессию (false = пробовали, не вышло)
 local function PlayerRealm()
     -- Camelot: two-word names — UnitName returns the SURNAME as the
     -- "realm", so the real realm is taken only from GetRealmName().
@@ -299,9 +309,28 @@ local function PlayerRealm()
     -- мир из SV (account-level, пишется при первом успешном чтении).
     if NSP_REALM_LAST then return NSP_REALM_LAST end
     local ok, db = pcall(GetDB)
-    if ok and type(db) == "table" and type(db.realm) == "string" and db.realm ~= "" then
-        NSP_REALM_LAST = db.realm
-        return db.realm
+    if ok and type(db) == "table" then
+        if type(db.realm) == "string" and db.realm ~= "" then
+            NSP_REALM_LAST = db.realm
+            return db.realm
+        end
+        -- ⚠️ GetRealmName() в клиенте Forever возвращает "" ВСЕГДА (30.11.2026):
+        -- живые данные — db.realm не появился ни за одну сессию, 5552 записи из
+        -- 10142 лежали с realm="?", в т.ч. ВСЕ свои встречи (unit/guild/chat).
+        -- Поэтому пробуем остальные клиентские API — один раз за сессию — и
+        -- принимаем ответ, только если он совпал с именем мира из снимка сайта.
+        -- Без этой сверки автоопределение было бы догадкой: подставленный наугад
+        -- мир ломает и ключи записей, и выгрузку на сайт.
+        if NSP_REALM_AUTO == nil then
+            local okA, a = pcall(function()
+                return (type(NspAutoRealm) == "function") and NspAutoRealm() or nil
+            end)
+            NSP_REALM_AUTO = (okA and type(a) == "string" and a ~= "") and a or false
+        end
+        if NSP_REALM_AUTO then
+            NSP_REALM_LAST = NSP_REALM_AUTO
+            return NSP_REALM_AUTO
+        end
     end
     -- "?" — честное «не знаю»: запись с таким миром не станет ключом "Имя-".
     return "?"
@@ -4592,6 +4621,191 @@ function NspMigrateRealms(db)
     end
 end
 
+-- ── Реалм игрока: определение, установка, переиндексация (30.11.2026) ────────
+-- Живой SV показал: 5552 записи из 10142 лежали с realm="?" — ВСЕ свои встречи
+-- (unit/guild/chat) и 4271 запись из канала. Причина одна: GetRealmName() в
+-- клиенте Forever возвращает "" всегда, поэтому db.realm не появлялся ни за одну
+-- сессию, а PlayerRealm() честно отдавал "?".
+--
+-- Правила, которые здесь закреплены:
+--   * мир НЕЛЬЗЯ выдумывать: ключ записи — "Имя-Реалм", и подставленный наугад
+--     мир создаёт дубли и портит выгрузку на сайт;
+--   * автоопределение принимается, ТОЛЬКО если ответ клиента совпал с именем
+--     мира из снимка сайта (NearbySpy_Data.games[game].realms) — это проверка,
+--     а не догадка;
+--   * если клиент молчит (наш случай), игрок называет мир один раз:
+--     `/nspy realm` печатает список, `/nspy realm 3` выбирает;
+--   * переписываются только записи СВОИХ источников. У записей канала "?"
+--     означает мир ДРУГОГО игрока — трогать их значит приписать чужому миру.
+NSP_KNOWN_REALMS = nil
+
+function NspKnownRealms()
+    -- Миры из снимка сайта: тот же список, что видит игрок на foragerstats.
+    if NSP_KNOWN_REALMS then return NSP_KNOWN_REALMS end
+    local out = {}
+    local data = rawget(_G, "NearbySpyData")
+    if type(data) == "table" and type(data.games) == "table" then
+        local okDb, db = pcall(GetDB)
+        local game = (okDb and type(db) == "table" and db.game) or "forever"
+        local g = data.games[game]
+        if type(g) == "table" and type(g.realms) == "table" then
+            for name in pairs(g.realms) do
+                if type(name) == "string" and name ~= "" then out[#out + 1] = name end
+            end
+        end
+    end
+    table.sort(out)
+    NSP_KNOWN_REALMS = out
+    return out
+end
+
+function NspIsKnownRealm(name)
+    if type(name) ~= "string" or name == "" then return false end
+    for _, r in ipairs(NspKnownRealms()) do
+        if r == name then return true end
+    end
+    return false
+end
+
+-- Что ФАКТИЧЕСКИ отдают клиентские API про мир. Возвращает список пар
+-- {api, значение}; значение уже строкой — так его печатают и так пишут в SV.
+function NspRealmProbe()
+    local out = {}
+    local function add(label, fn)
+        local ok, a, b = pcall(fn)
+        local value
+        if not ok then
+            value = "error: " .. tostring(a)
+        elseif type(a) == "table" then
+            local parts = {}
+            for i, x in ipairs(a) do parts[i] = tostring(x) end
+            value = "{" .. table.concat(parts, ", ") .. "}"
+        elseif a == nil and b ~= nil then
+            value = tostring(b)
+        else
+            value = string.format("%q", tostring(a))
+        end
+        out[#out + 1] = { label, value }
+    end
+    add("GetRealmName", function() return GetRealmName() end)
+    add("GetNormalizedRealmName", function() return GetNormalizedRealmName() end)
+    add("UnitName", function() local n, r = UnitName("player"); return n, r end)
+    add("UnitFullName", function() local n, r = UnitFullName("player"); return n, r end)
+    add("GetPlayerInfoByGUID", function()
+        local _, _, _, _, _, _, realm = GetPlayerInfoByGUID(UnitGUID("player"))
+        return realm
+    end)
+    add("GetAutoCompleteRealms", function() return GetAutoCompleteRealms() end)
+    add("GetCVar portal", function() return GetCVar("portal") end)
+    return out
+end
+
+-- Автоопределение: пробуем кандидатов и принимаем ПЕРВОЕ значение, которое есть
+-- в списке миров снимка. Возвращает имя мира или nil. Проверка по списку — то,
+-- что отличает определение от догадки: пустая строка, огрызок имени и чужой
+-- мир отсеиваются здесь, а не превращаются в ключ записи.
+function NspAutoRealm()
+    local known = NspKnownRealms()
+    if #known == 0 then return nil end
+    local function pick(v)
+        if type(v) ~= "string" or v == "" then return nil end
+        for _, r in ipairs(known) do
+            if r == v then return v end
+        end
+        return nil
+    end
+    local ok, v = pcall(GetRealmName)
+    local hit = ok and pick(v)
+    if hit then return hit end
+    ok, v = pcall(function() return GetNormalizedRealmName() end)
+    hit = ok and pick(v)
+    if hit then return hit end
+    ok, v = pcall(function()
+        local _, _, _, _, _, _, realm = GetPlayerInfoByGUID(UnitGUID("player"))
+        return realm
+    end)
+    hit = ok and pick(v)
+    if hit then return hit end
+    return nil
+end
+
+-- NspSetRealm(db, name) — записать мир и переиндексировать СВОИ записи.
+-- Ключ записи — "Имя-Реалм", поэтому смена мира обязана переложить записи в
+-- новую таблицу: иначе под старым ключом "Имя-?" останется дубль, и одна и та же
+-- встреча будет лежать двумя строками. Дубли сливаются (счётчики складываются,
+-- границы времени берутся крайние, пустые поля заполняются, гир — свежее).
+function NspSetRealm(db, name)
+    if type(db) ~= "table" or type(db.players) ~= "table" then return nil, "nodb" end
+    name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" or #name > 60 then return nil, "bad" end
+    db.realm = name
+    NSP_REALM_LAST = name
+    NSP_REALM_AUTO = name
+    db.debug = db.debug or {}
+
+    local out, fixed, merged, dropped = {}, 0, 0, 0
+    for _, p in pairs(db.players) do
+        if type(p) == "table" and type(p.name) == "string" and p.name ~= "" then
+            -- Чужие записи (канал) не трогаем: их "?" — про другого игрока.
+            if p.source ~= "peer" then
+                local realm = p.realm
+                if realm == "?" or realm == "" or realm == nil or realm == false then
+                    p.realm = name
+                    fixed = fixed + 1
+                end
+            end
+            local nk = p.name .. "-" .. tostring(p.realm or "")
+            local ex = out[nk]
+            if ex then
+                ex.count = (tonumber(ex.count) or 0) + (tonumber(p.count) or 0)
+                local f1, f2 = tonumber(ex.firstSeen) or 0, tonumber(p.firstSeen) or 0
+                if f2 > 0 and (f1 <= 0 or f2 < f1) then ex.firstSeen = f2 end
+                local l1, l2 = tonumber(ex.lastSeen) or 0, tonumber(p.lastSeen) or 0
+                if l2 > l1 then ex.lastSeen = l2 end
+                -- Дозаполняем пустые поля. level здесь обязателен: дубль без
+                -- уровня иначе «съедал» известный уровень второй записи, и
+                -- игрок в списке оставался без уровня навсегда.
+                for _, f in ipairs({ "class", "level", "race", "faction", "sex",
+                        "zone", "zoneId", "guid", "x", "y",
+                        "peerAt", "peerFrom", "peerRealm", "peerFlags" }) do
+                    if (ex[f] == nil or ex[f] == "" or ex[f] == false)
+                        and p[f] ~= nil and p[f] ~= "" and p[f] ~= false then
+                        ex[f] = p[f]
+                    end
+                end
+                local g1, g2 = ex.gear, p.gear
+                if type(g2) == "table" and (type(g1) ~= "table"
+                    or (tonumber(g2.at) or 0) > (tonumber(g1.at) or 0)) then
+                    ex.gear = g2
+                end
+                merged = merged + 1
+            else
+                out[nk] = p
+            end
+        else
+            dropped = dropped + 1
+        end
+    end
+    db.players = out
+    -- Экипировка и буфер окна держат ключи записей: после переиндексации они
+    -- указывают в пустоту и превращаются в висячие ссылки.
+    if type(db.gearRing) == "table" then
+        local alive = {}
+        for _, key in ipairs(db.gearRing) do
+            if out[key] then alive[#alive + 1] = key end
+        end
+        db.gearRing = alive
+    end
+    if type(NspRecentInvalidate) == "function" then pcall(NspRecentInvalidate) end
+    db.migratedNames = true      -- старая миграция имён уже не нужна и не должна сработать
+    db.realmFixed = true
+    db.debug.realmSet = name
+    db.debug.realmSetFixed = fixed
+    db.debug.realmSetMerged = merged
+    if dropped > 0 then db.debug.realmSetDropped = dropped end
+    return fixed, merged
+end
+
 -- ── Чистка db.debug от ключей, которых код больше не пишет (23.11.2026) ─────
 -- SavedVariables МЕРЖАТСЯ: ключ, записанный прошлой версией аддона, остаётся в
 -- файле навсегда — удаление кода его не убирает. Живой SV держал 98 КБ debug,
@@ -4670,6 +4884,10 @@ function NspPruneDebug(db)
         -- потолок записей (30.11.2026): сколько вытеснено за всё время и когда
         -- последний раз — без этих двух ключей счётчик исчезал бы на входе
         evicted = true, evictedAt = true,
+        -- мир игрока (30.11.2026): какой мир записан и сколько записей он
+        -- переиндексировал. Без этих ключей единственный след настройки
+        -- (/nspy realm) исчезал бы при следующем входе.
+        realmSet = true, realmSetFixed = true, realmSetMerged = true, realmSetDropped = true,
         -- this migration's own bookkeeping
         debugPrunedCount = true, debugPrunedAt = true,
         -- позиционная схема записей: сколько перенесено и была ли ошибка
@@ -7022,6 +7240,11 @@ end
 -- Global: the main chunk is at the 200-local ceiling.
 function RealmBadge(realm)
     if type(realm) ~= "string" or realm == "" then return nil end
+    -- "?" — служебный «мир неизвестен» (в Forever GetRealmName() пуст, и так
+    -- лежали 5552 записи). Значок вопроса в КАЖДОЙ второй строке читается как
+    -- поломка списка, а не как «нет данных»: строку просто оставляем без
+    -- подписи мира. В карточке игрока и в тултипе «неизвестен» остаётся.
+    if realm == "?" then return nil end
     return RealmBucket(realm) or PeerRealmTag(realm) or realm
 end
 
@@ -9206,7 +9429,11 @@ function NspParseAsk(rest)
 end
 
 SlashCmdList["NEARBYSPY"] = function(msg)
-    msg = string.lower((msg or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+    -- Оригинальный текст до приведения к нижнему регистру: имена миров
+    -- регистрозависимы ("CAMWOW EU5 Realm 1 PvE"), и /nspy realm <имя>
+    -- обязан получить их как есть, иначе запишется несуществующий мир.
+    local rawMsg = (msg or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    msg = string.lower(rawMsg)
     local db = GetDB()
     if msg == "" or msg == "show" then
         ShowWindow()
@@ -9314,6 +9541,42 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             end
             if not okI then P("itemnames: " .. tostring(errI)) end
         end
+    elseif msg == "realm" or msg:match("^realm%s") then
+        -- ── Мир игрока (30.11.2026) ──────────────────────────────────────────
+        --   /nspy realm            текущий мир + список миров из снимка сайта
+        --   /nspy realm 3          выбрать мир из списка
+        --   /nspy realm <имя>      задать точное имя (регистр сохраняется)
+        --   /nspy realm probe      что реально отдают клиентские API
+        -- Зачем команда: в Forever GetRealmName() отдаёт пустую строку, поэтому
+        -- без неё мир не определить, а записи копятся с ключом "Имя-?".
+        local arg = rawMsg:match("^[Rr][Ee][Aa][Ll][Mm]%s+(.+)$")
+        local known = NspKnownRealms()
+        local cur = (type(db.realm) == "string" and db.realm ~= "") and db.realm or nil
+        if arg == nil then
+            P(cur and ("realm: " .. cur) or "realm: unknown")
+            if #known == 0 then
+                P("realm: list unavailable (NearbySpy_Data not loaded)")
+            else
+                for i, r in ipairs(known) do
+                    P(("%d) %s%s"):format(i, r, (r == cur) and " *" or ""))
+                end
+            end
+        elseif string.lower(arg) == "probe" then
+            for _, pair in ipairs(NspRealmProbe()) do
+                P(("realm probe %s = %s"):format(tostring(pair[1]), tostring(pair[2])))
+            end
+        else
+            local name = arg
+            local idx = tonumber(arg)
+            if idx and known[idx] then name = known[idx] end
+            local fixed, merged = NspSetRealm(db, name)
+            if fixed == nil then
+                P("realm: not set (" .. tostring(merged or "?") .. ")")
+            else
+                P(("realm: %s; records %d, merged %d"):format(db.realm, fixed, merged))
+                if type(NspRequestRepaint) == "function" then NspRequestRepaint() end
+            end
+        end
     elseif msg == "mem" then
         -- Память базы: сколько занимает Lua и из чего состоит база. Цифра
         -- «записей» — главная: она и определяет вес (поля почти не влияют).
@@ -9323,7 +9586,9 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             if okC and type(v) == "number" then kb = v end
         end
         local total, own, foreign = 0, 0, 0
-        local myRealm = (GetRealmName and GetRealmName()) or ""
+        -- Мир берём из PlayerRealm(), а не из GetRealmName(): в Forever тот
+        -- возвращает пустую строку, и «свой реалм» показывал 0 при любой базе.
+        local myRealm = PlayerRealm()
         for _, p in pairs(db.players) do
             if type(p) == "table" then
                 total = total + 1
@@ -10182,6 +10447,14 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         db.debug = db.debug or {}
         db.debug.gateSession = 0
         db.debug.blockedSession = 0
+        -- Мир игрока (30.11.2026): одна строка, если он так и не определился.
+        -- GetRealmName() в Forever пуст, поэтому без этой строки игрок никогда не
+        -- узнает, что мир можно назвать руками, а записи будут копиться с "?"
+        -- (пир не видит, с какого мы мира, сайт не привяжет нас к миру).
+        if not (type(db.realm) == "string" and db.realm ~= "") then
+            local known = NspKnownRealms()
+            P(#known > 0 and "realm: unknown (/nspy realm)" or "realm: unknown")
+        end
         EnsureNameplates(db)
         ScheduleTick()
         -- Вкладка в меню модификаций (Settings → AddOns → NearbySpy). Регистрация
