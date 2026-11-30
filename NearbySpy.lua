@@ -5192,6 +5192,14 @@ function NspSetRealm(db, name)
         pcall(NspRealmCacheWrite, name,
             (type(NspMyRealmId) == "function") and NspMyRealmId() or nil)
     end
+    -- Пара «id мира + имя» соседям, СРАЗУ как мир стал известен (30.11.2026).
+    -- На входе в мир публикация не проходит: db.realm ещё пуст, а мир
+    -- восстанавливается из кэша уже после неё. Без этого вызова пара уходила бы
+    -- только по тикеру через NSP_SID_GAP = 300 с, то есть в коротком заходе не
+    -- уходила ВООБЩЕ (живой SV: sidOut отсутствовал, timerTicks = 55 ≈ минута).
+    if type(NspPublishRealmSid) == "function" then
+        pcall(NspPublishRealmSid, db, true)
+    end
 
     local out, fixed, merged, dropped = {}, 0, 0, 0
     for _, p in pairs(db.players) do
@@ -5383,6 +5391,13 @@ function NspRealmCacheSync(db)
         if db.realmFixed ~= true and type(NspSetRealm) == "function" then
             pcall(NspSetRealm, db, cached)
         end
+        -- Пара «id мира + имя» сразу после восстановления (30.11.2026). Публикация
+        -- на входе идёт ДО этого места, когда db.realm ещё пуст, и без этого
+        -- вызова пара уходила бы только по тикеру через 300 с — в коротком
+        -- заходе не уходила вовсе (живой SV: sidOut отсутствовал).
+        if type(NspPublishRealmSid) == "function" then
+            pcall(NspPublishRealmSid, db, true)
+        end
         return cached
     end
     if inDb and not cached then
@@ -5485,7 +5500,14 @@ end
 
 -- Опубликовать свой id и мир. Молчим, когда мир неизвестен: пустое имя соседям
 -- бесполезно, а трафик канала ограничен сервером.
+--
+-- Два интервала, а не один (30.11.2026). Успешную пару повторяем редко
+-- (`NSP_SID_GAP`), а НЕУДАЧНУЮ попытку — быстро (`NSP_SID_RETRY`): на входе в
+-- мир канал ещё не подключён, и одиночная попытка молча пропадала. Живой SV
+-- показал цену: `sidOut` отсутствовал вовсе, потому что тикер ждал 300 с, а
+-- заход длился минуту. Теперь тикер частый, а решает сама функция.
 NSP_SID_GAP = 300
+NSP_SID_RETRY = 15
 function NspPublishRealmSid(db, force)
     if type(db) ~= "table" or db.peerEnabled == false then return false end
     local sid = NspMyRealmId()
@@ -5493,9 +5515,18 @@ function NspPublishRealmSid(db, force)
     local realm = db.realm
     if not NspRealmKnown(realm) then return false end
     local now = time()
-    if not force and db.sidSentAt and (now - (tonumber(db.sidSentAt) or 0)) < NSP_SID_GAP then
-        return false
+    db.debug = db.debug or {}
+    if not force then
+        -- Успех: редкий heartbeat. Неудача: частый повтор, иначе поздний вход в
+        -- канал («not allowed yet») оставлял бы пару неотправленной до 5 минут.
+        local sentAt = tonumber(db.sidSentAt) or 0
+        if sentAt > 0 and (now - sentAt) < NSP_SID_GAP then return false end
+        local tryAt = tonumber(db.sidTryAt) or 0
+        if sentAt == 0 and tryAt > 0 and (now - tryAt) < NSP_SID_RETRY then
+            return false
+        end
     end
+    db.sidTryAt = now
     local ch
     if type(GetChannelName) == "function" and type(PeerChannelName) == "function" then
         ch = tonumber(GetChannelName(PeerChannelName()))
@@ -11313,7 +11344,9 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         if not NSP_SID_TICKER and type(C_Timer) == "table"
             and type(C_Timer.NewTicker) == "function" then
             NSP_SID_TICKER = true
-            pcall(C_Timer.NewTicker, NSP_SID_GAP, function()
+            -- Шаг = NSP_SID_RETRY: функция сама решает, пора ли повторять.
+            -- Раньше тикер шёл раз в 300 с, и в коротком заходе пара не уходила.
+            pcall(C_Timer.NewTicker, NSP_SID_RETRY, function()
                 local okD, d = pcall(GetDB)
                 if okD and type(d) == "table" then pcall(NspPublishRealmSid, d) end
             end)
