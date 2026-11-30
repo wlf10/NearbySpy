@@ -334,6 +334,11 @@ local function PlayerRealm()
                 db.debug.realmAuto = NSP_REALM_AUTO
             end
         end
+        -- Не нашли сразу — данные Battle.net приходят асинхронно, поэтому
+        -- повторяем несколько раз после входа (30.11.2026).
+        if not NSP_REALM_AUTO and type(NspRealmAutoRetry) == "function" then
+            pcall(NspRealmAutoRetry, db)
+        end
         if NSP_REALM_AUTO then
             NSP_REALM_LAST = NSP_REALM_AUTO
             return NSP_REALM_AUTO
@@ -4775,13 +4780,20 @@ function NspRealmProbe()
         for k in pairs(t) do keys[#keys + 1] = k end
         table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
         local parts = {}
-        for i = 1, math.min(#keys, limit or 12) do
+        -- limit = 0 печатает ВСЕ ключи. Обрезка уже стоила раунда: у записи
+        -- аккаунта Battle.net `hasRealmInfo = true` стоял последним из 12
+        -- показанных ключей, а поля мира оказались за обрезом.
+        local n = (limit and limit > 0) and math.min(#keys, limit) or #keys
+        for i = 1, n do
             local k = keys[i]
             local v = t[k]
             if type(v) ~= "table" then
                 parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+            else
+                parts[#parts + 1] = tostring(k) .. "=<table>"
             end
         end
+        if #keys > n then parts[#parts + 1] = "…+" .. (#keys - n) end
         return "{" .. table.concat(parts, ", ") .. "}"
     end
 
@@ -4939,26 +4951,35 @@ function NspAutoRealm()
     -- Ищем известный мир в произвольном наборе возвратов: строка, таблица с
     -- вложенной таблицей, просто несколько значений. Формат не важен, важно
     -- совпадение с именем мира.
+    --
+    -- ⚠️ Ключи НЕ угадываются: запись аккаунта Battle.net отдаёт
+    -- `hasRealmInfo = true`, но имя поля в этой сборке неизвестно (дамп обрезался
+    -- на 12 ключах, и realm-поля оказались за ним). Поэтому перебираются ВСЕ
+    -- строковые значения таблицы и всех её вложенных таблиц — совпадение с
+    -- именем мира из снимка и есть проверка, имя ключа не нужно.
+    local function scanTable(t, depth)
+        if type(t) ~= "table" or depth > 2 then return nil end
+        for _, v in pairs(t) do
+            local hit = pick(v)
+            if hit then return hit end
+        end
+        for _, sub in pairs(t) do
+            if type(sub) == "table" then
+                local hit = scanTable(sub, depth + 1)
+                if hit then return hit end
+            end
+        end
+        return nil
+    end
+
     local function pickAny(...)
         for i = 1, select("#", ...) do
             local v = select(i, ...)
             local hit = pick(v)
             if hit then return hit end
             if type(v) == "table" then
-                for _, key in ipairs({ "normalizedRealmName", "realmName",
-                        "virtualRealmName", "realm", "name" }) do
-                    hit = pick(v[key])
-                    if hit then return hit end
-                end
-                for _, sub in pairs(v) do
-                    if type(sub) == "table" then
-                        for _, key in ipairs({ "normalizedRealmName", "realmName",
-                                "virtualRealmName", "realm" }) do
-                            hit = pick(sub[key])
-                            if hit then return hit end
-                        end
-                    end
-                end
+                hit = scanTable(v, 1)
+                if hit then return hit end
             end
         end
         return nil
@@ -5038,11 +5059,47 @@ function NspRealmRules(name)
     return nil
 end
 
+-- Повторные попытки автоопределения (30.11.2026).
+--
+-- Замер: на входе мир не нашёлся, хотя зонд через 6 минут видел
+-- C_BattleNet.GetGameAccountInfoByGUID со `hasRealmInfo = true` — то есть данные
+-- Battle.net приходят АСИНХРОННО, уже после PLAYER_LOGIN. Один вызов на входе
+-- почти всегда видит пустую запись.
+--
+-- Поэтому после входа делается несколько попыток с нарастающей паузой; каждая
+-- останавливается, как только мир найден. Найденный мир сразу применяется через
+-- NspSetRealm — тем же путём, что и команда, поэтому записи "Имя-?" чинятся без
+-- участия игрока.
+NSP_REALM_RETRY = { 5, 15, 45, 120, 300 }
+
+function NspRealmAutoRetry(db)
+    if NSP_REALM_AUTO then return end
+    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then return end
+    if type(db) ~= "table" or type(db.players) ~= "table" then return end
+    for _, delay in ipairs(NSP_REALM_RETRY) do
+        C_Timer.After(delay, function()
+            if NSP_REALM_AUTO then return end
+            local ok, found = pcall(NspAutoRealm)
+            if not ok or type(found) ~= "string" or found == "" then return end
+            NSP_REALM_AUTO = found
+            local okS, fixed, merged = pcall(NspSetRealm, db, found)
+            db.debug = db.debug or {}
+            db.debug.realmAuto = found
+            db.debug.realmAutoAt = time and time() or 0
+            if okS and type(P) == "function" then
+                P(("realm: %s; records %d, merged %d"):format(
+                    found, tonumber(fixed) or 0, tonumber(merged) or 0))
+            end
+            if type(NspRequestRepaint) == "function" then pcall(NspRequestRepaint) end
+        end)
+    end
+end
+
 -- NspSetRealm(db, name) — записать мир и переиндексировать СВОИ записи.
 -- Ключ записи — "Имя-Реалм", поэтому смена мира обязана переложить записи в
 -- новую таблицу: иначе под старым ключом "Имя-?" останется дубль, и одна и та же
 -- встреча будет лежать двумя строками. Дубли сливаются (счётчики складываются,
--- границы времени берутся крайние, пустые поля заполняются, гир — свежее).
+-- границы времени берут крайние, пустые поля заполняются, гир — свежее).
 function NspSetRealm(db, name)
     if type(db) ~= "table" or type(db.players) ~= "table" then return nil, "nodb" end
     name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -5196,7 +5253,7 @@ function NspPruneDebug(db)
         -- мир игрока (30.11.2026): какой мир записан и сколько записей он
         -- переиндексировал. Без этих ключей единственный след настройки
         -- (/nspy realm) исчезал бы при следующем входе.
-        realmAuto = true,
+        realmAuto = true, realmAutoAt = true,
         realmSet = true, realmSetFixed = true, realmSetMerged = true, realmSetDropped = true,
         -- this migration's own bookkeeping
         debugPrunedCount = true, debugPrunedAt = true,
