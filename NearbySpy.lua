@@ -329,9 +329,19 @@ local function PlayerRealm()
             -- Найденный мир сразу пишем в базу: иначе каждая сессия начиналась бы
             -- с перебора заново, а записи успевали бы получить ключ "Имя-?".
             if NSP_REALM_AUTO then
+                local prev = db.realm
                 db.realm = NSP_REALM_AUTO
                 db.debug = db.debug or {}
                 db.debug.realmAuto = NSP_REALM_AUTO
+                -- Записи, накопленные с ключом "Имя-?", надо переложить на новый
+                -- ключ ОДИН раз, иначе автоопределение починит только новые
+                -- встречи, а старые навсегда останутся без мира. Порог защищает
+                -- от повторной работы на каждой сессии.
+                if (prev == nil or prev == "" or prev == "?")
+                    and db.realmFixed ~= true
+                    and type(NspSetRealm) == "function" then
+                    pcall(NspSetRealm, db, NSP_REALM_AUTO)
+                end
             end
         end
         -- Не нашли сразу — данные Battle.net приходят асинхронно, поэтому
