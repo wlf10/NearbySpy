@@ -71,7 +71,11 @@ function MakeChatInfo()
             TestChatSent[#TestChatSent + 1] = {t = text, c = chatType, ch = chan}
             return nil
         end,
-        RegisterAddonMessagePrefix = function(p) TestRegistered = p; return true end,
+        RegisterAddonMessagePrefix = function(p)
+            TestRegistered = TestRegistered or {}
+            TestRegistered[#TestRegistered + 1] = p
+            return true
+        end,
         IsAddonMessagePrefixRegistered = function(p) return true end,
     }
     return ci
@@ -176,7 +180,10 @@ class PeerRegisterPrefixTests(unittest.TestCase):
     def test_registers_the_prefix_from_const(self):
         ok = self.g["PeerRegisterPrefix"](self.db)
         self.assertTrue(ok)
-        self.assertEqual("NearbySpy", str(self.g["TestRegistered"]))
+        # Два префикса: основной протокол и обмен «id мира ; имя мира» (30.11.2026).
+        reg = self.g["TestRegistered"]
+        names = [str(reg[i]) for i in range(1, len(reg) + 1)]
+        self.assertEqual(["NearbySpy", "NearbySpySID"], names)
         self.assertIn("NearbySpy", str(self.db["debug"]["prefix"]))
 
     def test_missing_api_is_recorded(self):

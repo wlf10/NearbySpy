@@ -2744,6 +2744,9 @@ function PeerRegisterPrefix(db)
         return false
     end
     local ok, r = pcall(api.RegisterAddonMessagePrefix, NSP_CONST.PEER_PREFIX)
+    -- Второй префикс — обмен «id мира ; имя мира» (30.11.2026). Регистрируется
+    -- отдельно: без регистрации приёмник не получает по нему ничего.
+    pcall(api.RegisterAddonMessagePrefix, NSP_CONST.SID_PREFIX)
     local registered
     if api.IsAddonMessagePrefixRegistered then
         local ok2, r2 = pcall(api.IsAddonMessagePrefixRegistered, NSP_CONST.PEER_PREFIX)
@@ -5011,6 +5014,18 @@ function NspAutoRealm()
 
     -- hit объявляется здесь: подсказка из файла проверяется ПОСЛЕ живых API.
     local hit
+
+    -- 1. Карта «id мира -> имя» (30.11.2026) — самое надёжное. Имя пришло от
+    -- клиента, который свой мир знает, и сверено со списком миров снимка. Работает
+    -- и там, где клиент имя не отдаёт вообще: свой мир ищется по id из своего
+    -- GUID, а GUID есть всегда.
+    hit = try(function()
+        local okD, db = pcall(GetDB)
+        if not okD or type(db) ~= "table" then return nil end
+        return NspRealmFromMap(db)
+    end)
+    if hit then return hit end
+
     -- SelectedRealmName и GetNameAndServerNameFromGUID (30.11.2026) — найдены
     -- полным инвентарём клиентского API (11 167 имён в 274 пространствах, снят
     -- зондом NspApiList). Оба чистые геттеры: первый читает выбранный мир,
@@ -5053,24 +5068,6 @@ function NspAutoRealm()
     hit = try(function()
         if type(GetGuildInfo) ~= "function" then return nil end
         return GetGuildInfo("player")
-    end)
-    if hit then return hit end
-
-    -- Подсказка из файла (30.11.2026) — ПОСЛЕ всех живых API, но ДО ростера
-    -- гильдии: ростер может быть кросс-реалмовым и ничего не сказать о нас, а
-    -- подсказка сверена со снимком сайта и подтверждена тремя аддонами.
-    --
-    -- Зачем вообще: клиент Forever не отдаёт имя мира НИКАКИМ способом —
-    -- проверено полным инвентарём (11 167 имён) и адресными вызовами в игре
-    -- (все возвращают "" или 0). Поэтому мир засевается снаружи:
-    -- scripts/seed_realm.py пишет его в NearbySpy_Data/NearbySpy_Realm.lua,
-    -- беря значение из SV других аддонов, где клиент записал мир сам.
-    -- Если клиент когда-нибудь начнёт отдавать мир, живой ответ будет главнее —
-    -- подсказка стоит ниже всех API-путей.
-    hit = try(function()
-        local hint = rawget(_G, "NearbySpyRealmHint")
-        if type(hint) ~= "table" then return nil end
-        return hint.realm
     end)
     if hit then return hit end
 
@@ -5226,6 +5223,134 @@ function NspSetRealm(db, name)
     return fixed, merged
 end
 
+-- ── Карта «id мира -> имя мира» (30.11.2026) ────────────────────────────────
+-- ЗАЧЕМ. Клиент отдаёт имя мира ТОЛЬКО для чужих игроков: второй возврат
+-- UnitName заполнен, когда игрок из другого мира, а для своего мира пусто — как
+-- и GetRealmName, SelectedRealmName, GetNameAndServerNameFromGUID и GetRealmID
+-- (проверено полным инвентарём API: 11 167 имён в 274 пространствах, плюс
+-- адресные вызовы в живом клиенте).
+--
+-- НО GUID персонажа ВСЕГДА содержит id своего мира: "Player-6855-00AB48A0" ->
+-- 6855. Значит мир узнаётся косвенно, и это работает у каждого:
+--   • клиент, который свой мир знает, публикует пару «id ; имя» в канал аддона;
+--   • остальные складывают пары в db.realmBySid и находят свой мир по своему id.
+-- Канал общий на кластер, поэтому карта наполняется всеми мирами сразу, и мирам,
+-- где имя недоступно, оно приходит от соседей. Без команд игроку и без файлов.
+function NspRealmId(guid)
+    if type(guid) ~= "string" then return nil end
+    return guid:match("^Player%-(%d+)%-")
+end
+
+function NspMyRealmId()
+    if type(UnitGUID) ~= "function" then return nil end
+    local ok, guid = pcall(UnitGUID, "player")
+    if not ok then return nil end
+    return NspRealmId(guid)
+end
+
+-- Имя мира из списка снимка. Карту наполняют чужие клиенты, и опечатка соседа
+-- не должна разъехаться по нашей базе: принимаем только настоящее имя мира.
+-- Пустой список (снимок ещё не загружен) проверку не отменяет — он означает
+-- «сверить не с чем», а не «любое имя годится».
+function NspRealmKnown(name)
+    if type(name) ~= "string" or name == "" or #name > 100 then return false end
+    local known = (type(NspKnownRealms) == "function") and NspKnownRealms() or nil
+    if type(known) ~= "table" or #known == 0 then return true end
+    for i = 1, #known do
+        if known[i] == name then return true end
+    end
+    return false
+end
+
+-- Свой мир из карты. nil, пока никто не поделился.
+-- Источников два, в порядке свежести: карта из SavedVariables (её пополняют
+-- соседи по каналу) и карта из снимка сайта (её считает foragerstats по своим
+-- данным). Снимок важнее для миров, где имя не знает НИКТО: сайт выводит его из
+-- записей, присланных игроками других миров.
+function NspRealmFromSnapshot()
+    local data = rawget(_G, "NearbySpyData")
+    if type(data) ~= "table" then return nil end
+    local map = data.realmsBySid
+    if type(map) ~= "table" then return nil end
+    local id = NspMyRealmId()
+    if not id then return nil end
+    local name = map[id]
+    if not NspRealmKnown(name) then return nil end
+    return name
+end
+
+function NspRealmFromMap(db)
+    local id = NspMyRealmId()
+    if not id then return nil end
+    if type(db) == "table" and type(db.realmBySid) == "table" then
+        local name = db.realmBySid[id]
+        if NspRealmKnown(name) then return name end
+    end
+    return NspRealmFromSnapshot()
+end
+
+-- Принять пару от соседа. Формат: "R1;<id мира>;<имя мира>".
+function NspAcceptRealmSid(db, text)
+    if type(db) ~= "table" or type(text) ~= "string" then return false end
+    local sid, realm = text:match("^R1;(%d%d?%d?%d?%d?%d?%d?%d?);(.+)$")
+    if not sid or not realm then return false end
+    if not NspRealmKnown(realm) then return false end
+    db.realmBySid = db.realmBySid or {}
+    if db.realmBySid[sid] ~= realm then
+        db.realmBySid[sid] = realm
+        db.debug = db.debug or {}
+        db.debug.sidIn = (db.debug.sidIn or 0) + 1
+    end
+    -- Свой id — это и есть ответ на «какой у меня мир». Применяем сразу, если
+    -- мир ещё не установлен: дальше NspSetRealm сам переносит старые записи "?".
+    if sid == NspMyRealmId() and (db.realm == nil or db.realm == "" or db.realm == "?") then
+        if type(NspSetRealm) == "function" then
+            local ok, _, _, merged = pcall(NspSetRealm, db, realm)
+            if ok then
+                db.debug.realmFromSid = realm
+                db.debug.realmFromSidMerged = merged
+            end
+        end
+    end
+    return true
+end
+
+-- Опубликовать свой id и мир. Молчим, когда мир неизвестен: пустое имя соседям
+-- бесполезно, а трафик канала ограничен сервером.
+NSP_SID_GAP = 300
+function NspPublishRealmSid(db, force)
+    if type(db) ~= "table" or db.peerEnabled == false then return false end
+    local sid = NspMyRealmId()
+    if not sid then return false end
+    local realm = db.realm
+    if not NspRealmKnown(realm) then return false end
+    local now = time()
+    if not force and db.sidSentAt and (now - (tonumber(db.sidSentAt) or 0)) < NSP_SID_GAP then
+        return false
+    end
+    local ch
+    if type(GetChannelName) == "function" and type(PeerChannelName) == "function" then
+        ch = tonumber(GetChannelName(PeerChannelName()))
+    end
+    if not ch or ch == 0 then return false end
+    local payload = "R1;" .. sid .. ";" .. realm
+    if #payload > 200 then return false end
+    local ok
+    local api = C_ChatInfo
+    if api and type(api.SendAddonMessage) == "function" then
+        ok = pcall(api.SendAddonMessage, NSP_CONST.SID_PREFIX, payload, "CHANNEL", ch)
+    elseif type(SendAddonMessage) == "function" then
+        ok = pcall(SendAddonMessage, NSP_CONST.SID_PREFIX, payload, "CHANNEL", ch)
+    end
+    if ok then
+        db.sidSentAt = now
+        db.debug = db.debug or {}
+        db.debug.sidOut = (db.debug.sidOut or 0) + 1
+    end
+    return ok
+end
+
+
 -- ── Чистка db.debug от ключей, которых код больше не пишет (23.11.2026) ─────
 -- SavedVariables МЕРЖАТСЯ: ключ, записанный прошлой версией аддона, остаётся в
 -- файле навсегда — удаление кода его не убирает. Живой SV держал 98 КБ debug,
@@ -5308,6 +5433,8 @@ function NspPruneDebug(db)
         -- переиндексировал. Без этих ключей единственный след настройки
         -- (/nspy realm) исчезал бы при следующем входе.
         realmAuto = true, realmAutoAt = true,
+        realmFromSid = true, realmFromSidMerged = true, sidIn = true, sidOut = true,
+        realmFromSnapshot = true,
         realmSet = true, realmSetFixed = true, realmSetMerged = true, realmSetDropped = true,
         -- this migration's own bookkeeping
         debugPrunedCount = true, debugPrunedAt = true,
@@ -10678,11 +10805,24 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
         if ev == "CHAT_MSG_ADDON" then
             local okA, errA = pcall(function(...)
                 local prefix, text, chatType, sender = ...
-                if type(prefix) ~= "string" or prefix:lower() ~= NSP_CONST.PEER_PREFIX:lower() then
-                    return
-                end
+                if type(prefix) ~= "string" then return end
+                -- Секретную строку нельзя даже читать до canaccessvalue: проверка
+                -- идёт ПЕРВОЙ, до сравнений и длины.
                 if canaccessvalue and not canaccessvalue(text) then return end
                 if type(text) ~= "string" or text == "" then return end
+                -- Обмен «id мира ; имя мира» (30.11.2026). Отдельный префикс:
+                -- старые версии на него не подписаны и не ломаются.
+                if prefix:lower() == NSP_CONST.SID_PREFIX:lower() then
+                    if type(chatType) == "string" and chatType ~= "CHANNEL" then return end
+                    local okD, db = pcall(GetDB)
+                    if okD and type(db) == "table" then
+                        NspAcceptRealmSid(db, text)
+                    end
+                    return
+                end
+                if prefix:lower() ~= NSP_CONST.PEER_PREFIX:lower() then
+                    return
+                end
                 if type(sender) ~= "string" or sender == "" then return end
                 -- Только канальная рассылка: PARTY/GUILD/WHISPER тем же префиксом
                 -- могут нести записи, снятые в другом месте, и принимать их за
@@ -10874,6 +11014,22 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
                 end
             end
         end
+    elseif event == "ADDON_LOADED" and arg1 == "NearbySpy_Data" then
+        -- Снимок сайта принёс карту «id мира -> имя мира» (30.11.2026). Аддон
+        -- данных грузится ПОЗЖЕ нас (имена сортируются так, что короткое идёт
+        -- первым), поэтому первая попытка автоопределения на входе карты ещё не
+        -- видит, а NSP_REALM_AUTO уже запомнил неудачу. Сбрасываем кэш и
+        -- пробуем снова — иначе мир не появился бы до следующего /reload.
+        NSP_REALM_AUTO = nil
+        local okD, db = pcall(GetDB)
+        if okD and type(db) == "table" then
+            local name = NspRealmFromSnapshot()
+            if name and (db.realm == nil or db.realm == "" or db.realm == "?") then
+                pcall(NspSetRealm, db, name)
+                db.debug = db.debug or {}
+                db.debug.realmFromSnapshot = name
+            end
+        end
     elseif event == "PLAYER_LOGIN" then
         local db = GetDB()
         -- Счётчики блокировок ЗА СЕССИЮ (26.11.2026). Накопительные (peerGate,
@@ -10885,6 +11041,19 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         db.debug = db.debug or {}
         db.debug.gateSession = 0
         db.debug.blockedSession = 0
+        -- Публикация «id мира ; имя мира» (30.11.2026). Соседи по кластеру
+        -- получают свой мир от нас, даже если их клиент имя не отдаёт: id мира
+        -- есть в каждом GUID, и его достаточно для сопоставления. Повторяем раз
+        -- в 5 минут — мир может определиться позже входа (карта, подсказка).
+        pcall(NspPublishRealmSid, db, true)
+        if not NSP_SID_TICKER and type(C_Timer) == "table"
+            and type(C_Timer.NewTicker) == "function" then
+            NSP_SID_TICKER = true
+            pcall(C_Timer.NewTicker, NSP_SID_GAP, function()
+                local okD, d = pcall(GetDB)
+                if okD and type(d) == "table" then pcall(NspPublishRealmSid, d) end
+            end)
+        end
         -- Мир игрока (30.11.2026): одна строка, если он так и не определился.
         -- GetRealmName() в Forever пуст, поэтому без этой строки игрок никогда не
         -- узнает, что мир можно назвать руками, а записи будут копиться с "?"
