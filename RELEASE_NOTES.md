@@ -148,32 +148,15 @@
   vendor registration failed as a whole. A plain GUID behaves exactly as before,
   and a secret one falls back to the `name@zone` key.
 
-### Improved: /nspy ask answers you in chat, both ways
 
-- The request itself worked all along, but its arrival was invisible: everything
-  about an incoming answer went through the debug channel, which prints to chat
-  only when debug mode is on. A live save showed `askSent=1`, `askIn=12` and
-  twelve merged records while the chat stayed silent, so the command looked dead.
-- Each answer now prints one line per peer with the row count and how many were
-  new or updated. Silence is reported too: after two minutes without an answer you
-  get "no answer yet, the window is open", and a window that closes with nothing
-  in it says so instead of vanishing.
 
-### Fixed: a reload no longer throws away an answer in flight
+### Fixed: the Exchange tab shows refreshes, not only brand-new players
 
-- A request was remembered only in memory, so `/reload` or a client restart made
-  every arriving answer a stranger's: the log said "answer ignored: no open
-  requests" and the peer's packets were dropped while it was still sending them.
-- The request's nonce, addressee, deadline and row count now live in
-  SavedVariables, and an answer arriving after a reload is matched against them.
-
-### Improved: what /nspy ask brings now shows up in the Exchange tab
-
-- The tab listed only players the channel taught us for the first time. An answer
-  that refreshed records you already had updated the database but never appeared in
-  the tab, so the tab stood still while the chat reported incoming rows.
-- Answers to your own request now carry their own mark (a third bit in the existing
-  flag mask, no new record slot), and the tab shows them.
+- The tab listed only players the channel taught us for the first time. A refresh
+  of someone you had already met updated the database and never appeared in the
+  tab, so the tab stood still while the chat reported incoming rows.
+- Refreshed records now carry their own mark (a third bit in the existing flag
+  mask, no new record slot), and the tab counts them.
 
 ### Fixed: the Exchange tab counts arrivals while the window is open
 
@@ -183,39 +166,21 @@
 - Incoming records now enter the buffer by their packet time, and the window
   repaints two seconds after the last arrival instead of waiting for a click.
 
-### Improved: one answer carries 600 records instead of 300
 
-- A three-hour request against a live save found 506 usable records, and the old
-  ceiling cut it to 300 of 506. The cost of a full 600-row answer is about 120
-  messages, roughly two minutes of channel at one message per 1.2 seconds.
-- The queue that holds incoming answer rows was raised with it, so the tail of a
-  long answer no longer disappears silently.
+### Fixed: live encounters no longer go missing while a big transfer arrives
 
-### Fixed: a big answer no longer silences live traffic
-
-- Receiving had one budget for everything: 120 messages a minute. A full answer
-  uses almost all of it, and while it was arriving, ordinary packets from the
-  capital were dropped as "rate limit" — live encounters were lost and the channel
-  looked broken.
-- Answers and ordinary packets now have separate budgets (240 and 120 a minute)
-  with a combined guard of 300, so a flood cannot get through by alternating the
-  two kinds. Sending also gives every tenth message of an answer to a waiting live
-  record: an answer in the head of the queue used to occupy the single send slot
-  for its whole length, about 2.4 minutes, and nothing else went out meanwhile.
+- Receiving had one budget for everything: 120 messages a minute, shared with bulk
+  transfers over the same channel. While a large transfer was arriving, ordinary
+  packets from the capital were dropped as "rate limit" — live encounters were
+  lost and the channel looked broken.
+- Bulk and ordinary packets now have separate budgets (240 and 120 a minute) with
+  a combined guard of 300, so a flood cannot get through by alternating the two
+  kinds. Sending also gives every tenth message of a transfer to a waiting live
+  record: a transfer in the head of the queue used to occupy the single send slot
+  for its whole length, about 2.4 minutes, with nothing else going out meanwhile.
   Throughput is unchanged — the channel still carries about 65 messages a minute —
-  but live sightings no longer wait for an answer to finish.
+  but live sightings no longer wait for a transfer to finish.
 
-### New: /nspy askall walks the peers of the channel one at a time
-
-- `/nspy askall 180` asks every peer who has spoken in the channel, one by one,
-  each for three hours of their records. The list comes from the channel itself,
-  so there is nothing to type: on a live save it found 20 peers, about 15 minutes
-  of walking.
-- The next request goes out only when the previous answer has drained and 45
-  seconds have passed, so two answers never compete for the channel. Each peer
-  asked is announced in chat; `/nspy askall stop` and `/nspy askall status`
-  control and inspect the walk, and it survives `/reload` because its state lives
-  in SavedVariables.
 
 ### New: gender is recorded for every player you meet
 
@@ -234,8 +199,3 @@
   records of this session, so it is a superset of both. The "ACTIVE < 5 MIN"
   metric card keeps the pure five-minute count, as its label promises.
 
-### Changed: /nspy ask and /nspy askall are not in the help window
-
-- Both commands work as before, but they exchange databases between your own
-  installations, so they are not part of the everyday command list. Their chat
-  output is one line per step and nothing else.
