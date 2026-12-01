@@ -1,32 +1,5 @@
 ## NearbySpy 1.6.7
 
-### Fixed: the realm is found again, and the "?" is gone from the list
-
-- The client in Forever returns an EMPTY string from `GetRealmName()` every time.
-  Over every session the saved `db.realm` key never appeared once, so the addon
-  honestly fell back to `"?"` and stored records under keys like `Name-?`.
-  Measured on a live save on 30 November: 5 552 of 10 142 records carried
-  `realm="?"` — every one of your own sightings (unit 1 145, guild 104, chat 32)
-  and 4 271 records from the channel, whose senders have the same problem.
-- The question mark you saw in the list was that value being drawn as a realm
-  badge on every second row. A row with an unknown realm now simply carries no
-  realm line; "unknown" stays in the player card.
-- Auto-detection tries `GetRealmName`, `GetNormalizedRealmName` and
-  `GetPlayerInfoByGUID`, and accepts an answer ONLY if it matches a realm name
-  from the site snapshot. Guessing was never an option: a wrong realm rewrites
-  record keys and corrupts the upload.
-- When the client stays silent, `/nspy realm` prints the realms known to the site,
-  `/nspy realm 3` picks one, and `/nspy realm <name>` sets an exact name (case is
-  preserved). `/nspy realm probe` shows what the client actually returns, which is
-  what narrowed this down. Records of your own sightings are rewritten and
-  re-keyed, duplicates merged; records from the channel are left alone, because
-  their `"?"` is about another player.
-- `/nspy mem` reported "own realm 0" on any database because it asked
-  `GetRealmName()` too; it now uses the resolved realm.
-
-## NearbySpy 1.6.6
-
-
 ### Fixed: the database can no longer be lost in one silent moment
 
 - On 29 November the client failed to read the saved file, and the addon — seeing
@@ -48,6 +21,54 @@
   total. On the live save (12 758 records) the cap kept the newest 10 000, aged
   from 3.8 to 10.5 hours.
 
+### Fixed: a meeting just past the ceiling was lost instead of evicting an old one
+
+- While evicting the oldest record the addon touched a counter table that was
+  declared lower in the file, so in Lua 5.1 the name resolved to an empty global
+  and the call failed — before the new player was written. Every encounter beyond
+  the 10 000 ceiling was dropped in silence (33 failures in the live error
+  log), and the database simply stopped growing.
+- The table is now declared before it is used; eviction does what it says.
+
+### Fixed: the realm is found again, and the "?" is gone from the list
+
+- The client in Forever returns an EMPTY string from `GetRealmName()` every time.
+  Over every session the saved `db.realm` key never appeared once, so the addon
+  honestly fell back to `"?"` and stored records under keys like `Name-?`.
+  Measured on a live save on 30 November: 5 552 of 10 142 records carried
+  `realm="?"` — every one of your own sightings (unit 1 145, guild 104, chat 32)
+  and 4 271 records from the channel, whose senders have the same problem.
+- The question mark you saw in the list was that value being drawn as a realm
+  badge on every second row. A row with an unknown realm now simply carries no
+  realm line; "unknown" stays in the player card.
+- Auto-detection walks every known path to the realm name — `GetRealmName`,
+  `GetNormalizedRealmName`, `GetPlayerInfoByGUID` (every return value, not a
+  fixed position), the Battle.net account record, the guild info and the guild
+  roster — and accepts an answer ONLY if it matches a realm name from the site
+  snapshot. Guessing was never an option: a wrong realm rewrites record keys and
+  corrupts the upload. A cross-realm guild roster counts only when all of its
+  rows agree.
+- When the client stays silent, `/nspy realm` prints the realms known to the site,
+  `/nspy realm 3` picks one, and `/nspy realm <name>` sets an exact name (case is
+  preserved). `/nspy realm probe` shows what the client actually returns, which is
+  what narrowed this down. Records of your own sightings are rewritten and
+  re-keyed, duplicates merged; records from the channel are left alone, because
+  their `"?"` is about another player.
+- `/nspy mem` reported "own realm 0" on any database because it asked
+  `GetRealmName()` too; it now uses the resolved realm.
+
+### New: the PvE or PvP rules of your realm are named
+
+- The client exposes no function that returns the realm type — a dump of 4 950
+  client functions has none, only indirect hints. The addon now derives the rules
+  from the realm name (`... PvE`, `... PvP`, `... RP PvP`), checked against all
+  11 realms of the snapshot, and cross-checks the answer with your PvP flag.
+- The flag is deliberately silent where it proves nothing: inside an instance, in
+  a sanctuary and in your own capital it is cleared on every realm, so the addon
+  says nothing rather than guessing. `/nspy realm` prints the rules of the
+  selected realm and what your flag says; `/nspy realm <N>` warns in one line if
+  the two disagree, and leaves the decision to you.
+
 ### Improved: the DETECTED counter shows the full number, as the site does
 
 - While the database was one big table, its size was the answer to "how many
@@ -63,16 +84,69 @@
   otherwise. Without the data module the window falls back to local numbers.
 - Windows stay local on purpose: "active < 5 min", 15m/1h and "new this session"
   describe the list in front of you, not the realm.
+- The bundled snapshot refreshes weekly on its own, so the counter is not stuck in
+  the past: it read 110 780 players while the site already knew 162 668.
 
-### Fixed: the census snapshot is updated on a schedule, not by hand
+### Improved: the inspection window keeps its item tooltips
 
-- The data file claimed "Auto-updated weekly", but nothing updated it: it stood at
-  26 November with 110 780 players while the site already knew 162 668 — the
-  counter would have been short by 52 000 and looked broken.
-- `scripts/refresh_datapack.sh` now downloads the snapshot, verifies it in real Lua
-  5.1 (compiles, `total > 0`, all 60 levels present), stamps the companion addon's
-  version with the snapshot date, uploads both addons to the client with an md5
-  check and rebuilds `dist/NearbySpy_Data-<date>.zip`. It runs weekly, Monday 09:15.
+- In a busy place the inspect window opened with icons, but hovering a slot gave
+  an empty tooltip. The cause was the addon's own passive inspection: the client
+  holds the data of ONE inspected player, and the passive queue sends
+  `NotifyInspect` every 0.9–1.8 seconds while the queue is not empty — in a
+  capital it never is, so it kept replacing the set the window draws tooltips
+  from.
+- The passive inspection now stands down while the inspect window is shown, and
+  hooks `NotifyInspect` to notice an inspection it did not start (your click,
+  another addon): the next request waits 6 seconds, so it cannot land while you
+  are moving the mouse over the slots. Its own calls are told apart by a flag,
+  otherwise the addon would put itself to sleep.
+
+### Fixed: the inspect window opens on the first click
+
+- The same single-slot limitation seen from the other side: the client allows one
+  inspection at a time, and answering takes about a second while the passive
+  queue asks every 0.9–1.8 seconds — so the slot was busy with our own request
+  35–50 % of the time, and a click landing in that window was refused. The window
+  stayed empty, or did not open at all.
+- The addon now repeats your request after 1.0, 2.2, 3.5 and 5.5 seconds until it
+  is answered, and the passive queue slows down for a minute afterwards so the
+  next click does not run into it again. While your request is waiting, the
+  passive inspection does not take the slot at all, and it steps aside for a
+  player you are looking at (target or mouseover).
+- Success is judged by the data actually being readable, not by the event
+  arriving, and the check runs a fraction of a second later because the client
+  fills the data in the next frame. When the data is there, no repeat is sent.
+  `/nspy gear` prints the counters (`yours`, `clean`, `yielded`, `recovered`,
+  `retries`, `gaveup`, `deferred`), so a failed window can be explained from the
+  chat instead of guessed at.
+
+### New: your own record is published to the channel
+
+- Until now only encountered players travelled through the channel, so you ended
+  up in someone else's database only when they saw you. Your character now
+  publishes itself: name, realm, class, level, race, faction and zone, in the same
+  queue as ordinary encounters — on login, on a new level (immediately), on a zone
+  change and every 30 minutes.
+- The receiving side marks such a record with a flag inside the existing mask (no
+  new slot, older files keep parsing). The difference matters: an ordinary shared
+  record carries the realm of the SENDER, while a self record carries the realm of
+  the player it describes — this is how the site's realm-id map fills itself.
+
+### New: /nspy me takes a snapshot of your own gear
+
+- A character cannot inspect itself, and the offline 3D model build needs your own
+  race, gender and 19 slots. `/nspy me` writes them into the saved file: name,
+  realm, race (display name and model name), class, level, gender from `UnitSex`
+  and the item IDs per slot together with their names.
+- The saved file is written on logout or `/reload`, so run the command and then
+  `/reload` — otherwise the snapshot never reaches the disk.
+
+### Fixed: vendor prices no longer stop being recorded
+
+- A vendor could carry a GUID the client marks as a secret value; comparing it
+  with an empty string threw "attempt to compare a secret string value" and the
+  vendor registration failed as a whole. A plain GUID behaves exactly as before,
+  and a secret one falls back to the `name@zone` key.
 
 ### Improved: /nspy ask answers you in chat, both ways
 

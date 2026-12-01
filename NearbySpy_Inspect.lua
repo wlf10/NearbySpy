@@ -49,6 +49,19 @@ local J = NSP_INSPECT
 -- Запас по таймаутам есть, поэтому шаг уменьшен: больше запросов в минуту.
 -- ⚠️ Если `timeout` вырастет выше ~10% от sent — вернуть 1.5/3.0.
 local GAP_MIN, GAP_MAX = 0.9, 1.8
+-- Замедленный темп: включается на SLOW_HOLD секунд после КАЖДОГО инспекта,
+-- который открыл игрок. Причина — тот же единственный слот клиента: чем реже
+-- мы в полёте, тем ниже шанс, что клик «Осмотреть» попадёт в наш запрос и
+-- клиент откажет (жалоба владельца 01.12.2026: «окно осмотреть не всегда
+-- открывается»). Замер: ответ идёт ~1 с, шаг 0.9–1.8 с, значит мы занимаем
+-- слот 35–50% времени — при замедлении доля падает до ~20%.
+local SLOW_GAP_MIN, SLOW_GAP_MAX = 2.5, 4.0
+local SLOW_HOLD = 60
+-- Повторы запроса, который клиент отверг из-за нашего же запроса в полёте.
+-- Это СТРАХОВКА: основной путь — мгновенный повтор по событию INSPECT_READY
+-- (как только клиент отпустил наш запрос). Таймеры нужны на случай, если
+-- ответа не будет вовсе (сервер молчит — это тоже бывает).
+local USER_RETRY_DELAYS = { 1.0, 2.2, 3.5, 5.5 }
 local PER_PLAYER_COOLDOWN = 6 * 3600   -- same player: at most once per 6 hours
 -- Очередь: сколько запросов копится. Было 40, потом 80, потом 160.
 --
@@ -86,6 +99,11 @@ local MAX_PER_SESSION = 600            -- hard stop: never flood the server
 local MAX_GEAR = 12000                 -- snapshots kept in SavedVariables
 local SLOT_FIRST, SLOT_LAST = 1, 19
 local TIMEOUT = 8                      -- seconds to wait for INSPECT_READY
+-- Пауза после пользовательского инспекта (см. HookUserInspect). 6 с — это
+-- «игрок открыл окно осмотра и водит мышью по слотам»: за это время он либо
+-- успевает прочитать подсказки, либо окно уже закрыто и работает более
+-- надёжная проверка InspectWindowOpen().
+local USER_HOLD = 6
 -- A queued request older than this describes a player who has already walked
 -- away. Field data 19.11.2026: with 60 s the queue processed ghosts — 35 of 52
 -- queued requests ended as "player gone" and 12 more lost the answer because
@@ -107,7 +125,42 @@ local queue, queuedGuid = {}, {}
 local pending = nil      -- { guid, key, unit, at, token }
 local token = 0          -- identifies the request in flight (see NextStep)
 local sentThisSession = 0
+-- Фоновый инспект уступает пользователю. Клиент держит данные ОДНОГО
+-- инспектируемого игрока, поэтому наш запрос, ушедший пока открыто окно
+-- осмотра, подменяет их: иконки в окне остаются, а подсказки к предметам
+-- строятся из пустых данных (жалоба владельца 01.12.2026, оживлённое место).
+-- holdUntil — пауза после ЧУЖОГО NotifyInspect, ourNotify — «этот вызов наш».
+local holdUntil, ourNotify, paused = nil, nil, false
+-- Замедление фона после пользовательского инспекта и очередь его повторов.
+local slowUntil, userRetry = nil, nil
+-- Занятость инспект-слота клиента НАШИМ запросом.
+--
+-- Флага `pending` для этого мало: он снимается, когда мы уступаем игроку, а
+-- клиент/сервер ещё секунду-две доделывает наш запрос. Второй клик приходил
+-- уже в это окно, `pending` пуст — уступки не было, и окно снова не
+-- открывалось (живой замер 01.12.2026: userInspect=3 при yieldToUser=1).
+-- Поэтому занятость считается по времени последнего НАШЕГО NotifyInspect.
+local CLIENT_BUSY = 2
+local lastOurNotify = nil
+-- Сколько держим свободным слот для персонажа, на которого игрок смотрит: окно
+-- «Осмотреть» он может открыть именно сейчас.
+local TARGET_DEFER = 2.0
 local NextStep           -- forward: the timers below call it
+
+-- Свободен ли инспект-слот клиента для запроса игрока.
+local function ClientBusy()
+    if pending then return true end
+    return lastOurNotify ~= nil and (time() - lastOurNotify) < CLIENT_BUSY
+end
+
+-- Шаг между фоновыми запросами. После инспекта игрока фон идёт медленнее:
+-- единственный инспект-слот клиента должен быть свободен, когда игрок жмёт
+-- «Осмотреть».
+local function NextGap()
+    local lo, hi = GAP_MIN, GAP_MAX
+    if slowUntil and time() < slowUntil then lo, hi = SLOW_GAP_MIN, SLOW_GAP_MAX end
+    return lo + math.random() * (hi - lo)
+end
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- plumbing
@@ -149,6 +202,13 @@ local function After(seconds, fn)
     end
 end
 
+-- Диагностика в SV-ринг (db.debug.printRing): чат не трогаем, читаем после
+-- выхода из игры. Нужна, чтобы отличать причины «окно не открылось» по фактам,
+-- а не догадками.
+local function Diag(msg)
+    if type(J.Dbg) == "function" then pcall(J.Dbg, "inspect: " .. tostring(msg)) end
+end
+
 local function Counter(name)
     local db = J.DB()
     if not db then return end
@@ -187,6 +247,18 @@ local function FindUnit(guid)
 end
 
 J.FindUnit = FindUnit
+
+-- Смотрит ли игрок прямо сейчас на этого персонажа (прицел/мышь). Такой
+-- персонаж — самый вероятный кандидат на ручной «Осмотреть», и занимать под
+-- него инспект-слот нельзя.
+local function IsPointedAt(guid)
+    if type(guid) ~= "string" or guid == "" then return false end
+    for _, tok in ipairs({ "target", "mouseover" }) do
+        local ok, g = pcall(UnitGUID, tok)
+        if ok and g == guid then return true end
+    end
+    return false
+end
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- storage
@@ -530,8 +602,36 @@ function J.Pump()
     NextStep()
 end
 
+-- Открыто ли окно осмотра, которое открыл САМ игрок.
+--
+-- Только чтение: аддон окно не открывает и не закрывает (это правило файла,
+-- проверяется тестом). InspectFrame в современном клиенте подгружается лениво,
+-- поэтому до первого открытия его может не быть в _G — это не ошибка.
+local function InspectWindowOpen()
+    local f = rawget(_G, "InspectFrame")
+    if not f then return false end
+    local ok, shown = pcall(function() return f:IsShown() end)
+    return ok and shown and true or false
+end
+
 function NextStep()
     if pending then return end
+    if #queue == 0 then return end
+    -- Пока игрок смотрит чужую экипировку, фоновый инспект молчит: у клиента
+    -- один набор инспект-данных, и наш запрос стирает тот, из которого окно
+    -- строит подсказки к предметам. Тот же запрет, пока ждём открытия окна после
+    -- клика пользователя (userRetry): иначе фон займёт слот и отобьёт повтор.
+    -- Запись из очереди не выбрасываем сразу — ждём окна (её всё равно съест
+    -- MAX_AGE), считаем паузу ОДИН раз, иначе поллинг 0.5 с раздувает счётчик.
+    if InspectWindowOpen() or (holdUntil and time() < holdUntil) or userRetry then
+        if not paused then
+            paused = true
+            Counter("skipUserInspect")
+        end
+        After(0.5, NextStep)
+        return
+    end
+    paused = false
     -- LIFO, not FIFO: the queue is filled by encounters (nameplate, target,
     -- mouseover) and drained at one request per 2.5-4.5 s, so a FIFO queue
     -- spends its requests on players who left the screen first — measured
@@ -540,8 +640,22 @@ function NextStep()
     local item = table.remove(queue)
     if not item then return end
     queuedGuid[item.key] = nil
+    -- Не занимаем инспект-слот персонажем, на которого игрок СМОТРИТ: именно его
+    -- чаще всего открывают вручную, и наш запрос отбил бы клик. Откладываем
+    -- ОДИН раз на TARGET_DEFER секунд (флаг deferred) и возвращаем в голову
+    -- очереди — LIFO доберётся до него последним. Только если есть кого
+    -- обслужить ДРУГОГО: пустую очередь ради этого не тормозим, иначе запись
+    -- того, кто стоит перед нами, стареет без пользы.
+    if not item.deferred and not pending and #queue > 0 and IsPointedAt(item.guid) then
+        item.deferred = true
+        queuedGuid[item.key] = true
+        table.insert(queue, 1, item)
+        Counter("deferTarget")
+        After(TARGET_DEFER, NextStep)
+        return
+    end
     -- Второй выход по потолку: запись уже стояла в очереди, когда лимит
-    -- кончился. Она выбрасывается — считаем отдельно от sessionFull, иначе
+    -- кончился. Она выбрасывается — считаем отдельно от sessionDrain, иначе
     -- нельзя понять, теряем мы новые встречи или уже поставленные в очередь.
     if sentThisSession >= MAX_PER_SESSION then
         Counter("sessionDrain")
@@ -580,7 +694,10 @@ function NextStep()
         After(0.1, NextStep)
         return
     end
+    ourNotify = true
     local okNotify, errNotify = pcall(NotifyInspect, unit)
+    ourNotify = nil
+    lastOurNotify = time()
     if not okNotify then
         Counter("notifyError")
         Err("inspectNotify", errNotify)
@@ -601,7 +718,7 @@ function NextStep()
         if not pending or pending.token ~= myToken then return end
         pending = nil
         Counter("timeout")
-        After(GAP_MIN + math.random() * (GAP_MAX - GAP_MIN), NextStep)
+        After(NextGap(), NextStep)
     end)
 end
 
@@ -617,7 +734,7 @@ function J.OnInspectReady(guid)
     -- finish meanwhile (another addon, or the player opening the window)
     if type(guid) == "string" and p.guid and guid ~= p.guid then
         Counter("staleEvent")
-        After(GAP_MIN + math.random() * (GAP_MAX - GAP_MIN), NextStep)
+        After(NextGap(), NextStep)
         return
     end
     local ok, err = pcall(function()
@@ -671,7 +788,7 @@ function J.OnInspectReady(guid)
         end
     end)
     if not ok then Err("inspectRead", err) end
-    After(GAP_MIN + math.random() * (GAP_MAX - GAP_MIN), NextStep)
+    After(NextGap(), NextStep)
 end
 
 -- ─────────────────────────────────────────────────────────────────────────────
@@ -695,12 +812,13 @@ function J.Report()
         :format(J.Enabled() and "on" or "off", #queue,
             pending and ("yes (" .. tostring(pending.key) .. ")") or "no",
             sentThisSession, MAX_PER_SESSION, stored, withImp))
-    J.Say(("gear counters: queued=%d sent=%d ok=%d empty=%d timeout=%d cannot=%d gone=%d relocated=%d lostAfterEvent=%d expired=%d cooldown=%d full=%d stale=%d cap=%d/%d")
+    J.Say(("gear counters: queued=%d sent=%d ok=%d empty=%d timeout=%d cannot=%d gone=%d relocated=%d lostAfterEvent=%d expired=%d cooldown=%d full=%d stale=%d cap=%d/%d userInspect=%d userPause=%d")
         :format(c.queued or 0, c.sent or 0, c.ok or 0, c.emptySlots or 0, c.timeout or 0,
             c.skipCannot or 0, c.skipGone or 0,
             (c.relocated or 0) + (c.relocatedOnRead or 0), c.lostAfterEvent or 0,
             c.expired or 0, c.skipCooldown or 0, c.droppedFull or 0, c.staleEvent or 0,
-            (c.sessionFull or 0) + (c.sessionDrain or 0), MAX_PER_SESSION))
+            (c.sessionFull or 0) + (c.sessionDrain or 0), MAX_PER_SESSION,
+            c.userInspect or 0, c.skipUserInspect or 0))
     -- The number that matters: how many answers turned into a stored snapshot.
     -- A low ratio means the queue is chasing players who are already gone.
     if (c.sent or 0) > 0 then
@@ -712,6 +830,21 @@ function J.Report()
         J.Say(("gear totals (all sessions): stored=%d sent=%d")
             :format(t.ok or 0, t.sent or 0))
     end
+    -- Диагностика приоритета пользователя: видно, ЧИТАЕТСЯ ли окно осмотра в
+    -- этом клиенте (в современном оно подгружается лениво и до первого
+    -- открытия отсутствует — тогда работает только пауза после чужого вызова).
+    local frame = rawget(_G, "InspectFrame")
+    J.Say(("inspect window: %s"):format(
+        not frame and "frame not loaded yet"
+        or (InspectWindowOpen() and "open (background paused)" or "closed")))
+    -- Отдельная строка: сколько раз игрок открывал осмотр и сколько его
+    -- запросов пришлось повторять, потому что наш занимал единственный слот.
+    J.Say(("user inspect: yours=%d clean=%d yielded=%d recovered=%d retries=%d gaveup=%d cannot=%d gone=%d dropped=%d deferTarget=%d slow=%s")
+        :format(c.userInspect or 0, c.userInspectClean or 0, c.yieldToUser or 0,
+            c.userInspectOk or 0, c.userRetried or 0, c.userRetryGaveUp or 0,
+            c.userRetryCannot or 0, c.userRetryGone or 0, c.userRetryDropped or 0,
+            c.deferTarget or 0,
+            (slowUntil and time() < slowUntil) and "yes" or "no"))
 end
 
 function J.Toggle(on)
@@ -731,6 +864,158 @@ end
 -- events
 -- ─────────────────────────────────────────────────────────────────────────────
 
+-- Приоритет пользователя над фоном.
+--
+-- У клиента ОДИН инспект за раз. Поэтому клик «Осмотреть» отвергается, если в
+-- этот момент в полёте наш фоновый запрос: окно остаётся пустым или не
+-- открывается вовсе (жалоба владельца 01.12.2026). Наш запрос дешёвый и
+-- повторяемый, пользовательский — нет, значит уступаем: снимаем свой pending,
+-- замедляем фон на минуту и ПОВТОРЯЕМ запрос пользователя сами.
+local SendUserRetryNow  -- forward: его зовут и таймер, и событие INSPECT_READY
+local ScheduleUserRetry -- forward: StartUserInspect зовёт его до определения
+
+local function StartUserInspect(unit)
+    -- guid берём только если значение читаемо: в этом клиенте API отдаёт
+    -- «secret values», и сравнение с таким значением бросает ошибку.
+    local guid
+    local okG, g = pcall(UnitGUID, unit)
+    if okG and type(g) == "string" and (not canaccessvalue or canaccessvalue(g)) then
+        guid = g
+    end
+    -- waitRelease: ждём, пока клиент отпустит НАШ снятый запрос, и повторяем
+    -- сразу по событию. Это и есть устранение задержки: таймер ждал фикс. 1 с
+    -- независимо от того, когда освободился слот (в игре окно открывалось
+    -- «с запаздыванием», 01.12.2026).
+    userRetry = { unit = unit, guid = guid, idx = 1, gen = 1, waitRelease = true }
+    ScheduleUserRetry()
+end
+
+-- Один повтор запроса пользователя. Возвращает true, если запрос ушёл.
+function SendUserRetryNow()
+    if not userRetry then return false end
+    local unit = userRetry.unit
+    local okExists, exists = pcall(UnitExists, unit)
+    if not okExists or not exists then
+        Counter("userRetryGone")
+        userRetry = nil
+        return false
+    end
+    local okCan, can = pcall(CanInspect, unit, true)
+    if not okCan or not can then
+        Counter("userRetryCannot")
+        userRetry = nil
+        return false
+    end
+    ourNotify = true
+    local okN = pcall(NotifyInspect, unit)
+    ourNotify = nil
+    if not okN then return false end
+    lastOurNotify = time()
+    Counter("userRetried")
+    holdUntil = time() + USER_HOLD
+    return true
+end
+
+-- Задержка перед проверкой «повтор нужен?». Клиент выкладывает данные инспекта
+-- не в том же кадре, в котором пришло событие: проверять сразу — значит послать
+-- повтор поверх УСПЕШНОГО клика, и окно откроется с пустыми слотами (жалоба
+-- владельца 01.12.2026: «окно открылось, но вещи не прогрузились»).
+local RETRY_GRACE = 0.3
+
+-- Удался ли инспект пользователя. Решает НЕ видимость окна, а читаемость
+-- данных: если по слотам юнита приходят ID, окно заполнится само, и повтор
+-- только испортит. Окно проверяем тоже — оно бывает открыто раньше данных.
+local function UserInspectReady()
+    if not userRetry then return false end
+    if InspectWindowOpen() then return true end
+    local unit = userRetry.unit
+    local okE, exists = pcall(UnitExists, unit)
+    if not okE or not exists then return false end
+    for slot = SLOT_FIRST, SLOT_LAST do
+        local ok, id = pcall(GetInventoryItemID, unit, slot)
+        if ok and type(id) == "number" and id > 0 then return true end
+    end
+    return false
+end
+
+-- Повтор после того, как клиент отпустил НАШ снятый запрос (пришёл
+-- INSPECT_READY). Ждём RETRY_GRACE, чтобы не спутать с успешным кликом.
+function FastUserRetry()
+    if not userRetry or not userRetry.waitRelease then return end
+    userRetry.waitRelease = false
+    local gen = userRetry.gen or 1
+    After(RETRY_GRACE, function()
+        if not userRetry or (userRetry.gen or 1) ~= gen then return end
+        if UserInspectReady() then
+            userRetry = nil
+            Counter("userInspectOk")
+            return
+        end
+        if not SendUserRetryNow() then return end
+        -- Слот занят нашим повтором: старые таймеры гасим генерацией, иначе они
+        -- отправят ещё запрос поверх открытого окна.
+        userRetry.gen = gen + 1
+        ScheduleUserRetry()
+    end)
+end
+
+function ScheduleUserRetry()
+    if not userRetry then return end
+    local idx = userRetry.idx or 1
+    if idx > #USER_RETRY_DELAYS then
+        Counter("userRetryGaveUp")
+        userRetry = nil
+        return
+    end
+    userRetry.idx = idx + 1
+    local gen = userRetry.gen or 1
+    After(USER_RETRY_DELAYS[idx], function()
+        if not userRetry or (userRetry.gen or 1) ~= gen then return end
+        -- Данные пришли (или окно открыто) — всё, повторов больше не нужно.
+        if UserInspectReady() then
+            userRetry = nil
+            Counter("userInspectOk")
+            return
+        end
+        userRetry.waitRelease = false
+        if not SendUserRetryNow() then return end
+        ScheduleUserRetry()
+    end)
+end
+
+local function HookUserInspect()
+    if type(hooksecurefunc) ~= "function" then return end
+    if type(rawget(_G, "NotifyInspect")) ~= "function" then return end
+    local ok = pcall(hooksecurefunc, "NotifyInspect", function(unit)
+        -- наш собственный вызов приходит сюда же: hooksecurefunc стреляет
+        -- синхронно внутри pcall, пока флаг поднят
+        if ourNotify then return end
+        holdUntil = time() + USER_HOLD
+        slowUntil = time() + SLOW_HOLD
+        Counter("userInspect")
+        if ClientBusy() then
+            -- Инспект-слот занят нашим запросом (в полёте ИЛИ ещё не отпущен
+            -- клиентом) — вероятная причина отказа. pending снимаем, чтобы
+            -- ответ не приписался к нам и не поехал в базу как «снимок
+            -- игрока», и повторяем запрос игрока сами.
+            if pending then
+                pending = nil
+                After(0.1, NextStep)
+            end
+            Counter("yieldToUser")
+            Diag(("user click on %s, our request %s s ago, in flight %s")
+                :format(tostring(unit),
+                    lastOurNotify and tostring(time() - lastOurNotify) or "none",
+                    pending and "yes" or "no"))
+            StartUserInspect(unit)
+        else
+            Counter("userInspectClean")
+        end
+    end)
+    if not ok then Counter("hookFailed") end
+end
+HookUserInspect()
+
 if CreateFrame then
     local f = CreateFrame("Frame")
     f:RegisterEvent("INSPECT_READY")
@@ -738,6 +1023,11 @@ if CreateFrame then
         if event ~= "INSPECT_READY" then return end
         local ok, err = pcall(J.OnInspectReady, arg1)
         if not ok then Err("inspectEvent", err) end
+        -- Клиент только что отпустил слот. Повторяем НЕМЕДЛЕННО, а не по
+        -- таймеру: именно таймер давал ту самую задержку открытия окна
+        -- (проверка в игре 01.12.2026). Успех проверяется по открытому окну.
+        local okFast, errFast = pcall(FastUserRetry)
+        if not okFast then Err("inspectFastRetry", errFast) end
     end)
 end
 

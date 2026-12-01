@@ -956,8 +956,19 @@ function WR.Price(idx)
 end
 
 -- WorldVendorKey — идентичность вендора: GUID существа, иначе имя+зона
+--
+-- ⚠️ 01.12.2026: в этом клиенте GUID может прийти «secret value», и сравнение
+-- с пустой строкой бросает «attempt to compare local 'guid' (a secret string
+-- value, while execution tainted by 'NearbySpy')» — падала регистрация вендора
+-- целиком (живой лог: errCount.vendor = 2). Читаемость проверяем ДО сравнения.
 function WR.VendorKey(guid, name, zoneId)
-    if guid and guid ~= "" then return guid end
+    if type(guid) == "string" then
+        -- Сравнение с "" может бросить на secret value — пробуем под pcall,
+        -- а не по canaccessvalue: признак «значение недоступно» относится ко
+        -- всем значениям сразу и отверг бы обычный guid.
+        local ok, nonEmpty = pcall(function() return guid ~= "" end)
+        if ok and nonEmpty then return guid end
+    end
     return tostring(name) .. "@" .. tostring(zoneId or 0)
 end
 
@@ -1440,6 +1451,12 @@ end
 -- player is, but nobody actually saw them in the world. Such updates enrich
 -- class/level/guid and never touch lastSeen/count/zone — a guild roster row is
 -- not proof of presence (the roster lists offline guildmates too).
+-- peerStats объявлен НИЖЕ (одна таблица на все счётчики peer), но нужен здесь:
+-- при вытеснении записи ставится флаг evictNoted. Раньше объявления не было, и
+-- в Lua 5.1 имя разрешалось в nil-глобал → «attempt to index global 'peerStats'
+-- (a nil value)» на строке с вытеснением, то есть вызов падал ДО записи нового
+-- игрока и встреча терялась (живой лог 01.12.2026: errCount.peerAddon = 33).
+local peerStats
 local QueuePeerNew -- assigned below; only local discoveries may call it
 local function UpsertPlayer(db, data)
     local key = data.key
@@ -1841,7 +1858,7 @@ end
 -- Per-session peer counters/state. Kept in ONE table on purpose: the main chunk
 -- of this file sits at the Lua 5.1 ceiling of 200 locals, so every new
 -- top-level local breaks the whole addon at compile time.
-local peerStats = {sent = 0, received = 0, merged = 0, dropped = 0, seen = 0, valid = 0, rejected = 0,
+peerStats = {sent = 0, received = 0, merged = 0, dropped = 0, seen = 0, valid = 0, rejected = 0,
     foreign = 0, selfEcho = 0, inStart = 0, inCount = 0, lastSend = 0, rejectLogged = {}, lastNoChannel = 0,
     leftStale = nil, zoneSent = {}, gearQueue = {}, gearSent = {}}
 
@@ -10287,6 +10304,7 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             P("gear: module is missing (NearbySpy_Inspect.lua not loaded)")
         else
             NSP_INSPECT.P, NSP_INSPECT.GetDB, NSP_INSPECT.DbgErr = P, GetDB, DbgErr
+            NSP_INSPECT.Dbg = D
             local mode = msg:match("^gear%s+(%a+)$")
             if mode == "on" then
                 local okG, errG = pcall(NSP_INSPECT.Toggle, true)
@@ -11370,6 +11388,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         -- Passive inspector: same injection pattern (no UI, runs on encounters)
         if type(NSP_INSPECT) == "table" then
             NSP_INSPECT.P, NSP_INSPECT.GetDB, NSP_INSPECT.DbgErr = P, GetDB, DbgErr
+            NSP_INSPECT.Dbg = D
             -- Хук наружу: инспект отдаёт снапшот в peer-канал (экипировка +
             -- билд), сам он про протокол и очереди ничего не знает.
             NSP_INSPECT.QueuePeerGear = PeerQueueGear

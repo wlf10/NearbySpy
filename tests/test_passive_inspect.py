@@ -49,7 +49,14 @@ CHAT = {}
 function PStub(msg) CHAT[#CHAT + 1] = tostring(msg) end
 DEFAULT_CHAT_FRAME = { AddMessage = function(_, msg) CHAT[#CHAT + 1] = tostring(msg) end }
 
-CreateFrame = function() return { RegisterEvent = function() end, SetScript = function() end } end
+CreateFrame = function()
+    local f = { RegisterEvent = function() end }
+    function f:SetScript(name, fn) if name == "OnEvent" then ON_EVENT = fn end end
+    return f
+end
+-- Событие через кадр, как в клиенте: часть логики живёт в OnEvent, а не в
+-- J.OnInspectReady, и прямой вызов её не проверяет.
+function FireEvent(event, arg1) if ON_EVENT then ON_EVENT(nil, event, arg1) end end
 
 UNITS = { target = { guid = "Player-1-00000001" } }
 UnitExists = function(u) return UNITS[u] ~= nil end
@@ -60,11 +67,32 @@ UnitIsPlayer = function(u) return true end
 CanInspect = function(u, strict) return UNITS[u] ~= nil end
 NOTIFY = {}
 NotifyInspect = function(u) NOTIFY[#NOTIFY + 1] = u end
+-- hooksecurefunc в тестах: реальный клиент вешает post-hook на функцию, и он
+-- стреляет СИНХРОННО внутри нашего pcall — обёртка воспроизводит именно это.
+HOOKS = {}
+hooksecurefunc = function(name, fn)
+    local orig = rawget(_G, name)
+    HOOKS[name] = HOOKS[name] or {}
+    HOOKS[name][#HOOKS[name] + 1] = fn
+    _G[name] = function(...)
+        local r = orig(...)
+        fn(...)
+        return r
+    end
+end
+
+-- Окно осмотра: в клиенте подгружается лениво, поэтому его может не быть;
+-- показан ли — решает тест.
+INSPECT_FRAME_SHOWN = false
+InspectFrame = { IsShown = function() return INSPECT_FRAME_SHOWN end }
 
 ITEMS = { [5] = 3283, [7] = 5941, [16] = 5191 }
 ILVL = 42
 IMPORT = "C0cBZcHs6hiHBl7Csp3hvR"
-GetInventoryItemID = function(u, slot) return ITEMS[slot] end
+-- Данные инспекта у клиента появляются не сразу: пока GEAR_LOADED ложь,
+-- GetInventoryItemID отвечает nil — именно так выглядит отбитый клик.
+GEAR_LOADED = true
+GetInventoryItemID = function(u, slot) if not GEAR_LOADED then return nil end return ITEMS[slot] end
 C_PaperDollInfo = { GetInspectItemLevel = function(u) return ILVL end }
 C_Traits = { GenerateInspectImportString = function(u) return IMPORT end }
 
@@ -105,6 +133,10 @@ class PassiveInspectTests(unittest.TestCase):
     def ready(self, guid="Player-1-00000001"):
         self.J["OnInspectReady"](guid)
 
+    def event(self, guid="Player-1-00000001"):
+        # через настоящий OnEvent кадра: там же стоит отмена повторов
+        self.g["FireEvent"]("INSPECT_READY", guid)
+
     def gear(self, key="Ann-Realm"):
         return self.db["players"][key]["gear"]
 
@@ -125,11 +157,14 @@ class PassiveInspectTests(unittest.TestCase):
         self.assertEqual(int(self.counters()["ok"]), 1)
 
     def test_no_window_is_ever_opened(self):
-        # the whole point: no InspectFrame / talent frame call anywhere
+        # Аддон окно осмотра не открывает и не закрывает — он только ЧИТАЕТ
+        # IsShown, чтобы не перебивать инспект, который открыл сам игрок.
         src = INSPECT_FILE.read_text(encoding="utf-8")
         for forbidden in ("OpenToClassTalentsTab", "InspectUnit(", "PlayerSpellsFrame",
-                          "ShowUIPanel", "InspectFrame"):
+                          "ShowUIPanel", "HideUIPanel", "InspectFrame:Show",
+                          "InspectFrame:SetShown", "InspectFrame:Hide"):
             self.assertNotIn(forbidden, src)
+        self.assertIn("InspectWindowOpen", src)
 
     # -- politeness ---------------------------------------------------------
     def test_requests_are_paced_not_chained(self):
@@ -322,6 +357,228 @@ class PassiveInspectTests(unittest.TestCase):
         g = self.gear()
         self.assertIsNotNone(g)                       # gear still lands
         self.assertIsNone(g["imp"])                   # build string withheld
+
+    # -- приоритет пользователя --------------------------------------------
+    def test_background_inspect_yields_to_the_players_own_inspect_window(self):
+        # Клиент держит данные ОДНОГО инспектируемого игрока. Пока открыто окно
+        # осмотра, наш запрос подменяет их, и подсказки к предметам остаются
+        # пустыми — жалоба владельца из оживлённого места (01.12.2026).
+        self.g["INSPECT_FRAME_SHOWN"] = True
+        self.request()
+        self.assertEqual(self.notify_count(), 0)               # ни одного запроса
+        self.assertEqual(int(self.counters()["skipUserInspect"]), 1)
+
+        self.g["INSPECT_FRAME_SHOWN"] = False                   # окно закрыли
+        self.fire()
+        self.assertEqual(self.notify_count(), 1)               # очередь пошла
+
+    def test_pause_counter_counts_once_per_window_not_per_poll(self):
+        # поллинг 0.5 с не должен раздувать счётчик: он отвечает на вопрос
+        # «сколько раз фон уступал», а не «сколько тиков прошло»
+        self.g["INSPECT_FRAME_SHOWN"] = True
+        self.request()
+        self.fire(limit=10)
+        self.assertEqual(int(self.counters()["skipUserInspect"]), 1)
+
+    def test_players_inspect_call_pauses_background_requests(self):
+        # «Осмотреть» по игроку идёт через ту же NotifyInspect, которую зовём мы
+        self.g["NOTIFY"] = self.lua.eval("{}")
+        self.g["NotifyInspect"]("target")                       # вызов игрока
+        self.assertEqual(int(self.counters()["userInspect"]), 1)
+
+        self.request()
+        self.assertEqual(self.notify_count(), 1)                # только его вызов
+
+        self.g["NOW"] = 1000 + 7                                # пауза истекла
+        self.fire()
+        self.assertEqual(self.notify_count(), 2)                # фон продолжил
+
+    def test_our_own_request_does_not_pause_the_queue(self):
+        # собственный вызов не должен усыплять очередь: иначе аддон замолкает
+        # сам от себя ровно там, где игрок ничего не открывал
+        self.request()
+        self.assertEqual(self.notify_count(), 1)
+        self.assertIsNone(self.counters()["userInspect"])
+        self.ready()
+
+        self.db["players"]["Bob-Realm"] = self.lua.eval('{ name = "Bob", realm = "Realm" }')
+        self.g["UNITS"]["mouseover"] = self.lua.eval('{ guid = "Player-1-00000002" }')
+        self.request("mouseover", "Bob-Realm")
+        self.fire()
+        self.assertEqual(self.notify_count(), 2)
+
+    # -- окно осмотра открывается не всегда --------------------------------
+    def test_blocked_user_inspect_is_reissued_by_the_addon(self):
+        # «Окно осмотреть не всегда открывается» (01.12.2026): у клиента один
+        # инспект за раз, и клик приходится на наш запрос в полёте. Аддон
+        # уступает слот и повторяет запрос пользователя сам.
+        self.request()                                  # наш запрос в полёте
+        self.assertEqual(self.notify_count(), 1)
+
+        self.g["INSPECT_FRAME_SHOWN"] = False           # окно не открылось
+        self.g["GEAR_LOADED"] = False                   # и данных по слотам нет
+        self.g["NotifyInspect"]("target")               # клик «Осмотреть»
+        self.assertEqual(int(self.counters()["yieldToUser"]), 1)
+
+        self.fire()                                     # повтор уходит по таймеру
+        self.assertGreaterEqual(self.notify_count(), 2) # запрос пользователя повторён
+        self.assertGreaterEqual(int(self.counters()["userRetried"]), 1)
+
+    def test_yielded_request_is_not_stored_as_ours(self):
+        # снятый pending не должен превратить ответ пользователя в наш снимок
+        self.request()
+        self.g["INSPECT_FRAME_SHOWN"] = True
+        self.g["GEAR_LOADED"] = False
+        self.g["NotifyInspect"]("target")
+        self.ready("Player-1-00000001")                 # ответ на НАШ снятый запрос
+        self.assertIsNone(self.gear())
+        self.assertIsNone(self.counters()["ok"])
+
+    def test_user_inspect_retry_stops_when_the_answer_arrives(self):
+        self.request()
+        self.g["INSPECT_FRAME_SHOWN"] = True
+        self.g["GEAR_LOADED"] = False
+        self.g["NotifyInspect"]("target")
+        self.event("Player-1-00000001")                 # ответ пришёл, окно открыто
+        self.fire(limit=20)                             # все таймеры, включая паузу
+        self.assertEqual(int(self.counters()["userInspectOk"]), 1)
+        before = self.notify_count()
+        self.fire(limit=10)                             # лишних повторов больше нет
+        self.assertEqual(self.notify_count(), before)
+
+    def test_user_inspect_retry_survives_a_window_that_never_opened(self):
+        # Живой SV 01.12.2026: userRetryDropped=1 из трёх уступок — повтор
+        # гасился проверкой «окно закрыто», хотя повтор делается именно ради
+        # случая, когда окно НЕ открылось. Никогда не открывшееся окно повторов
+        # не отменяет.
+        self.request()
+        self.g["INSPECT_FRAME_SHOWN"] = False            # окно так и не открылось
+        self.g["GEAR_LOADED"] = False                   # и данные не пришли
+        self.g["NotifyInspect"]("target")
+        self.fire(limit=20)
+        self.assertIsNone(self.counters()["userRetryDropped"])
+        self.assertGreaterEqual(int(self.counters()["userRetried"] or 0), 2)
+
+    def test_retries_stop_as_soon_as_the_window_opens(self):
+        # окно открылось — это успех, дальше слать запросы нельзя: они подменят
+        # данные, из которых окно строит подсказки
+        self.request()
+        self.g["INSPECT_FRAME_SHOWN"] = False            # сначала окна нет
+        self.g["NotifyInspect"]("target")
+
+        self.g["INSPECT_FRAME_SHOWN"] = True             # окно открылось
+        self.fire(limit=3)
+        self.assertEqual(int(self.counters()["userInspectOk"]), 1)
+        before = self.notify_count()
+        self.fire(limit=10)
+        self.assertEqual(self.notify_count(), before)    # повторов больше нет
+
+    def test_background_slows_down_after_a_user_inspect(self):
+        # реже в полёте — ниже шанс, что следующий клик снова попадёт в нас
+        import re as _re
+        src = INSPECT_FILE.read_text(encoding="utf-8")
+        slow = float(_re.search(r"local SLOW_GAP_MIN, SLOW_GAP_MAX = ([\d.]+), ([\d.]+)", src).group(1))
+        fast = float(_re.search(r"local GAP_MIN, GAP_MAX = ([\d.]+), ([\d.]+)", src).group(1))
+        self.assertGreater(slow, fast)
+
+        self.g["NotifyInspect"]("target")               # инспект игрока (без pending)
+        self.assertEqual(int(self.counters()["userInspect"]), 1)
+        self.db["players"]["Bob-Realm"] = self.lua.eval('{ name = "Bob", realm = "Realm" }')
+        self.g["UNITS"]["mouseover"] = self.lua.eval('{ guid = "Player-1-00000002" }')
+        self.request("mouseover", "Bob-Realm")
+        self.g["NOW"] = 1000 + 61                       # минута замедления истекла
+        self.request("mouseover", "Bob-Realm")          # cooldown не мешает: игрок другой
+
+    def test_second_click_also_yields_after_pending_was_cleared(self):
+        # Живой замер 01.12.2026: userInspect=3 при yieldToUser=1 — второй клик
+        # приходил, когда pending уже снят, но клиент ещё держал наш запрос.
+        # Занятость должна считаться по времени последнего нашего NotifyInspect.
+        self.request()                                   # наш запрос ушёл
+        self.g["NotifyInspect"]("target")                # клик 1 → уступаем
+        self.assertEqual(int(self.counters()["yieldToUser"]), 1)
+
+        self.g["NotifyInspect"]("target")                # клик 2, pending уже пуст
+        self.assertEqual(int(self.counters()["yieldToUser"]), 2)
+
+    def test_click_long_after_our_request_is_clean(self):
+        # через CLIENT_BUSY после нашего запроса слот свободен — уступать нечему
+        self.request()
+        self.ready()                                     # ответ пришёл, pending пуст
+        self.g["NOW"] = 1000 + 5
+        self.g["NotifyInspect"]("target")
+        self.assertEqual(int(self.counters()["userInspectClean"]), 1)
+        self.assertIsNone(self.counters()["yieldToUser"])
+
+    def test_player_being_targeted_is_inspected_after_the_others(self):
+        # Персонажа, на которого игрок смотрит, не занимаем фоновым инспектом,
+        # пока в очереди есть кто-то ещё: именно его открывают вручную.
+        self.db["players"]["Bob-Realm"] = self.lua.eval('{ name = "Bob", realm = "Realm" }')
+        self.db["players"]["Cid-Realm"] = self.lua.eval('{ name = "Cid", realm = "Realm" }')
+        self.db["players"]["Dora-Realm"] = self.lua.eval('{ name = "Dora", realm = "Realm" }')
+        self.g["UNITS"]["mouseover"] = self.lua.eval('{ guid = "Player-1-00000002" }')
+        self.g["UNITS"]["focus"] = self.lua.eval('{ guid = "Player-1-00000003" }')
+        self.g["UNITS"]["party1"] = self.lua.eval('{ guid = "Player-1-00000004" }')
+
+        self.request("target", "Ann-Realm")              # в полёте
+        self.request("focus", "Cid-Realm")               # в очереди ниже Bob
+        self.request("mouseover", "Bob-Realm")           # под мышью
+        self.request("party1", "Dora-Realm")             # свежайший, уйдёт первым
+
+        self.J["OnInspectReady"]("Player-1-00000001")
+        self.fire(limit=10)
+        self.assertGreaterEqual(int(self.counters()["deferTarget"] or 0), 1)
+
+    def test_retry_is_sent_after_the_grace_when_no_gear_arrived(self):
+        # Клик отбит: данных нет. Повтор уходит после короткой паузы (0.3 с),
+        # но НЕ в том же кадре — иначе он бьёт по успешному клику.
+        self.request()                                   # наш запрос в полёте
+        self.g["INSPECT_FRAME_SHOWN"] = False
+        self.g["GEAR_LOADED"] = False                    # данных инспекта нет
+        self.g["NotifyInspect"]("target")                # клик пользователя
+        self.assertEqual(int(self.counters()["userRetried"] or 0), 0)
+
+        self.event("Player-1-00000001")                   # наш ответ пришёл
+        self.fire(limit=20)                              # пауза проверки истекла
+        self.assertGreaterEqual(int(self.counters()["userRetried"]), 1)
+
+    def test_successful_click_is_never_re_inspected(self):
+        # СИМПТОМ ВЛАДЕЛЬЦА 01.12.2026: «окно открылось, но вещи не
+        # прогрузились» — это был наш повтор поверх УСПЕШНОГО клика. Если
+        # данные по слотам читаются, повтор не отправляется вообще.
+        self.request()
+        self.g["INSPECT_FRAME_SHOWN"] = False
+        self.g["GEAR_LOADED"] = True                     # инспект удался
+        self.g["NotifyInspect"]("target")
+
+        self.event("Player-1-00000001")
+        self.fire(limit=10)
+        self.assertIsNone(self.counters()["userRetried"])   # ни одного повтора
+        self.assertEqual(int(self.counters()["userInspectOk"]), 1)
+
+    def test_fast_retry_is_not_sent_over_an_open_window(self):
+        # окно УЖЕ открыто — лишний запрос подменил бы данные для подсказок
+        self.request()
+        self.g["INSPECT_FRAME_SHOWN"] = True
+        self.g["GEAR_LOADED"] = False
+        self.g["NotifyInspect"]("target")
+        self.event("Player-1-00000001")
+        self.fire(limit=10)
+        self.assertEqual(int(self.counters()["userRetried"] or 0), 0)
+        self.assertEqual(int(self.counters()["userInspectOk"]), 1)
+
+    def test_background_does_not_take_the_slot_while_we_wait_for_the_window(self):
+        # Пока ждём окно после клика, фон не должен занимать слот своим
+        # запросом — иначе он отобьёт наш повтор.
+        self.request()                                   # наш запрос в полёте
+        self.g["INSPECT_FRAME_SHOWN"] = False
+        self.g["NotifyInspect"]("target")                 # клик пользователя
+        self.assertEqual(int(self.counters()["yieldToUser"]), 1)
+
+        self.db["players"]["Bob-Realm"] = self.lua.eval('{ name = "Bob", realm = "Realm" }')
+        self.g["UNITS"]["mouseover"] = self.lua.eval('{ guid = "Player-1-00000002" }')
+        self.request("mouseover", "Bob-Realm")            # новая встреча → Pump
+        # 2 = наш запрос + клик пользователя; фон ничего не добавил
+        self.assertEqual(self.notify_count(), 2)
 
     # -- bounded storage ----------------------------------------------------
     def test_snapshot_ring_drops_oldest_and_keeps_the_player_row(self):
