@@ -3512,21 +3512,32 @@ function PeerAskSend(db, minutes, target)
     return true, payload
 end
 
--- PeerAskKnownPeers() — кто вообще подавал голос в канале. Нужен для обхода по
--- очереди: имена берём из tally отправителей, которая пишется в SavedVariables
--- (peerStats живёт только в памяти и на логауте обнуляется).
--- Возвращает массив {name=..., count=...}, отсортированный по числу пакетов.
+-- PeerAskKnownPeers() — кого мы слышали в канале и КОГДА в последний раз.
+-- Нужен для обхода по очереди: имена берём из tally отправителей, время — из
+-- peerSeen (оба поля живут в SavedVariables; peerStats в памяти на логауте
+-- обнуляется).
+--
+-- Порядок — по СВЕЖЕСТИ, а не по числу пакетов (02.12.2026). Прежняя сортировка
+-- по счётчику ставила первыми самых болтливых за всю историю файла, то есть
+-- чаще всего давно вышедших: обход тратил шаг 45 с на игрока, которого в
+-- канале нет, и отвечать ему было нечем.
+-- Возвращает массив {name=..., count=..., at=...}, где at = 0 значит «время
+-- неизвестно» (файл от версии до 02.12.2026) — такие идут последними.
 function PeerAskKnownPeers(db)
     local out = {}
     if type(db) ~= "table" or type(db.debug) ~= "table" then return out end
     local senders = db.debug.peerSenders
     if type(senders) ~= "table" then return out end
+    local seen = db.debug.peerSeen
+    if type(seen) ~= "table" then seen = {} end
     for name, count in pairs(senders) do
         if type(name) == "string" and name ~= "" then
-            out[#out + 1] = {name = name, count = tonumber(count) or 0}
+            out[#out + 1] = {name = name, count = tonumber(count) or 0,
+                             at = tonumber(seen[name]) or 0}
         end
     end
     table.sort(out, function(a, b)
+        if a.at ~= b.at then return a.at > b.at end
         if a.count == b.count then return a.name < b.name end
         return a.count > b.count
     end)
@@ -3801,12 +3812,20 @@ local function ReceivePeerMessage(message, sender, fromBatch, fromAnswer)
     peerStats.lastSender = sender
     -- Per-sender tally: tells the owner which addon users actually feed the
     -- channel, and is the first thing to look at when a bad batch arrives.
+    -- `peerSeen` — время последнего пакета от отправителя (02.12.2026).
+    -- Счётчик `peerSenders` копится за ВСЮ историю файла и не различает «он в
+    -- канале» и «он был в канале три дня назад»; /nspy askall спрашивал по нему
+    -- и тратил 45-секундный шаг на давно вышедших. Timestamp ставится здесь же,
+    -- до лимитов частоты: нас интересует сам факт «его слышно», а не то, что
+    -- пакет прошёл разбор.
     do
         local okDb, db = pcall(GetDB)
         if okDb and type(db) == "table" and type(db.debug) == "table" then
             db.debug.peerSenders = db.debug.peerSenders or {}
             local key = PeerEsc(sender, 40)
             db.debug.peerSenders[key] = (db.debug.peerSenders[key] or 0) + 1
+            db.debug.peerSeen = db.debug.peerSeen or {}
+            db.debug.peerSeen[key] = time()
         end
     end
     if peerChatVisible and DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
@@ -5606,6 +5625,9 @@ function NspPruneDebug(db)
         -- не имеет ответа
         gateSession = true, blockedSession = true,
         peerSenders = true, peerSendError = true, peerCommaStripped = true,
+        -- время последнего пакета от каждого отправителя (02.12.2026): по нему
+        -- /nspy askall отличает «он в канале» от «был неделю назад»
+        peerSeen = true,
         lastDrainWhy = true, sendRet = true, sendRetAt = true,
         -- client gate (ADDON_ACTION_BLOCKED) and throttling
         blocked = true, blockedOther = true, blockedAt = true, blockedEvent = true,
@@ -10799,15 +10821,46 @@ SlashCmdList["NEARBYSPY"] = function(msg)
                             tonumber(job.minutes) or 60, math.floor(left), #peerQueue))
             end
         else
-            local minutes = tonumber(restAll) or 60
+            -- Хвост разбираем по СЛОВАМ: число — окно запроса, слово all
+            -- отменяет отбор по свежести (спросить и тех, кого давно не слышно).
+            local minutes, includeAll = nil, false
+            if restAll then
+                for tok in restAll:gmatch("%S+") do
+                    if tok == "all" then
+                        includeAll = true
+                    elseif tonumber(tok) then
+                        minutes = tonumber(tok)
+                    end
+                end
+            end
+            minutes = minutes or 60
+            -- Отбор по свежести (02.12.2026): спрашиваем только тех, от кого был
+            -- пакет за ASK_ALL_FRESH. Список пиров накопительный и живёт в файле
+            -- месяцами, поэтому без отбора обход тратил шаг 45 с на игроков,
+            -- вышедших из игры давно: у них нечего спросить и некому ответить.
+            local fresh = tonumber(NSP_CONST.ASK_ALL_FRESH) or 2700
+            local freshMin = math.floor(fresh / 60 + 0.5)
+            local cutoff = time() - fresh
             local peers = PeerAskKnownPeers(db)
-            local list = {}
+            local list, stale = {}, 0
             for i = 1, #peers do
                 local nm = tostring(peers[i].name or "")
-                if nm ~= "" and not PeerIsMe(nm) then list[#list + 1] = nm end
+                if nm ~= "" and not PeerIsMe(nm) then
+                    local at = tonumber(peers[i].at) or 0
+                    if includeAll or at >= cutoff then
+                        list[#list + 1] = nm
+                    else
+                        stale = stale + 1
+                    end
+                end
             end
             if #list == 0 then
-                P("askall: nobody has spoken in the channel yet")
+                if stale > 0 then
+                    P(("askall: nobody heard for %d min (%d known are quiet), 180 all overrides")
+                        :format(freshMin, stale))
+                else
+                    P("askall: nobody has spoken in the channel yet")
+                end
             else
                 -- Потолок открытых запросов: обход держит запрос каждого
                 -- спрошенного до истечения окна, и сверх потолка ранние
@@ -10821,7 +10874,12 @@ SlashCmdList["NEARBYSPY"] = function(msg)
                     nextAt = 0, sent = 0, skipped = 0, at = time(),
                 }
                 peerStats.ansStreak = 0
-                P(("askall: %d peers, window %d min"):format(#picked, minutes))
+                if stale > 0 then
+                    P(("askall: %d peers heard for %d min, %d quiet, window %d min")
+                        :format(#picked, freshMin, stale, minutes))
+                else
+                    P(("askall: %d peers, window %d min"):format(#picked, minutes))
+                end
                 if #list > #picked then
                     P(("askall: %d left out, open-request ceiling is %d")
                         :format(#list - #picked, NSP_CONST.ASK_OPEN_MAX))

@@ -48,6 +48,25 @@ def askall_block() -> str:
     return cut("function PeerAskAllStep(db)", "\n-- PeerAnswerDue(db)")
 
 
+def known_peers_block() -> str:
+    """Настоящий PeerAskKnownPeers — тот, что строит список для обхода."""
+    src = SOURCE.read_text(encoding="utf-8")
+    return src[src.index("function PeerAskKnownPeers(db)"):
+               src.index("\n-- PeerAskAllStep(db)")]
+
+
+def askall_list_block() -> str:
+    """Ветка команды /nspy askall: отбор пиров и запуск обхода.
+
+    Режется от разбора хвоста до `elseif msg == "peer send"`. Хвостовой `end`
+    закрывает не только `else`, но и функцию-обёртку в харнессе — поэтому
+    собственный `end` к обёртке не добавляется.
+    """
+    src = SOURCE.read_text(encoding="utf-8")
+    return src[src.index("            -- Хвост разбираем по СЛОВАМ"):
+               src.index('\n    elseif msg == "peer send" then')]
+
+
 class ReceiveRateLimitTests(unittest.TestCase):
     """Лимиты приёма: ответы и живые пакеты не отбирают друг у друга место."""
 
@@ -387,6 +406,147 @@ LINES = SAID
         lua.execute(CONST_PRELUDE)
         const = lua.globals()["NSP_CONST"]
         self.assertGreaterEqual(int(const["ASK_OPEN_MAX"]), 16)
+
+
+class AskAllFreshnessTests(unittest.TestCase):
+    """Обход спрашивает только тех, кого слышно сейчас (02.12.2026).
+
+    Живой случай: `/nspy askall` взял накопительный счётчик отправителей (166
+    имён, 91 393 пакета за всю историю файла) и печатал ники игроков, которых в
+    канале давно нет. Причина — у счётчика не было ВРЕМЕНИ, а сортировка шла по
+    числу пакетов, то есть первыми шли самые болтливые за всё время.
+    """
+
+    def setUp(self):
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute(CONST_PRELUDE)
+        self.lua.execute("""
+Clock = 1000000
+time = function() return Clock end
+peerQueue = {}
+peerStats = {}
+SAID = {}
+function P(m) SAID[#SAID + 1] = tostring(m) end
+function PeerSync() end
+function PeerIsMe(n) return n == "Me Myself" end
+DB = {peerEnabled = true, debug = {peerSenders = {}, peerSeen = {}}}
+        """)
+        self.lua.execute(known_peers_block())
+        self.lua.execute("function RunAskAll(db, restAll)\n" + askall_list_block())
+
+    def feed(self, name, count, age):
+        """Пир: `count` пакетов, последний — `age` секунд назад (None = неизвестно)."""
+        if age is None:
+            self.lua.execute('DB.debug.peerSenders["%s"] = %d' % (name, count))
+        else:
+            self.lua.execute('DB.debug.peerSenders["%s"] = %d '
+                             'DB.debug.peerSeen["%s"] = Clock - %d'
+                             % (name, count, name, age))
+
+    def run_command(self, rest=None):
+        db = self.lua.globals()["DB"]
+        fn = self.lua.globals()["RunAskAll"]
+        if rest is None:
+            fn(db, None)
+        else:
+            fn(db, rest)
+        said = []
+        lines = self.lua.globals()["SAID"]
+        i = 1
+        while lines[i] is not None:
+            said.append(str(lines[i]))
+            i += 1
+        return said
+
+    def walk(self):
+        """Список, который реально пойдёт в обход (nil = обход не начался)."""
+        job = self.lua.globals()["DB"]["peerAskAll"]
+        if job is None:
+            return None
+        lst = job["list"]
+        out = []
+        i = 1
+        while lst[i] is not None:
+            out.append(str(lst[i]))
+            i += 1
+        return out
+
+    def test_only_peers_heard_recently_are_asked(self):
+        self.feed("Fresh One", 5, 60)
+        self.feed("Fresh Two", 5000, 600)
+        self.feed("Fresh Three", 12, 2400)     # ещё внутри окна 45 мин
+        self.feed("Gone Long", 900, 10000)     # вышел давно
+        self.feed("No Time", 40, None)         # файл старой версии
+        self.run_command("180")
+        self.assertEqual(["Fresh One", "Fresh Two", "Fresh Three"], self.walk(),
+                         "в обход попали те, кого в канале нет, или порядок не по свежести")
+
+    def test_the_quiet_ones_are_reported_in_the_same_line(self):
+        self.feed("Fresh One", 5, 60)
+        self.feed("Gone Long", 900, 10000)
+        said = self.run_command("180")
+        self.assertEqual(["askall: 1 peers heard for 45 min, 1 quiet, window 180 min"], said,
+                         "прогресс и отсев должны быть одной строкой, без подсказок")
+
+    def test_all_overrides_the_freshness_filter(self):
+        self.feed("Fresh One", 5, 60)
+        self.feed("Gone Long", 900, 10000)
+        self.feed("No Time", 40, None)
+        said = self.run_command("180 all")
+        walked = self.walk()
+        self.assertIsNotNone(walked)
+        self.assertEqual(3, len(walked or []), "слово all не отменило отбор по свежести")
+        self.assertEqual(["askall: 3 peers, window 180 min"], said)
+
+    def test_all_alone_keeps_the_default_window(self):
+        self.feed("Gone Long", 900, 10000)
+        self.run_command("all")
+        job = self.lua.globals()["DB"]["peerAskAll"]
+        self.assertEqual(60, int(job["minutes"]), "слово all съело окно по умолчанию")
+
+    def test_everyone_quiet_starts_nothing_and_says_why(self):
+        self.feed("Gone Long", 900, 10000)
+        self.feed("Gone Too", 10, 90000)
+        said = self.run_command("180")
+        self.assertIsNone(self.walk(), "обход запустился по пустому списку")
+        self.assertEqual(
+            ["askall: nobody heard for 45 min (2 known are quiet), 180 all overrides"], said)
+
+    def test_an_empty_channel_keeps_its_own_message(self):
+        said = self.run_command("180")
+        self.assertIsNone(self.walk())
+        self.assertEqual(["askall: nobody has spoken in the channel yet"], said)
+
+    def test_own_character_is_never_asked(self):
+        self.feed("Me Myself", 5, 30)
+        self.run_command("180 all")
+        self.assertIsNone(self.walk(), "обход начал спрашивать сам себя")
+
+
+class PeerSeenWiringTests(unittest.TestCase):
+    """Время последнего пакета пишется в приёмнике, а не только читается."""
+
+    def setUp(self):
+        self.src = SOURCE.read_text(encoding="utf-8")
+
+    def test_the_receiver_stamps_the_sender_before_the_rate_limits(self):
+        """Метка ставится там же, где счётчик: иначе /nspy askall снова ослепнет."""
+        bump = self.src.index("db.debug.peerSenders[key] = (db.debug.peerSenders[key] or 0) + 1")
+        stamp = self.src.index("db.debug.peerSeen[key] = time()")
+        limits = self.src.index("if nowT - peerStats.inStart >= 60 then")
+        self.assertLess(bump, stamp, "peerSeen не пишется рядом со счётчиком отправителей")
+        self.assertLess(stamp, limits, "метка должна ставиться до лимитов частоты")
+
+    def test_the_freshness_window_is_a_constant_and_is_used(self):
+        """Окно отсева — константа NSP_CONST, а не число в двух местах."""
+        self.assertIn("NSP_CONST.ASK_ALL_FRESH", self.src)
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(CONST_PRELUDE)
+        fresh = int(lua.globals()["NSP_CONST"]["ASK_ALL_FRESH"])
+        # Больше периода самопубликации (NSP_SELF_GAP = 1800 с), иначе живой пир
+        # успевал бы «протухнуть» между своими же пакетами.
+        self.assertGreater(fresh, 1800)
+        self.assertLessEqual(fresh, 3600)
 
 
 if __name__ == "__main__":
