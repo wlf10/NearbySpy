@@ -143,11 +143,35 @@ end
         inner = "N7;f;" + REALM + ";" + self.record(name)
         self.g["TestReceive"]("A1;mine;" + inner, "Budmin Txv")
 
+    def answer_batch(self, names=("Known Hero", "Other Guy")):
+        """Ответ приходит ПАЧКОЙ: до PEER_BATCH_MAX записей через запятую."""
+        recs = ",".join(self.record(n) for n in names)
+        inner = "N7;f;" + REALM + ";" + recs
+        self.g["TestReceive"]("A1;mine;" + inner, "Budmin Txv")
+
     def test_answer_marks_the_data(self):
         self.answer()
         data = self.g["SEEN_DATA"][1]
         self.assertTrue(data["askNew"], "ответ на запрос не помечен askNew")
         self.assertEqual("peer", data["source"])
+
+    def test_batch_answer_marks_every_record(self):
+        """Пачка ответа обязана донести askNew до КАЖДОЙ записи.
+
+        Живой SV 02.12.2026: 5 адресных запросов, 480 строк ответа легли в базу,
+        а бита askNew (маска peerFlags = 4) нет ни у одной записи — все с маской
+        3. Причина: ответ всегда едет пачкой (`A1;nonce;N7;game;realm;rec1,rec2`),
+        а разбор пачки рекурсивно зовёт приём на КАЖДУЮ запись и передавал только
+        три аргумента — `fromAnswer` терялся, и `askNew` оставался nil. Вкладка
+        «обмен новые» из-за этого не показывает то, что принёс запрос (ровно та
+        жалоба, ради которой признак и вводили).
+        """
+        self.answer_batch(("Known Hero", "Other Guy"))
+        seen = self.g["SEEN_DATA"]
+        self.assertEqual(2, len(seen), "пачка не разложилась на две записи")
+        for i in (1, 2):
+            data = seen[i]
+            self.assertTrue(data["askNew"], "запись %d из пачки потеряла askNew" % i)
 
     def test_plain_packet_is_not_marked(self):
         """Обычная встреча из канала — не ответ, вкладку она не наполняет."""

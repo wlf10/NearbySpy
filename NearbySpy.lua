@@ -3926,8 +3926,16 @@ local function ReceivePeerMessage(message, sender, fromBatch, fromAnswer)
                 if n > PEER_BATCH_MAX then break end
                 -- Запись внутри пачки НЕ содержит протокола и мира: они в
                 -- заголовке. Всегда собираем полный пакет заново.
+                -- ⚠️ fromAnswer ОБЯЗАТЕЛЕН в рекурсии (02.12.2026): ответ на
+                -- /nspy ask приезжает именно пачкой (`A1;nonce;N7;g;r;rec1,rec2`),
+                -- и без четвёртого аргумента признак «это ответ» терялся на первой
+                -- же записи. Живой SV: 480 строк ответа, бит askNew (4) — ни у
+                -- одной, вкладка «обмен новые» пуста. Одиночный ответ
+                -- (одна запись без запятой) в эту ветку не попадает, поэтому
+                -- тест на одну запись баг не ловил.
                 ReceivePeerMessage(
-                    proto .. ";" .. fields[2] .. ";" .. fields[3] .. ";" .. part, sender, true)
+                    proto .. ";" .. fields[2] .. ";" .. fields[3] .. ";" .. part,
+                    sender, true, fromAnswer)
             end
         end
         if n == 0 then return Reject("empty batch") end
