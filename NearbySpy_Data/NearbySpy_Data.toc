@@ -3,6 +3,6 @@
 ## Notes: Weekly aggregated census snapshot from RealmPulse for NearbySpy
 ## Version: 2026-11-30
 ## Dependencies: NearbySpy
-## X-Website: https://foragerstats.com
+## X-Website: https://realmstats.net
 
 NearbySpyData.lua
