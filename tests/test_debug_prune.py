@@ -35,7 +35,7 @@ ADDON_FILE = ADDON_DIR / "NearbySpy.lua"
 
 def prune_function_source(lua_text: str) -> str:
     """The real NspPruneDebug body, sliced from the addon by explicit markers."""
-    start_marker = "NSP_DEBUG_PRUNE_VERSION = 2\nfunction NspPruneDebug(db)"
+    start_marker = "NSP_DEBUG_PRUNE_VERSION = 2"
     if start_marker not in lua_text:
         raise AssertionError(
             "в NearbySpy.lua нет NspPruneDebug — миграция чистки db.debug отсутствует, "

@@ -16,6 +16,7 @@
 """
 
 from pathlib import Path
+import re
 import unittest
 
 from lupa.lua51 import LuaRuntime
@@ -171,12 +172,26 @@ class PeerAskTransportTests(unittest.TestCase):
                            "запрос выброшен вытеснением — так askSent и остаётся нулём")
 
     def test_queue_never_grows_past_its_cap(self):
-        """Вставка запроса не проверяла потолок: в живом SV было 61 при 60."""
-        self.fill_queue(60)
+        """Вставка запроса не проверяла потолок: в живом SV было 61 при 60.
+
+        Число берётся ИЗ КОДА (потолок менялся 60 → 150): тест проверяет, что
+        запрос не вылезает за потолок, а не конкретную цифру.
+        """
+        cap = self.queue_cap()
+        self.fill_queue(cap)
         q = self.globals["TestPeerQueue"]
-        self.assertEqual(60, len(q))
+        self.assertEqual(cap, len(q))
         self.globals["PeerAskSend"](self.db, 60)
-        self.assertLessEqual(len(q), 60)
+        self.assertLessEqual(len(q), cap)
+
+    @staticmethod
+    def queue_cap() -> int:
+        """PEER_QUEUE_MAX из исходника — единственная правда о потолке."""
+        m = re.search(r"^local PEER_QUEUE_MAX, PEER_TTL = (\d+), (\d+)",
+                      SOURCE.read_text(encoding="utf-8"), re.M)
+        if m is None:
+            raise AssertionError("в NearbySpy.lua нет объявления PEER_QUEUE_MAX")
+        return int(m.group(1))
 
     def test_no_unnamed_drop_in_the_ring(self):
         """`dropped ?` не отличить от потерянной встречи.

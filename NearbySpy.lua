@@ -218,6 +218,9 @@ GetDB = function()
     -- Проба-диагностика из SV (23.11.2026). Глобал объявлен ниже по файлу —
     -- проверка на nil покрывает вызов во время загрузки.
     if NspPruneDebug then NspPruneDebug(db) end
+    -- Снимок ошибок от исправленных багов (04.12.2026). Стоит ПОСЛЕ prune: тот
+    -- мог обнулить db.debug целиком, и чистить было бы нечего.
+    if NspClearStaleErrors then NspClearStaleErrors(db) end
     -- След снятой пробы (верхний уровень SV) и приведение zoneId к тексту зоны
     -- (25.11.2026). Глобал объявлен ниже по файлу — проверка на nil покрывает
     -- вызов во время загрузки.
@@ -1463,6 +1466,18 @@ local function UpsertPlayer(db, data)
     if not key then return false end
     local nowT = time()
     local observed = data.observe ~= false
+    -- Мир "?" у записи канала снимается ПЕРВЫМ же новым данным о том же игроке
+    -- (04.12.2026). Без этого «Имя-?» и «Имя-Мир» — две записи одного игрока:
+    -- выгрузка видит обе, а та, что с миром, может так и не появиться.
+    -- Вызов идёт ДО `db.players[key]`: иначе мы создали бы новую запись, а
+    -- старая осталась бы сиротой под своим ключом.
+    if NspFillUnknownRealm and type(data.name) == "string" and type(data.realm) == "string"
+        and data.realm ~= "" and data.realm ~= "?" then
+        local qk = data.name .. "-?"
+        if qk ~= key and db.players[qk] then
+            NspFillUnknownRealm(db, data.name, data.realm)
+        end
+    end
     local entry = db.players[key]
     if not entry then
         -- Позиционная схема (NSP_REC): запись — массив из 23 слотов, а имена
@@ -1767,7 +1782,15 @@ local PEER_PROTO = "N7"
 -- смогли только в 23:10, потому что два батча по три записи при интервале 7 с
 -- физически не успевают за две минуты). 600 с покрывают всплеск после /who-скана
 -- и остаются конечными: зависшая запись всё равно не копится в очереди вечно.
-local PEER_QUEUE_MAX, PEER_TTL = 60, 600
+--
+-- PEER_QUEUE_MAX 60 → 150 (04.12.2026). Потолок был МЕНЬШЕ одной пачки /who:
+-- ответ на скан приносит 50 новых записей за раз («/who ?: list 50, new 45»),
+-- два подряд за семь секунд — сотня, и очередь вставала на 60 и дропала
+-- (живой SV 04.12: dropped=275 при sent=557 за сессию, 62 строки «Peer queue
+-- full» за 34 секунды). Ёмкость в три пачки плюс прежний слив дают запас:
+-- 150 записей уходят за считанные минуты, а TTL 600 с по-прежнему срезает
+-- зависшее. Память очереди — 150 маленьких таблиц, на фоне базы это ничто.
+local PEER_QUEUE_MAX, PEER_TTL = 150, 600
 -- Очередь ОТВЕТОВ на запрос (Q1) считается отдельно от рядовых встреч
 -- (27.11.2026). Раньше действовал общий потолок 60: ответ на сотни записей
 -- вытеснил бы из очереди все живые встречи, а сам упёрся бы в тот же потолок
@@ -2366,7 +2389,7 @@ QueuePeerNew = function(db, data)
     if data.isUpdate then
         -- Обновления — низкий приоритет: если очередь уже наполовину полна,
         -- создание новых записей важнее. Иначе /who-скан на 50 человек вытеснит
-        -- из очереди всё остальное (PEER_QUEUE_MAX = 60).
+        -- из очереди всё остальное (PEER_QUEUE_MAX = 150).
         if #peerQueue >= PEER_QUEUE_MAX / 2 then
             peerStats.updateSkipped = (peerStats.updateSkipped or 0) + 1
             return
@@ -4718,6 +4741,72 @@ function NspMigrateRealms(db)
     end
 end
 
+-- ── Мир "?" дозаполняется первым же новым данным об игроке (04.12.2026) ──────
+-- Записи канала, у которых отправитель не назвал свой мир, лежат под ключом
+-- «Имя-?» (живой SV 04.12: 2245 записей, 21% базы, 1433 из них — за один день).
+-- Прежние миграции их НЕ трогают намеренно: "?" у такой записи — мир ДРУГОГО
+-- игрока, и подставлять туда свой значит приписать чужому чужой реалм.
+-- Но когда по ТОМУ ЖЕ игроку приходит любое новое наблюдение с настоящим миром
+-- (наша встреча, /who, чат, пакет пира), вопрос снимается: запись переезжает
+-- под ключ «Имя-Мир» вместе со счётчиком встреч и снимком экипировки, а
+-- «Имя-?» удаляется. Иначе они жили бы как два разных игрока, и выгрузка
+-- показывала бы ту из них, у которой мира нет.
+-- Возврат: 1 — запись была и переехала, 0 — переезжать нечего.
+function NspFillUnknownRealm(db, name, realm)
+    if type(db) ~= "table" or type(db.players) ~= "table" then return 0 end
+    if type(name) ~= "string" or name == "" then return 0 end
+    if type(realm) ~= "string" or realm == "" or realm == "?" then return 0 end
+    local qk = name .. "-?"
+    local old = db.players[qk]
+    if type(old) ~= "table" then return 0 end
+    local nk = name .. "-" .. realm
+    if nk == qk then return 0 end
+    local keep = db.players[nk]
+    if type(keep) == "table" then
+        -- Обе записи об одном игроке: счётчик встреч складываем, границы времени
+        -- берём крайние, пустые поля добиваем (та же логика, что в миграции
+        -- миров), снимок экипировки — более свежий.
+        keep.count = (tonumber(keep.count or 0) or 0) + (tonumber(old.count or 0) or 0)
+        local f1, f2 = tonumber(keep.firstSeen or 0) or 0, tonumber(old.firstSeen or 0) or 0
+        if f2 > 0 and (f1 <= 0 or f2 < f1) then keep.firstSeen = f2 end
+        local l1, l2 = tonumber(keep.lastSeen or 0) or 0, tonumber(old.lastSeen or 0) or 0
+        if l2 > l1 then keep.lastSeen = l2 end
+        for _, f in ipairs({ "class", "level", "race", "faction", "sex", "zone",
+                "zoneId", "guid", "peerAt", "peerRealm", "peerFrom", "peerFlags" }) do
+            local v = old[f]
+            if (keep[f] == nil or keep[f] == "" or keep[f] == false)
+                and v ~= nil and v ~= "" and v ~= false then
+                keep[f] = v
+            end
+        end
+        local g1, g2 = keep.gear, old.gear
+        if type(g2) == "table" and (type(g1) ~= "table"
+            or (tonumber(g2.at or 0) or 0) > (tonumber(g1.at or 0) or 0)) then
+            keep.gear = g2
+        end
+        db.players[qk] = nil
+    else
+        -- Новой записи ещё нет: не сливаем, а ПЕРЕНОСИМ старую под верный ключ.
+        keep = old
+        keep.realm = realm
+        db.players[qk] = nil
+        db.players[nk] = keep
+    end
+    -- Кольцо вытеснения ссылается на КЛЮЧИ: без переноса снимок «переехавшей»
+    -- записи не вытеснялся бы никогда (файл растёт), а старый ключ висел бы.
+    if type(db.gearRing) == "table" then
+        for i = 1, #db.gearRing do
+            if db.gearRing[i] == qk then db.gearRing[i] = nk end
+        end
+    end
+    db.debug = db.debug or {}
+    db.debug.realmFilled = (tonumber(db.debug.realmFilled) or 0) + 1
+    -- Буфер окна держит ключи и ссылки на записи: после переезда перестроим его
+    -- на следующем показе, иначе в списке останутся два ключа одного игрока.
+    if NspRecentInvalidate then pcall(NspRecentInvalidate) end
+    return 1
+end
+
 -- ── Реалм игрока: определение, установка, переиндексация (30.11.2026) ────────
 -- Живой SV показал: 5552 записи из 10142 лежали с realm="?" — ВСЕ свои встречи
 -- (unit/guild/chat) и 4271 запись из канала. Причина одна: GetRealmName() в
@@ -5613,6 +5702,27 @@ end
 -- Глобальная функция, а не local: главный чанк стоит у потолка Lua 5.1 в 200
 -- локалах.
 NSP_DEBUG_PRUNE_VERSION = 2
+-- ── Разовая чистка старых записей об ошибках (04.12.2026) ────────────────────
+-- `db.debug.err/errAt/errCount` — снимок ПОСЛЕДНЕЙ ошибки по каждому источнику.
+-- SavedVariables его не чистит, поэтому исправленный баг висит в файле месяцами,
+-- и следующая проверка SV показывает мёртвое сообщение: так 04.12 в файле жили
+-- `peerStats (a nil value)` с 01.12, хотя фикс лежал в клиенте. Сброс разовый на
+-- версию: новые ошибки запишутся сами, а старые не будут выдавать себя за живые.
+NSP_ERR_RESET_VERSION = 1
+
+function NspClearStaleErrors(db)
+    if type(db) ~= "table" then return 0 end
+    if (tonumber(db.errResetV) or 0) >= NSP_ERR_RESET_VERSION then return 0 end
+    db.errResetV = NSP_ERR_RESET_VERSION
+    if type(db.debug) == "table" then
+        db.debug.err = nil
+        db.debug.errAt = nil
+        db.debug.errCount = nil
+        db.debug.errCleared = (tonumber(db.debug.errCleared) or 0) + 1
+    end
+    return 1
+end
+
 function NspPruneDebug(db)
     if type(db) ~= "table" then return end
     if db.debugPruned == NSP_DEBUG_PRUNE_VERSION then return end
@@ -5642,6 +5752,7 @@ function NspPruneDebug(db)
         gateWhy = true, kbLockdown = true, kbLockdownLogged = true,
         -- errors: the support entry point
         err = true, errAt = true, errCount = true, errLast = true,
+        errCleared = true,
         lastErrorMsg = true, printRing = true, msgLog = true,
         -- /who: scan, throttle, gate probe
         whoResults = true, whoAdded = true, whoSoft = true, whoSample = true,
@@ -5651,6 +5762,9 @@ function NspPruneDebug(db)
         -- обратная миграция кольца вытеснения (25.11.2026): сколько снимков
         -- было ВНЕ gearRing и потому не вытеснялось никогда
         ringBackfilled = true,
+        -- дозаполнение мира "?" новыми данными об игроке (04.12.2026): сколько
+        -- записей «Имя-?» переехало под настоящий мир
+        realmFilled = true,
         -- session/digest counters
         ticks = true, lastTickAt = true, lastPlayers = true, lastPlates = true,
         addedEvents = true, src = true,

@@ -21,6 +21,7 @@
 """
 
 from pathlib import Path
+import re
 import unittest
 
 from lupa.lua51 import LuaRuntime
@@ -30,6 +31,20 @@ from nsp_helpers import lua_fields, peer_module
 
 SOURCE = Path(__file__).resolve().parents[1] / "NearbySpy.lua"
 NOW = 1_000_000
+
+
+def queue_cap() -> int:
+    """Потолок живой очереди — ИЗ КОДА, а не число в тесте.
+
+    Он уже менялся (60 → 150 после /who-залпов 04.12.2026), и зашитая копия
+    ловит не регрессию, а собственную устарелость. Инвариант, который здесь
+    важен: живая очередь ограничена отдельно от очереди ответов.
+    """
+    m = re.search(r"^local PEER_QUEUE_MAX, PEER_TTL = (\d+), (\d+)",
+                  SOURCE.read_text(encoding="utf-8"), re.M)
+    if m is None:
+        raise AssertionError("в NearbySpy.lua нет объявления PEER_QUEUE_MAX")
+    return int(m.group(1))
 
 
 class PeerAskAnswerTests(unittest.TestCase):
@@ -173,8 +188,9 @@ class PeerAskAnswerTests(unittest.TestCase):
 
     def test_live_encounters_keep_their_own_cap(self):
         # Обратная сторона: 100 ответов в очереди не отменяют потолок живых
-        # встреч. Он остаётся 60, иначе /who-скан на 50 человек и 300 строк
-        # ответа мешали бы друг другу без предела.
+        # встреч. Он свой (PEER_QUEUE_MAX), иначе /who-скан на 50 человек и 300
+        # строк ответа мешали бы друг другу без предела. Число берём из кода:
+        # потолок менялся (60 → 150), зашитая копия проверяла бы себя.
         queue_new = self.globals["QueuePeerNew"]
         for i in range(100):
             self.add_player(f"W{i:03d}-Home", NOW - 10 - i)
@@ -191,7 +207,8 @@ class PeerAskAnswerTests(unittest.TestCase):
             }))
         live = [it for it in self.rows() if it["ans"] is None]
         answers = [it for it in self.rows() if it["ans"] is not None]
-        self.assertEqual(60, len(live))
+        # 80 живых против потолка из кода: при 60 встают 60, при 150 — все 80.
+        self.assertEqual(min(80, queue_cap()), len(live))
         self.assertEqual(100, len(answers))
 
     def test_coordinates_are_never_sent(self):
