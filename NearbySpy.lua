@@ -7750,19 +7750,58 @@ function NspTopPlayers(db, key, limit, accept)
         end
     end
     if m < limit then
-        -- Добор записей БЕЗ времени (эффективное = 0). Проверка `seen`
-        -- обязательна: peer-запись попадает в базовый список по времени пакета,
-        -- а по ключу lastSeen её «нет» — без отметки она добавилась бы вторым
-        -- экземпляром (поймано тестом: 5 строк вместо 3).
+        -- Добор из ВСЕЙ базы (04.12.2026) — но ТОЛЬКО для вкладки обмена.
+        --
+        -- Почему не для всех ключей: фильтры по классу и реалму сознательно
+        -- платят «старые записи вне последних 500 не показываем» — это цена
+        -- отсутствия полного прохода по базе на каждый клик, и владелец уже
+        -- жаловался на фризы при фильтрах (tests/test_window_perf.py держит
+        -- это правило). У вкладки обмена цена другая: буфер упорядочен по
+        -- ЭФФЕКТИВНОМУ времени, а её ключ — peerAt, поэтому флуд /who
+        -- (`lastSeen = сейчас`) вытесняет записи канала целиком. Живой замер
+        -- 04.12: из 56 подходящих в буфере осталось 3, и таб показывал ноль
+        -- ровно тогда, когда игрок активнее всего заполнял базу.
+        -- Проверка `seen` остаётся обязательной: одна и та же запись приходит и
+        -- из буфера, и из базы, а ключ сортировки у вкладок разный.
         local players = (db and db.players) or {}
+        local extra, n = {}, 0
+        local byPeerAt = (key == "peerAt")
         for _, p in pairs(players) do
-            if not seen[p] and NspEffectiveTime(p) <= 0 and (not accept or accept(p)) then
-                m = m + 1
-                out[m] = p
-                seen[p] = true
-                if m >= limit then break end
+            if not seen[p] then
+                local okMatch = (not accept or accept(p))
+                -- Для вкладки обмена годится любая подходящая запись; для
+                -- остальных — прежний добор записей без времени (эффективное
+                -- = 0), они в буфер не попадают по определению.
+                if okMatch and (byPeerAt or NspEffectiveTime(p) <= 0) then
+                    n = n + 1
+                    extra[n] = p
+                    seen[p] = true
+                end
             end
         end
+        if n > 0 then
+            -- Ключ вкладки: peerAt у «Обмена», иначе эффективное время (своя
+            -- встреча, при её отсутствии — время пакета).
+            local function orderValue(p)
+                if key == "peerAt" then return tonumber(p.peerAt) or 0 end
+                return NspEffectiveTime(p)
+            end
+            for i = 1, n do out[m + i] = extra[i] end
+            m = m + n
+            -- Сортируется ОБЪЕДИНЕНИЕ, а не только добор: запись вне буфера
+            -- может быть свежее по ключу вкладки, и приклеивание её в хвост
+            -- дало бы список не по порядку.
+            table.sort(out, function(a, b)
+                local va, vb = orderValue(a), orderValue(b)
+                if va == vb then return (a.name or "") < (b.name or "") end
+                return va > vb
+            end)
+            if m > limit then
+                for i = m, limit + 1, -1 do out[i] = nil end
+                m = limit
+            end
+        end
+        return out, m
     end
     return out, m
 end

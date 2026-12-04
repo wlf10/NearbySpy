@@ -116,28 +116,41 @@ class TabCountTests(unittest.TestCase):
         for i in range(700):
             self.peer("Peer%d" % i, NOW - 200 - i)
         counts = self.tab_counts()
-        # «Свежие» и «Обмен» показывают длину списка; «Новые» — сколько всего
-        # новых (может быть больше 500); у «Все» числа нет.
+        # «Свежие» показывают длину списка из буфера; «Обмен новые» — длину
+        # списка, который с 04.12.2026 добирается из всей базы (буфер
+        # упорядочен по другому ключу и при флуде /who теряет записи канала),
+        # поэтому предел там — тот же MAX_ROWS; «Новые» — сколько всего новых
+        # (может быть больше 500); у «Все» числа нет.
         for mode in ("fresh", "peern"):
             with self.subTest(mode=mode):
+                expected = (min(int(self.db_match(mode)), 500)  # type: ignore[arg-type]
+                            if mode == "peern" else self.buffer_match(mode))
                 self.assertEqual(
-                    self.buffer_match(mode), counts[mode],
+                    expected, counts[mode],
                     "таб %s: число %s не равно длине списка %s"
-                    % (mode, counts[mode], self.buffer_match(mode)))
+                    % (mode, counts[mode], expected))
         self.assertEqual(self.db_match("new"), counts["newAll"])
 
-    def test_peer_tab_does_not_count_the_whole_database(self):
-        """Регрессия: в базе 700 записей канала, в буфере — ни одной.
+    def test_peer_tab_finds_records_the_buffer_lost(self):
+        """Регрессия 04.12.2026: флуд /who вытеснял записи канала из буфера.
 
-        Раньше таб показывал 700 (счёт по базе), хотя список был пуст.
+        Живой случай: игрок заполнял базу через /who, вкладка «Новые» ушла за
+        тысячу — и «Обмен новые» показывала единицы (в замере: 3 записи вместо
+        56), потому что буфер из 500 строк покрывал 71 секунду и был занят
+        нашими же находками.
+
+        Контракт остался прежним — число на табе равно длине списка, — но список
+        для этой вкладки теперь добирается из базы. «Показывать всё, что есть в
+        базе» при этом НЕ возвращается: предел MAX_ROWS действует, а 700 записей
+        канала дают 500 строк и число 500.
         """
         # 500 свежих собственных встреч вытесняют все записи канала из буфера
         for i in range(500):
             self.seen("Seen%d" % i, NOW - 10 - i)
         for i in range(700):
             self.peer("Peer%d" % i, NOW - 1000 - i)
-        self.assertEqual(0, self.tab_counts()["peern"],
-                         "таб считает записи канала, которых нет в списке")
+        self.assertEqual(500, self.tab_counts()["peern"],
+                         "записи канала вне буфера потеряны — таб покажет ноль")
         # но сами записи из базы никуда не делись
         self.assertEqual(700, self.lua.execute("""
         local n = 0
