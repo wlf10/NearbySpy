@@ -7737,7 +7737,40 @@ end
 -- базе исчезли бы все peer-записи, у которых нет нашей встречи.
 function NspTopPlayers(db, key, limit, accept)
     key = key or "lastSeen"
-    limit = tonumber(limit) or NSP_CONST.MAX_ROWS
+    limit = tonumber(limit)
+    -- С 04.12.2026 предел списка задаётся ВРЕМЕНЕМ вкладки (сессия / пять минут /
+    -- вся база), а не числом строк: `limit == nil` означает «все подходящие».
+    -- Буфер показа тут не нужен — он кэш «топ-N» и к другому ключу сортировки
+    -- не приспособлен (флуд /who вытеснял из него записи канала целиком), —
+    -- поэтому база обходится один раз, а список сортируется по ключу вкладки.
+    -- Предохранитель LIST_MAX остаётся ТОЛЬКО от абсурда (сотни тысяч строк),
+    -- это не продуктовое ограничение.
+    if not limit then
+        local players = (db and db.players) or {}
+        local byPeer = (key == "peerAt")
+        -- Сортируем ПАРЫ {время, запись}, как в NspRecentBuild: сравнивать числа
+        -- дешевле, чем звать NspEffectiveTime на каждое из ~n·log n сравнений
+        -- (замер на 10 тыс.: 50 мс против 18 мс в lupa).
+        local rows, n = {}, 0
+        for _, p in pairs(players) do
+            if not accept or accept(p) then
+                n = n + 1
+                rows[n] = {
+                    v = byPeer and (tonumber(p.peerAt) or 0) or NspEffectiveTime(p),
+                    p = p,
+                }
+            end
+        end
+        table.sort(rows, function(a, b)
+            if a.v == b.v then return (a.p.name or "") < (b.p.name or "") end
+            return a.v > b.v
+        end)
+        local cap = tonumber(NSP_CONST.LIST_MAX)
+        if cap and n > cap then n = cap end
+        local out = {}
+        for i = 1, n do out[i] = rows[i].p end
+        return out, n
+    end
     local base = NspBaseList(db, key)
     local out, m, seen = {}, 0, {}
     for i = 1, #base do
@@ -8306,21 +8339,22 @@ function NspTabCounts(now)
         local filt = modes[i]
         -- Порядок вкладки peer — по времени пакета, остальных — по нашей встрече.
         local sortKey = (filt == "peern") and "peerAt" or "lastSeen"
-        local _, shown = NspTopPlayers(db, sortKey, NSP_CONST.MAX_ROWS, function(p)
+        -- limit = nil (04.12.2026): число на табе — длина ВСЕГО списка вкладки, а
+        -- её предел задан ВРЕМЕНЕМ. Раньше здесь стоял MAX_ROWS = 500, и число
+        -- начинало спорить со списком, как только записей становилось больше.
+        local _, shown = NspTopPlayers(db, sortKey, nil, function(p)
             return TacticalVisible(p, now, filt)
         end)
         out[filt] = shown or 0
     end
-    local newAll = 0
-    for _, p in pairs(db.players or {}) do
-        if TacticalVisible(p, now, "new") then newAll = newAll + 1 end
-    end
-    out.newAll = newAll
+    -- «Новые» по всей базе — это тот же отбор, что у вкладки (limit = nil), так
+    -- что отдельный проход по базе больше не нужен.
+    out.newAll = out.new or 0
     -- Отдельно — чистое окно 5 минут для карточки-метрики «АКТИВНЫ < 5 МИН»:
     -- таб «Свежие» с 27.11.2026 шире (новые + обмен), а подпись карточки
     -- обещает ровно пять минут, и врать она не должна. Считается по тому же
     -- буферу, отдельного прохода по базе нет.
-    local _, win = NspTopPlayers(db, "lastSeen", NSP_CONST.MAX_ROWS, function(p)
+    local _, win = NspTopPlayers(db, "lastSeen", nil, function(p)
         local t = NspEffectiveTime(p)
         return t > 0 and (now - t) <= TACTICAL_FRESH
     end)
@@ -8454,8 +8488,27 @@ function NspSetColor(row, field, fs, r, g, b)
     fs:SetTextColor(r, g, b)
 end
 
+-- NspTacticalScrollBy(delta) — колесо над списком игроков (04.12.2026).
+-- Шаблон ScrollFrameTemplate в этом клиенте не вешает обработчик колеса (то же
+-- было у окна справки), поэтому ставим свой. Шаг — три строки: по одной слишком
+-- мелко, когда в списке сотни записей.
+function NspTacticalScrollBy(delta)
+    local sf = tactical and tactical.sf
+    if not sf or type(delta) ~= "number" or delta == 0 then return end
+    local ok, cur = pcall(sf.GetVerticalScroll, sf)
+    if not ok or type(cur) ~= "number" then cur = 0 end
+    local range = 0
+    local okR, r = pcall(sf.GetVerticalScrollRange, sf)
+    if okR and type(r) == "number" then range = r end
+    local next_ = cur + delta * TACTICAL_ROW_H * 3
+    if next_ < 0 then next_ = 0 end
+    if range > 0 and next_ > range then next_ = range end
+    pcall(sf.SetVerticalScroll, sf, next_)
+    TacticalUpdate()
+end
+
 local function TacticalRows()
-    local now, shown = time(), 0
+    local now = time()
     -- Свежесть — по времени пакета для вкладки «Обмен новые», иначе по нашей
     -- встрече. Фильтр (TacticalVisible) применяется ВНУТРИ отбора: так список
     -- остаётся «N самых свежих ИЗ ПОДХОДЯЩИХ», а не «N самых свежих, из которых
@@ -8478,20 +8531,59 @@ local function TacticalRows()
         list = cache.list
         tactical.cacheHits = (tactical.cacheHits or 0) + 1
     else
-        list = NspTopPlayers(GetDB(), key, NSP_CONST.MAX_ROWS, function(p)
+        -- limit = nil: предел списка задан ВРЕМЕНЕМ вкладки, а не числом строк
+        -- (04.12.2026). Кэш на 3 с остаётся: он и делает прокрутку бесплатной.
+        list = NspTopPlayers(GetDB(), key, nil, function(p)
             return TacticalVisible(p, now)
         end)
         tactical.listCache = { key = cacheKey, list = list }
         tactical.cacheMiss = (tactical.cacheMiss or 0) + 1
     end
-    for i = 1, #list do
-        local p = list[i]
-        shown = i
-        local row = tactical.rows[shown] or TacticalRow(winList, shown)
-        -- Позиция зависит ТОЛЬКО от индекса строки, а строка переиспользуется
-        -- на том же индексе — значит ClearAllPoints/SetPoint достаточно сделать
-        -- один раз, при создании (их делает TacticalRow). Раньше на каждой
-        -- отрисовке уходило 1000 вызовов клиента впустую.
+    -- ── Пул строк вместо фрейма на запись (04.12.2026) ──────────────────────
+    -- Раньше на КАЖДУЮ запись создавался свой фрейм, и именно поэтому список был
+    -- ограничен 500 строками: тысяча записей = тысяча фреймов и мёртвое окно.
+    -- Теперь строк в пуле ровно столько, сколько влезает в видимую область, и
+    -- они переезжают по мере прокрутки: длина списка задаётся временем вкладки.
+    local total = #list
+    local viewRows = 24                      -- запас, если высоту окна не узнать
+    local first = 1
+    if tactical.sf then
+        local okH, h = pcall(tactical.sf.GetHeight, tactical.sf)
+        if okH and type(h) == "number" and h > 0 then
+            viewRows = math.floor(h / TACTICAL_ROW_H) + 2
+        end
+        local okS, s = pcall(tactical.sf.GetVerticalScroll, tactical.sf)
+        if okS and type(s) == "number" and s > 0 then
+            first = math.floor(s / TACTICAL_ROW_H) + 1
+        end
+    end
+    if total > viewRows and first > total - viewRows + 1 then
+        first = total - viewRows + 1
+    end
+    if first < 1 then first = 1 end
+    for slot = 1, viewRows do
+        local idx = first + slot - 1
+        local p = list[idx]
+        if not p then
+            -- Список короче окна: строки пула от прошлого показа гасим, новых не
+            -- создаём — иначе короткий список плодил бы фреймы на весь экран.
+            local old = tactical.rows[slot]
+            if old and old._nspShown then old._nspShown = false; old:Hide() end
+        else
+        local row = tactical.rows[slot] or TacticalRow(winList, slot)
+        if row.idx ~= idx then
+            -- Строка пула переехала на другую запись: кэши текста, цвета и класса
+            -- принадлежат ПРЕЖНЕЙ записи — без сброса на новой строке останется
+            -- чужой текст (и подсветка чётности).
+            row.idx = idx
+            row._nspText = nil
+            row._nspColor = nil
+            row._nspClass = nil
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", 0, -(idx - 1) * TACTICAL_ROW_H)
+            row.bg:SetColorTexture(idx % 2 == 0 and 0.09 or 0.06,
+                idx % 2 == 0 and 0.075 or 0.05, idx % 2 == 0 and 0.05 or 0.035, 0.9)
+        end
         row.player = p
         if row._nspClass ~= p.class then
             row._nspClass = p.class
@@ -8535,27 +8627,17 @@ local function TacticalRows()
         if age <= 300 then NspSetColor(row, "seen", row.seen, 0.3, 0.9, 0.62)
         elseif age <= 3600 then NspSetColor(row, "seen", row.seen, 0.88, 0.72, 0.32)
         else NspSetColor(row, "seen", row.seen, 0.45, 0.5, 0.5) end
-        if not row._nspShown then
-            row._nspShown = true
-            row:Show()
-        end
-    end
-    -- Скрываем только ХВОСТ прошлого показа, а не все строки в начале: при
-    -- 500 строках «скрыть всё, потом показать всё» — это 1000 лишних вызовов
-    -- клиента на каждую отрисовку.
-    local prev = tactical.shownCount or 0
-    if prev > shown then
-        for i = shown + 1, prev do
-            local row = tactical.rows[i]
-            if row and row._nspShown then
-                row._nspShown = false
-                row:Hide()
+            if not row._nspShown then
+                row._nspShown = true
+                row:Show()
             end
         end
     end
-    tactical.shownCount = shown
-    winList:SetHeight(math.max(1, shown * TACTICAL_ROW_H))
-    return shown
+    -- Высота холста — по ВСЕМУ списку: полоса прокрутки обязана отражать реальную
+    -- длину, иначе до хвоста не добраться (строк в пуле всего на экран).
+    winList:SetHeight(math.max(1, total * TACTICAL_ROW_H))
+    tactical.shownCount = total
+    return total
 end
 
 -- NspCensus() — снимок переписи из вложенного аддона NearbySpy_Data.
@@ -9119,6 +9201,15 @@ local function BuildWindow()
     if not okSf or not sf then sf = CreateFrame("ScrollFrame", nil, win) end
     sf:SetPoint("TOPLEFT", 16, -280); sf:SetPoint("BOTTOMRIGHT", -32, 43)
     local content = CreateFrame("Frame", nil, sf); content:SetSize(NSP_CONST.LIST_W, 1); sf:SetScrollChild(content); winList = content
+    -- Прокрутка списка (04.12.2026): строки в пуле переезжают, поэтому на любое
+    -- движение полосы или колеса надо перерисовать видимую область.
+    tactical.sf = sf
+    pcall(function()
+        sf:SetScript("OnVerticalScroll", function() TacticalUpdate() end)
+        local wheel = function(self, delta) NspTacticalScrollBy(delta) end
+        sf:SetScript("OnMouseWheel", wheel)
+        content:SetScript("OnMouseWheel", wheel)
+    end)
 
     tactical.status = NewText(win, 9, 0.55, 0.5, 0.4); tactical.status:SetPoint("BOTTOMLEFT", 17, 20)
     local hint = NewText(win, 9, 0.4, 0.36, 0.28)

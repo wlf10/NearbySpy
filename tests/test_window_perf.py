@@ -151,31 +151,26 @@ class TopPlayersTests(unittest.TestCase):
         got = self.values(new, n)
         self.assertEqual(sorted(got, reverse=True), got, "список не отсортирован")
 
-    def test_filter_works_inside_the_recent_window(self):
-        """Фильтр ищет ВНУТРИ последних N — согласованная семантика (26.11.2026).
+    def test_class_filter_sees_the_whole_base(self):
+        """С 04.12.2026 фильтр по классу ищет по всей базе.
 
-        Окну показывается список последних 500 записей; фильтр по классу/реалму
-        сужает именно его. Поэтому старый жрец, не попавший в последние 500,
-        в списке не появится: это принятая цена за отсутствие сортировки на
-        каждый клик. Если фильтр даёт строки — они обязаны быть того класса.
+        Раньше список ограничивался буфером показа (последние 500), и старый
+        жрец вне этого окна не показывался — это была принятая цена за
+        отсутствие сортировки на каждый клик. Теперь предел вкладки задан
+        ВРЕМЕНЕМ, а рисуется пул строк, поэтому фильтр обязан найти всех.
         """
-        # 900 свежих магов займут весь буфер
+        # 900 свежих магов занимают весь буфер показа
         for i in range(900):
             self.add(f"M{i}", last_seen=90_000 + i, cls="MAGE")
-        # 40 старых жрецов в последние 500 не входят
+        # 40 старых жрецов в буфер не входят
         for i in range(40):
             self.add(f"P{i}", last_seen=100 + i, cls="PRIEST")
         accept = self.lua.eval("(function(p) return p.class == 'PRIEST' end)")
-        new, n = self.g["TestTop"](self.g["DB"], "lastSeen", 500, accept)
-        self.assertEqual(0, n, "жрецы вне окна последних не должны показываться")
-        # А если жрец СВЕЖИЙ — он в окне и проходит фильтр.
-        # add() пишет прямо в базу, минуя UpsertPlayer, поэтому буфер надо
-        # пометить негодным — ровно как это делает prune после массовой правки.
-        self.add("Fresh", last_seen=99_999, cls="PRIEST")
-        self.lua.execute("NspRecentInvalidate()")
-        new, n = self.g["TestTop"](self.g["DB"], "lastSeen", 500, accept)
-        self.assertEqual(1, n)
+        new, n = self.g["TestTop"](self.g["DB"], "lastSeen", None, accept)
+        self.assertEqual(40, n, "фильтр не нашёл записи вне буфера показа")
         self.assertEqual("PRIEST", new[1]["class"])
+        # Явный потолок остаётся рабочим быстрым путём через буфер.
+        self.assertEqual(0, self.g["TestTop"](self.g["DB"], "lastSeen", 500, accept)[1])
 
     def test_peer_key_sorts_by_packet_time(self):
         self.add("Old", last_seen=1000, peer_at=10)
@@ -256,7 +251,7 @@ class CacheTests(unittest.TestCase):
         Фильтров мира/класса/уровня больше нет (26.11.2026), поэтому их нет и в
         ключе — но счётчика записей в ключе быть не должно: он растёт постоянно.
         """
-        body = self.block("local function TacticalRows()", "for i = 1, #list do")
+        body = self.block("local function TacticalRows()", "local total = #list")
         self.assertIn("tactical.filter", body)
         self.assertIn("peerAllRealms", body)
         self.assertIn("math.floor(now / 3)", body, "нужен TTL: режим «свежие» зависит от времени")
@@ -274,7 +269,7 @@ class CacheTests(unittest.TestCase):
         self.assertNotIn("realmFilter", body)
 
     def test_cache_reuses_the_list_when_nothing_changed(self):
-        body = self.block("local function TacticalRows()", "for i = 1, #list do")
+        body = self.block("local function TacticalRows()", "local total = #list")
         self.assertIn("if cache and cache.key == cacheKey then", body)
         self.assertIn("list = cache.list", body)
 
@@ -302,16 +297,30 @@ class RepaintCostTests(unittest.TestCase):
             self.assertIn(f'NspSetText(row, "{field}"', self.body,
                           "SetText без сравнения с предыдущим значением")
 
-    def test_position_is_not_reapplied_on_every_repaint(self):
-        self.assertNotIn("ClearAllPoints", self.body)
-        self.assertNotIn('row:SetPoint("TOPLEFT"', self.body)
+    def test_position_moves_only_when_a_row_switches_record(self):
+        """Строка пула двигается при переезде, а не на каждой отрисовке."""
+        guard = self.body.index("if row.idx ~= idx then")
+        move = self.body.index("ClearAllPoints")
+        paint = self.body.index("row.player = p")
+        self.assertLess(guard, move, "движение строки вне проверки на переезд")
+        self.assertLess(move, paint)
+        self.assertEqual(1, self.body.count("ClearAllPoints"),
+                         "ClearAllPoints вызывается в нескольких местах")
 
-    def test_previous_rows_are_not_hidden_en_masse(self):
-        # Скрытие переехало в ХВОСТ (только строки сверх нового числа), иначе
-        # 500 Hide + 500 Show на каждую отрисовку.
-        self.assertNotIn("row:Hide() end", self.body.split("for i = 1, #list do")[0],
-                         "скрытие всего списка осталось в начале функции")
+    def test_rows_are_pooled_not_created_per_record(self):
+        """Фреймов ровно на экран: цикл по слотам пула, а не по записям.
+
+        До 04.12.2026 здесь был `for i = 1, #list do` с созданием фрейма на
+        каждую запись — именно поэтому список и ограничивался 500 строками.
+        """
+        self.assertIn("for slot = 1, viewRows do", self.body)
+        self.assertNotIn("for i = 1, #list do", self.body)
+        self.assertIn("tactical.rows[slot] or TacticalRow(winList, slot)", self.body)
         self.assertIn("tactical.shownCount", self.body)
+        # Скрытие осталось в ветке «записи под слотом нет», а не на весь список.
+        guard = self.body.index("if not p then")
+        self.assertLess(guard, self.body.index("old:Hide()"))
+        self.assertEqual(1, self.body.count("old:Hide()"))
 
 
 class RealmBucketCacheTests(unittest.TestCase):

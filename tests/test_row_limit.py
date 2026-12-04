@@ -58,10 +58,13 @@ local function FontString()
 end
 local function MockRow(parent, index)
     -- realm — отдельная строка под именем (с 09.11.2026); мок обязан её иметь,
-    -- иначе TacticalRows падает на row.realm:SetText
+    -- иначе TacticalRows падает на row.realm:SetText. bg нужен с 04.12.2026:
+    -- при переезде строки пула чётность (цвет фона) переставляется по индексу
+    -- записи, а не по номеру слота.
     local row = {index = index, icon = {}, name = FontString(),
         realm = FontString(), profile = FontString(), zone = FontString(),
-        seen = FontString(), hover = {Hide = function() end}}
+        seen = FontString(), hover = {Hide = function() end},
+        bg = {SetColorTexture = function() end}}
     function row:ClearAllPoints() end
     function row:SetPoint(...) end
     function row:Show() self.shown = true end
@@ -109,16 +112,46 @@ class RowLimitTests(unittest.TestCase):
         ))
         return self.g["TestRows"](), self.g["GetWinList"]()
 
-    def test_501_candidates_yield_500_rows(self):
+    def test_501_candidates_yield_501_rows_but_few_frames(self):
+        """С 04.12.2026 список не режется: 501 запись = 501 строка списка.
+
+        Фреймов при этом ровно на экран: строки живут в пуле и переезжают.
+        """
         shown, win_list = self.run_rows(501)
-        self.assertEqual(500, shown)
-        self.assertEqual(500 * 16, win_list["height"])
-        self.assertEqual(500, self.g["RowsCount"]())
+        self.assertEqual(501, shown)
+        self.assertEqual(501 * 16, win_list["height"])
+        self.assertEqual(24, self.g["RowsCount"](),
+                         "фреймы создаются на список, а не на видимую область")
 
     def test_exactly_500_candidates_yield_500_rows(self):
         shown, win_list = self.run_rows(500)
         self.assertEqual(500, shown)
         self.assertEqual(500 * 16, win_list["height"])
+        self.assertEqual(24, self.g["RowsCount"]())
+
+    def test_scrolled_list_shows_the_requested_slice(self):
+        """Прокрутка: первый индекс берётся из позиции полосы, а не с нуля."""
+        self.g["SetPlayers"](self.lua.table_from(
+            [self.lua.table_from({"name": "P%03d" % i, "lastSeen": 10000 - i})
+             for i in range(1200)]))
+        # окно 160 px = 10 строк, пул 12; прокрутка 512 px = 32 строки
+        self.lua.execute("""
+        GetTactical().sf = {
+            GetHeight = function() return 160 end,
+            GetVerticalScroll = function() return 512 end,
+        }
+        """)
+        self.g["TestRows"]()
+        rows = self.g["GetTactical"]()["rows"]
+        self.assertEqual("P032", rows[1]["player"]["name"],
+                         "строка пула не переехала на запрошенную позицию")
+
+    def test_fewer_than_limit_is_not_truncated(self):
+        shown, win_list = self.run_rows(3)
+        self.assertEqual(3, shown)
+        self.assertEqual(3 * 16, win_list["height"])
+        # строки создаются только под реальные записи
+        self.assertEqual(3, self.g["RowsCount"]())
 
     def test_peer_row_profile_shows_the_localized_class(self):
         # a peer packet has only the file key; a locally observed row has classLoc.
@@ -139,11 +172,6 @@ class RowLimitTests(unittest.TestCase):
         ]))
         self.g["TestRows"]()
         self.assertEqual("Друидка; LVL_PREFIX20", self.g["GetTactical"]()["rows"][1]["profile"]["text"])
-
-    def test_fewer_than_limit_is_not_truncated(self):
-        shown, win_list = self.run_rows(3)
-        self.assertEqual(3, shown)
-        self.assertEqual(3 * 16, win_list["height"])
 
     def test_empty_list_keeps_minimal_height(self):
         shown, win_list = self.run_rows(0)

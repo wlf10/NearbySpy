@@ -99,7 +99,12 @@ class TabCountTests(unittest.TestCase):
         """, mode)
 
     def buffer_match(self, mode):
-        """Сколько строк буфера проходит фильтр режима — эталон для таба."""
+        """Сколько строк буфера проходит фильтр режима.
+
+        С 04.12.2026 это НЕ эталон для таба: предел вкладки задан временем, а не
+        буфером. Оставлено для проверки инкрементального буфера (он по-прежнему
+        кормит быстрый путь `NspTopPlayers` с явным limit).
+        """
         return self.lua.execute("""
         local mode = ...
         local n = 0
@@ -116,15 +121,12 @@ class TabCountTests(unittest.TestCase):
         for i in range(700):
             self.peer("Peer%d" % i, NOW - 200 - i)
         counts = self.tab_counts()
-        # «Свежие» показывают длину списка из буфера; «Обмен новые» — длину
-        # списка, который с 04.12.2026 добирается из всей базы (буфер
-        # упорядочен по другому ключу и при флуде /who теряет записи канала),
-        # поэтому предел там — тот же MAX_ROWS; «Новые» — сколько всего новых
-        # (может быть больше 500); у «Все» числа нет.
-        for mode in ("fresh", "peern"):
+        # С 04.12.2026 предел списка задан ВРЕМЕНЕМ вкладки, а не числом строк,
+        # поэтому число на табе = число подходящих записей всей базы (список
+        # рисуется пулом строк и длину больше не ограничивает).
+        for mode in ("all", "fresh", "peern"):
             with self.subTest(mode=mode):
-                expected = (min(int(self.db_match(mode)), 500)  # type: ignore[arg-type]
-                            if mode == "peern" else self.buffer_match(mode))
+                expected = int(self.db_match(mode))
                 self.assertEqual(
                     expected, counts[mode],
                     "таб %s: число %s не равно длине списка %s"
@@ -139,17 +141,16 @@ class TabCountTests(unittest.TestCase):
         56), потому что буфер из 500 строк покрывал 71 секунду и был занят
         нашими же находками.
 
-        Контракт остался прежним — число на табе равно длине списка, — но список
-        для этой вкладки теперь добирается из базы. «Показывать всё, что есть в
-        базе» при этом НЕ возвращается: предел MAX_ROWS действует, а 700 записей
-        канала дают 500 строк и число 500.
+        Контракт остался прежним — число на табе равно длине списка, — но списка
+        больше не ограничивает буфер показа. С 04.12.2026 предел вкладки — ВРЕМЯ
+        (сессия), поэтому 700 записей канала дают 700 строк и число 700.
         """
         # 500 свежих собственных встреч вытесняют все записи канала из буфера
         for i in range(500):
             self.seen("Seen%d" % i, NOW - 10 - i)
         for i in range(700):
             self.peer("Peer%d" % i, NOW - 1000 - i)
-        self.assertEqual(500, self.tab_counts()["peern"],
+        self.assertEqual(700, self.tab_counts()["peern"],
                          "записи канала вне буфера потеряны — таб покажет ноль")
         # но сами записи из базы никуда не делись
         self.assertEqual(700, self.lua.execute("""
@@ -172,15 +173,19 @@ class TabCountTests(unittest.TestCase):
         self.assertEqual(3, counts["newAll"])  # «Новые» — только свои находки
         self.assertEqual(2, counts["peern"])
         for mode in ("fresh", "peern"):
-            self.assertEqual(self.buffer_match(mode), counts[mode])
+            self.assertEqual(int(self.db_match(mode)), counts[mode])  # type: ignore[arg-type]
 
-    def test_all_tab_matches_a_full_buffer(self):
-        """Буфер полон — таб «Все» показывает предел списка, а не размер базы."""
+    def test_all_tab_shows_the_whole_base(self):
+        """С 04.12.2026 у «Все» нет предела: список = вся база.
+
+        Раньше здесь стоял буфер показа (500 строк), и таб показывал 500 при
+        1200 подходящих — то есть врал о том, сколько строк откроется.
+        """
         for i in range(1200):
             self.seen("S%d" % i, NOW - 10 - i)
         counts = self.tab_counts()
-        self.assertEqual(500, counts["all"],
-                         "таб «Все» должен показывать длину списка, не размер базы")
+        self.assertEqual(1200, counts["all"],
+                         "таб «Все» не равен длине своего списка")
 
     def test_foreign_records_are_not_counted_when_the_flag_is_off(self):
         self.lua.execute("DB.peerAllRealms = false")
@@ -192,21 +197,22 @@ class TabCountTests(unittest.TestCase):
         counts = self.tab_counts()
         self.assertEqual(1, counts["peern"],
                          "чужая запись посчитана, хотя список её не показывает")
-        self.assertEqual(self.buffer_match("peern"), counts["peern"])
+        self.assertEqual(int(self.db_match("peern")), counts["peern"])  # type: ignore[arg-type]
 
     def test_new_tab_counts_above_the_row_limit(self):
-        """«Новые» показывает сколько новых ВСЕГО, хотя строк — 500.
+        """«Новые» показывает сколько новых ВСЕГО, а не сколько влезло.
 
         Просьба владельца 26.11.2026: «для новых надо показывать счётчик больше
-        500, показывать всего сколько новых, но отображаем только 500».
+        500, показывать всего сколько новых, но отображаем только 500». С
+        04.12.2026 отображается тоже всё: строки в пуле, предел — время.
         """
         for i in range(700):
             self.seen("N%d" % i, NOW - 10 - i, first_seen=NOW - 5)
         counts = self.tab_counts()
-        self.assertEqual(500, counts["all"], "список не упёрся в предел")
+        self.assertEqual(700, counts["all"], "список не должен упираться в 500")
         self.assertEqual(700, counts["newAll"],
                          "таб «Новые» не показывает общее число новых")
-        # список по вкладке «Новые» по-прежнему ограничен пределом строк
+        # Явный limit по-прежнему работает — это быстрый путь через буфер.
         self.assertEqual(500, self.lua.execute("""
         local _, shown = NspTopPlayers(DB, "lastSeen", NSP_CONST.MAX_ROWS, function(p)
             return TestVisible(p, NOW, "new")
