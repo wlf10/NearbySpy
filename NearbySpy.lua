@@ -8150,7 +8150,9 @@ end
 -- frames: this keeps the UI compatible with the custom Forever client while
 -- still looking distinct from the old flat list.
 local tactical = {rows = {}, bars = {}, classes = {}, filters = {}, filter = "all", started = time()}
-local TACTICAL_ROW_H = 30
+-- Row height grew with the row text (16pt via GameFontNormalLarge) and the
+-- icons (20 class / 16 crest): at 30px the bigger text touched the row edges.
+local TACTICAL_ROW_H = 36
 local TACTICAL_FRESH = 300
 local TacticalUpdate
 
@@ -8179,6 +8181,50 @@ local function TacticalClassIcon(texture, classFile)
         texture:SetColorTexture(0.2, 0.16, 0.1, 1)
         texture:SetTexCoord(0, 1, 0, 1)
     end
+end
+
+-- Faction crest for a list row. The atlas is the one the CLIENT ITSELF puts on
+-- unit frames (TargetFrame.lua and PartyMemberFrame.lua both call SetAtlas with
+-- these names), so the addon ships no artwork. The file path is the older-build
+-- fallback; SetAtlas owns the texture coordinates, so they are only reset on
+-- that fallback. The stored value is the FILE key ("Alliance"/"Horde"), never a
+-- localised label — an unknown faction simply draws nothing and the reserved
+-- column keeps its width.
+function TacticalFactionIcon(texture, faction)
+    -- Size comes from NSP_CONST so a "make it smaller" pass is one number, not
+    -- a hunt through anchors.
+    local size = (type(NSP_CONST) == "table" and NSP_CONST.COL_FACTION_W) or 12
+    local atlas
+    if faction == "Alliance" then
+        atlas = "UI-HUD-UnitFrame-Player-PVP-AllianceIcon"
+    elseif faction == "Horde" then
+        atlas = "UI-HUD-UnitFrame-Player-PVP-HordeIcon"
+    end
+    if not atlas then
+        texture:SetTexture(nil)
+        texture:Hide()
+        return false
+    end
+    local drawn = false
+    if texture.SetAtlas then
+        -- Второй аргумент FALSE = «не подгонять размер под атлас». С true клиент
+        -- растягивает текстуру до НАТИВНОГО размера атласа, и заданные в строке
+        -- 12 px молча игнорируются — герб выходил крупнее иконки класса, сколько
+        -- бы мы ни правили константу. Возврат/ошибка по-прежнему уводит на
+        -- текстовый путь ниже.
+        local ok, res = pcall(texture.SetAtlas, texture, atlas, false)
+        drawn = ok and res ~= false
+    end
+    if not drawn then
+        pcall(texture.SetTexture, texture, "Interface\\TargetingFrame\\UI-PVP-" .. faction)
+        pcall(texture.SetTexCoord, texture, 0, 1, 0, 1)
+    end
+    -- Размер ставится ПОСЛЕ: и SetAtlas, и SetTexture в состоянии переписать его
+    -- сами, а порядок «размер до текстуры» держит иконку крупной.
+    pcall(texture.SetSize, texture, size, size)
+    texture:SetVertexColor(1, 1, 1, 1)
+    texture:Show()
+    return true
 end
 
 -- Compact realm tag for the list: the channel is cluster-wide, so a row can come
@@ -8391,8 +8437,15 @@ local function TacticalRow(parent, index)
     row.hover:SetColorTexture(0.24, 0.17, 0.06, 0.75)
     row.hover:Hide()
     row.icon = row:CreateTexture(nil, "OVERLAY")
-    row.icon:SetSize(20, 20)
-    row.icon:SetPoint("LEFT", 6, 0)
+    row.icon:SetSize(NSP_CONST.COL_CLASS_ICON, NSP_CONST.COL_CLASS_ICON)
+    row.icon:SetPoint("LEFT", NSP_CONST.COL_CLASS_X, 0)
+    -- Faction crest: its own narrow column between the class icon and the name.
+    -- Reserved on EVERY row — without a faction the texture hides, it does not
+    -- shift the name, otherwise rows would jump by 12px from record to record.
+    row.faction = row:CreateTexture(nil, "OVERLAY")
+    row.faction:SetSize(NSP_CONST.COL_FACTION_W, NSP_CONST.COL_FACTION_W)
+    row.faction:SetPoint("LEFT", NSP_CONST.COL_FACTION_X, 0)
+    row.faction:Hide()
     -- The name sits a bit higher than the row centre so the realm tag fits
     -- underneath it: 12pt + 8pt + gap is ~26px in a 30px row. The tag is a
     -- SEPARATE FontString, not a colour code appended to the name — one string
@@ -8400,7 +8453,7 @@ local function TacticalRow(parent, index)
     -- itself off its column.
     -- Column offsets come from NSP_CONST: the table header reads the SAME
     -- numbers, so a width change can never leave the headings misaligned.
-    row.name = NewText(row, 12)
+    row.name = NewText(row, 15)
     row.name:SetPoint("LEFT", NSP_CONST.COL_NAME_X, 5)
     row.name:SetWidth(NSP_CONST.COL_NAME_W)
     row.name:SetJustifyH("LEFT")
@@ -8412,18 +8465,24 @@ local function TacticalRow(parent, index)
     row.realm:SetWidth(NSP_CONST.COL_NAME_W)
     row.realm:SetJustifyH("LEFT")
     row.realm:Hide()
-    row.profile = NewText(row, 11, 0.82, 0.79, 0.72)
+    row.profile = NewText(row, 15, 0.82, 0.79, 0.72)
     row.profile:SetPoint("LEFT", NSP_CONST.COL_PROF_X, 0)
     row.profile:SetWidth(NSP_CONST.COL_PROF_W)
     row.profile:SetJustifyH("LEFT")
-    row.zone = NewText(row, 11, 0.6, 0.55, 0.45)
+    row.zone = NewText(row, 15, 0.6, 0.55, 0.45)
     row.zone:SetPoint("LEFT", NSP_CONST.COL_ZONE_X, 0)
     row.zone:SetWidth(NSP_CONST.COL_ZONE_W)
     row.zone:SetJustifyH("LEFT")
-    row.seen = NewText(row, 10, 0.45, 0.5, 0.5)
+    row.seen = NewText(row, 15, 0.45, 0.5, 0.5)
     row.seen:SetPoint("LEFT", NSP_CONST.COL_SEEN_X, 0)
     row.seen:SetWidth(NSP_CONST.COL_SEEN_W)
     row.seen:SetJustifyH("LEFT")
+    -- 16pt text in a fixed-width column: wordwrap defaults to TRUE, so a long
+    -- name/zone would spill a second line over the 36px row. Clipping at the
+    -- column edge is the honest behaviour here (same as the zone column).
+    for _, fs in ipairs({ row.name, row.realm, row.profile, row.zone, row.seen }) do
+        pcall(fs.SetWordWrap, fs, false)
+    end
     row:SetScript("OnEnter", function(self)
         self.hover:Show()
         local p = self.player
@@ -8433,6 +8492,11 @@ local function TacticalRow(parent, index)
         GameTooltip:AddLine(p.name or "?", r, g, b)
         GameTooltip:AddLine(ClassDisplayName(p.class, p.classLoc)
             .. "; " .. L("LVL_PREFIX") .. tostring(p.level or "?"), 0.82, 0.88, 0.88)
+        -- Faction is shown in words here: the crest is 16px and its two shapes
+        -- are easy to mix up at that size.
+        if p.faction == "Alliance" or p.faction == "Horde" then
+            GameTooltip:AddLine(L(p.faction == "Alliance" and "ALLIANCE" or "HORDE"), 0.75, 0.72, 0.6)
+        end
         GameTooltip:AddLine(L("UI_ZONE") .. ": " .. ZoneDisplay(p.zoneId, p.zone), 0.65, 0.72, 0.72)
         if p.peerForeign and p.realm and p.realm ~= "" then
             -- A peer record from another realm: someone else in the channel met
@@ -8579,6 +8643,7 @@ local function TacticalRows()
             row._nspText = nil
             row._nspColor = nil
             row._nspClass = nil
+            row._nspFaction = nil
             row:ClearAllPoints()
             row:SetPoint("TOPLEFT", 0, -(idx - 1) * TACTICAL_ROW_H)
             row.bg:SetColorTexture(idx % 2 == 0 and 0.09 or 0.06,
@@ -8588,6 +8653,13 @@ local function TacticalRows()
         if row._nspClass ~= p.class then
             row._nspClass = p.class
             TacticalClassIcon(row.icon, p.class)
+        end
+        -- Faction crest. Keyed on the RAW record value, so a recycled row never
+        -- keeps the previous player's crest. Logic reads p.faction (file key),
+        -- the tooltip is the only place that needs a localised label.
+        if row._nspFaction ~= p.faction then
+            row._nspFaction = p.faction
+            TacticalFactionIcon(row.faction, p.faction)
         end
         -- The realm goes UNDER the name in a smaller font — for our own
         -- records too, so one list never mixes labelled and unlabelled rows.
