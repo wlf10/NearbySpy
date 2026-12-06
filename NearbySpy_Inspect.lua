@@ -342,6 +342,59 @@ local function BackfillRing(db)
     return #missing
 end
 
+-- ── id модели для 3D-карточки ───────────────────────────────────────────────
+-- Пробой на живом клиенте (NspModelProbe v3, Кира/гномка) доказано:
+--   PlayerModel:  GetModelFileID() = 940356 (номер файла модели юнита);
+--   SetModel(<этот id>) на другой рамке восстанавливает ЕГО модель;
+--   TryOn есть ТОЛЬКО у DressUpModel — PlayerModel отвечает
+--   «attempt to call a nil value»; на DressUpModel 3 из 3 вещей приняты.
+-- Поэтому снимок получает mid, а карточка строит модель по нему.
+-- Модель обязана быть ВИДИМОЙ (скрытая не грузится даже 1x1 — проверено).
+local modelProbe
+
+local function ModelProbe()
+    if modelProbe then return modelProbe end
+    local ok, m = pcall(CreateFrame, "DressUpModel", "NearbySpyModelProbe", UIParent)
+    if not ok or not m then return nil end
+    m:SetSize(1, 1)
+    m:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 0, 0)
+    if m.SetFrameStrata then pcall(m.SetFrameStrata, m, "BACKGROUND") end
+    m:Show()
+    modelProbe = m
+    return m
+end
+
+-- Чтение асинхронное: SetUnit запускает загрузку, номер файла появляется не в
+-- том же кадре. Несколько коротких попыток, снимок — тот же объект, что уже
+-- лежит в записи (Store кладёт его по ссылке), поэтому дописываем поле прямо в
+-- него.
+local function CaptureModelID(unit, snapshot, attempt)
+    if type(snapshot) ~= "table" or snapshot.mid then return end
+    local m = ModelProbe()
+    if not m then return end
+    attempt = attempt or 0
+    if attempt == 0 then
+        if not (m.GetModelFileID and m.SetUnit) then return end
+        local okSet = pcall(m.SetUnit, m, unit, false, true)
+        if not okSet then Counter("modelSetFail") return end
+    end
+    local ok, fid = pcall(m.GetModelFileID, m)
+    if issecretvalue and ok and issecretvalue(fid) then ok, fid = false, nil end
+    fid = tonumber(fid)
+    if ok and fid and fid > 0 then
+        snapshot.mid = fid
+        Counter("modelCaptured")
+        return
+    end
+    if attempt >= 4 then
+        Counter("modelMissing")
+        return
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0.25, function() CaptureModelID(unit, snapshot, attempt + 1) end)
+    end
+end
+
 local function Store(key, snapshot)
     local db = J.DB()
     if not db or type(key) ~= "string" or key == "" then return false end
@@ -779,6 +832,10 @@ function J.OnInspectReady(guid)
         end
         if Store(p.key, snapshot) then
             Counter("ok")
+            -- Модель снимаем ПОСЛЕ записи: snapshot — тот же объект, что уже в
+            -- записи, поэтому поздний ответ попадает в сохранённые данные.
+            pcall(CaptureModelID, unit, snapshot)
+
             -- Отдать снапшот в peer-канал (экипировка + билд). Функция приходит
             -- из NearbySpy.lua инъекцией: этот файл не знает ни очередей, ни
             -- протокола, и при выключенном обмене её просто нет.

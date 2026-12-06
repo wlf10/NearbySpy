@@ -21,13 +21,15 @@ local CARD = NSP_CARD
 -- Раскладка «как в клиенте»: игрок в центре, вещи колонками по бокам.
 -- Порядок слотов — как у настоящей рамки персонажа: слева голова..кисти,
 -- справа спина, кольца, аксессуары, оружие, гербовая накидка.
-local W, H = 660, 560
+local W, H = 660, 680
 local CELL = 38              -- ячейка слота: как кнопка слота в клиенте
 local CELL_STEP = 40         -- шаг колонки (ячейка + 2px зазор)
 local ICON = 32              -- иконка внутри ячейки (ячейка 38 → рамка 3px)
 local LEFT_X = 12
 local RIGHT_X = 610          -- W - 12 - CELL: правый край 648, внутри окна
 local CENTER_X, CENTER_W = 186, 288
+local MODEL_H = 400          -- высота 3D-панели (модель по центру)
+local TEXT_X, TEXT_W = 50, 560   -- текст идёт ПОД моделью, во всю ширину
 local ROW_H = CELL_STEP
 local LEFT_SLOTS = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }
 local RIGHT_SLOTS = { 15, 11, 12, 13, 14, 16, 17, 18, 19 }
@@ -36,6 +38,7 @@ local FAV_LIST_MAX = 9       -- строк на раздел в окне «Из�
 
 local win, content
 local rowIcon, rowBtn = {}, {}   -- ячейки слотов: иконка и кнопка
+local model3d                    -- DressUpModel: TryOn есть только у него
 local line                       -- FontString'ы карточки по ключам
 local shownRec
 local favWin, favLine = nil, {}
@@ -435,32 +438,61 @@ local function Build()
     rowIcon, rowBtn = {}, {}
 
     -- ── Центр: сам игрок ────────────────────────────────────────────────────
+    -- ── 3D-модель по центру (как в рамке персонажа) ─────────────────────────
+    -- Рамка именно DressUpModel: TryOn есть ТОЛЬКО у неё, PlayerModel отвечает
+    -- «attempt to call a nil value» — проверено пробой на живом клиенте.
+    local okModel, mdl = pcall(CreateFrame, "DressUpModel", "NearbySpyCardModel", host)
+    if okModel and mdl then
+        mdl:SetSize(CENTER_W, MODEL_H)
+        mdl:SetPoint("TOP", host, "TOP", 0, -18)
+        mdl.rot = 0.6
+        if mdl.SetCamDistanceScale then pcall(mdl.SetCamDistanceScale, mdl, 1.15) end
+        pcall(mdl.SetRotation, mdl, mdl.rot)
+        mdl:EnableMouse(true)
+        mdl:SetScript("OnMouseWheel", function(self, delta)
+            self.rot = (self.rot or 0.6) + (tonumber(delta) or 0) * 0.25
+            pcall(self.SetRotation, self, self.rot)
+        end)
+        model3d = mdl
+    end
+
+    -- ── Текст под моделью ───────────────────────────────────────────────────
+    local TOP = -(MODEL_H + 26)
     local defs = {
-        { key = "name", big = "large", y = -14 },
-        { key = "sub", y = -40 },
-        { key = "sub2", y = -60 },
-        { key = "sub3", y = -80 },
-        { key = "sub4", y = -100 },
-        { key = "sub5", y = -120 },
+        { key = "name", big = "large", y = TOP },
+        { key = "sub", y = TOP - 24 },
+        { key = "sub2", y = TOP - 44 },
+        { key = "sub3", y = TOP - 64 },
+        { key = "sub4", y = TOP - 84 },
+        { key = "sub5", y = TOP - 104 },
     }
     for _, d in ipairs(defs) do
         local fs = NewLine(host, d.big, 0.9, 0.86, 0.78)
-        fs:SetPoint("TOPLEFT", CENTER_X, d.y)
-        fs:SetWidth(CENTER_W)
+        fs:SetPoint("TOPLEFT", TEXT_X, d.y)
+        fs:SetWidth(TEXT_W)
+        fs:SetJustifyH("CENTER")
         line[d.key] = fs
     end
     line.gear = NewLine(host, "large", 1, 0.82, 0.2)
-    line.gear:SetPoint("TOPLEFT", CENTER_X, -152)
-    line.gear:SetWidth(CENTER_W)
+    line.gear:SetPoint("TOPLEFT", TEXT_X, TOP - 132)
+    line.gear:SetWidth(TEXT_W)
+    line.gear:SetJustifyH("CENTER")
     line.gearNote = NewLine(host, "small", 0.62, 0.58, 0.5)
-    line.gearNote:SetPoint("TOPLEFT", CENTER_X, -172)
-    line.gearNote:SetWidth(CENTER_W)
+    line.gearNote:SetPoint("TOPLEFT", TEXT_X, TOP - 152)
+    line.gearNote:SetWidth(TEXT_W)
+    line.gearNote:SetJustifyH("CENTER")
     line.gearWhen = NewLine(host, "small", 0.55, 0.56, 0.48)
-    line.gearWhen:SetPoint("TOPLEFT", CENTER_X, -188)
-    line.gearWhen:SetWidth(CENTER_W)
+    line.gearWhen:SetPoint("TOPLEFT", TEXT_X, TOP - 168)
+    line.gearWhen:SetWidth(TEXT_W)
+    line.gearWhen:SetJustifyH("CENTER")
+    line.mode = NewLine(host, "small", 0.7, 0.78, 0.62)
+    line.mode:SetPoint("TOPLEFT", TEXT_X, TOP - 186)
+    line.mode:SetWidth(TEXT_W)
+    line.mode:SetJustifyH("CENTER")
     line.build = NewLine(host, "small", 0.55, 0.6, 0.55)
-    line.build:SetPoint("TOPLEFT", CENTER_X, -212)
-    line.build:SetWidth(CENTER_W)
+    line.build:SetPoint("TOPLEFT", TEXT_X, TOP - 208)
+    line.build:SetWidth(TEXT_W)
+    line.build:SetJustifyH("CENTER")
 
     -- ── Боковые колонки вещей ───────────────────────────────────────────────
     -- Как в рамке персонажа: КВАДРАТНЫЕ ЯЧЕЙКИ С ИКОНКАМИ, без подписей.
@@ -508,7 +540,11 @@ local function Build()
     star:SetSize(22, 22)
     -- ВНУТРИ центральной колонки, у имени. Раньше стояла на TOPRIGHT с y = +3,
     -- то есть НАД верхней кромкой врезки — звезда вылезала за окно.
-    star:SetPoint("TOPLEFT", CENTER_X + CENTER_W - 24, -14)
+    if model3d then
+        star:SetPoint("BOTTOMRIGHT", model3d, "BOTTOMRIGHT", -6, 6)
+    else
+        star:SetPoint("TOPLEFT", host, "TOPLEFT", 8, -8)
+    end
     star.tex = star:CreateTexture(nil, "ARTWORK")
     star.tex:SetAllPoints()
     CARD.StarTexture(star.tex, false)
@@ -550,22 +586,22 @@ local function Fill(rec)
         CARD.StarTexture(line.star.tex, CARD.IsFavPlayer(db, rec))
     end
     local r, g, b = ClassColor(rec.class)
-    line.name:SetText(Fit(line.name, name, CENTER_W))
+    line.name:SetText(Fit(line.name, name, TEXT_W))
     line.name:SetTextColor(r, g, b)
-    line.sub:SetText(Fit(line.sub, ClassLine(rec), CENTER_W))
+    line.sub:SetText(Fit(line.sub, ClassLine(rec), TEXT_W))
 
     local rp = {}
     if rec.race and rec.race ~= "" then rp[#rp + 1] = tostring(rec.race) end
     if rec.realm and rec.realm ~= "" and rec.realm ~= "?" then rp[#rp + 1] = tostring(rec.realm) end
-    line.sub2:SetText(Fit(line.sub2, table.concat(rp, "  ·  "), CENTER_W))
-    line.sub3:SetText(Fit(line.sub3, ZoneLine(rec), CENTER_W))
+    line.sub2:SetText(Fit(line.sub2, table.concat(rp, "  ·  "), TEXT_W))
+    line.sub3:SetText(Fit(line.sub3, ZoneLine(rec), TEXT_W))
 
     local ls = tonumber(rec.lastSeen) or 0
     local pa = tonumber(rec.peerAt) or 0
     local contact = (ls > 0 and When(ls)) or (pa > 0 and When(pa)) or "?"
-    line.sub4:SetText(Fit(line.sub4, L("UI_CONTACT") .. ": " .. contact, CENTER_W))
+    line.sub4:SetText(Fit(line.sub4, L("UI_CONTACT") .. ": " .. contact, TEXT_W))
     line.sub5:SetText(Fit(line.sub5, L("UI_ENCOUNTERS") .. ": " .. tostring(rec.count or 1)
-        .. "  ·  " .. L("UI_SOURCE") .. ": " .. tostring(rec.source or "?"), CENTER_W))
+        .. "  ·  " .. L("UI_SOURCE") .. ": " .. tostring(rec.source or "?"), TEXT_W))
 
     -- ── Экипировка по слотам ────────────────────────────────────────────────
     local gear = type(rec.gear) == "table" and rec.gear or nil
@@ -610,17 +646,56 @@ local function Fill(rec)
 
     -- Шапка всегда называет блок; цифры идут отдельными строками, иначе Fit
     -- обрезал «снимок ...» у длинного текста.
+    -- ── 3D: тело по сохранённому id модели, шмот через TryOn ────────────────
+    if model3d then
+        local mid = tonumber(gear and gear.mid) or 0
+        local setOk = false
+        if mid > 0 then
+            setOk = pcall(model3d.SetModel, model3d, mid)
+        end
+        if not setOk then
+            -- Модели в снимке нет (снята до 1.6.14 или инспект не дал id):
+            -- показываем ЕГО вещи на своём теле и честно это подписываем.
+            pcall(model3d.SetUnit, model3d, "player", false, true)
+        end
+        local tried = 0
+        for _, slot in ipairs(LEFT_SLOTS) do
+            local id = bySlot[slot]
+            if id then
+                tried = tried + 1
+                pcall(model3d.TryOn, model3d, id)
+            end
+        end
+        for _, slot in ipairs(RIGHT_SLOTS) do
+            local id = bySlot[slot]
+            if id then
+                tried = tried + 1
+                pcall(model3d.TryOn, model3d, id)
+            end
+        end
+        pcall(model3d.SetRotation, model3d, model3d.rot or 0.6)
+        if setOk then
+            line.mode:SetText(Fit(line.mode, L("CARD_MODEL_REAL"), TEXT_W))
+        elseif tried > 0 then
+            line.mode:SetText(Fit(line.mode, L("CARD_MODEL_TRYON"), TEXT_W))
+        else
+            line.mode:SetText(Fit(line.mode, L("CARD_MODEL_NONE"), TEXT_W))
+        end
+    else
+        line.mode:SetText(Fit(line.mode, L("CARD_MODEL_NONE"), TEXT_W))
+    end
+
     line.gear:SetText(L("CARD_GEAR"))
     if found == 0 then
-        line.gearNote:SetText(Fit(line.gearNote, L("CARD_GEAR_NONE"), CENTER_W))
+        line.gearNote:SetText(Fit(line.gearNote, L("CARD_GEAR_NONE"), TEXT_W))
         line.gearWhen:SetText("")
     else
         local ilvl = tonumber(gear.ilvl) or 0
         local note = L("CARD_SLOTS"):format(found)
         if ilvl > 0 then note = L("CARD_ILVL"):format(ilvl) .. "  ·  " .. note end
-        line.gearNote:SetText(Fit(line.gearNote, note, CENTER_W))
+        line.gearNote:SetText(Fit(line.gearNote, note, TEXT_W))
         if (tonumber(gear.at) or 0) > 0 then
-            line.gearWhen:SetText(Fit(line.gearWhen, L("CARD_SNAPSHOT"):format(When(gear.at)), CENTER_W))
+            line.gearWhen:SetText(Fit(line.gearWhen, L("CARD_SNAPSHOT"):format(When(gear.at)), TEXT_W))
         else
             line.gearWhen:SetText("")
         end
@@ -633,7 +708,7 @@ local function Fill(rec)
         tail[#tail + 1] = L("CARD_BUILD_NO")
     end
     tail[#tail + 1] = L("CARD_HINT")
-    line.build:SetText(Fit(line.build, table.concat(tail, "  ·  "), CENTER_W))
+    line.build:SetText(Fit(line.build, table.concat(tail, "  ·  "), TEXT_W))
 
     shownRec = rec
     win:Show()

@@ -81,6 +81,11 @@ local function Frame()
     f.Show = function(self) self.__shown = true end
     f.Hide = function(self) self.__shown = false end
     f.IsShown = function(self) return self.__shown end
+    f.SetModel = function(self, id) self.model = id; return true end
+    f.SetUnit = function(self, unit) self.unit = unit; return true end
+    f.TryOn = function(self, id) self.tryon = self.tryon or {}; self.tryon[#self.tryon + 1] = id end
+    f.SetRotation = function(self, r) self.rot = r end
+    f.SetCamDistanceScale = function() end
     f.StartMoving = function() end
     f.StopMovingOrSizing = function() end
     return f
@@ -323,8 +328,8 @@ class PaperdollLayoutTests(CardHarness):
             if fs["GetText"](fs) == "Пол Консервы":
                 name_x = fs["__point"][2]
         self.assertIsNotNone(name_x, "имя игрока не нарисовано")
-        self.assertGreater(name_x, c["left"] + c["cell"], "имя налезает на левую колонку")
-        self.assertLess(name_x + c["center_w"], c["right"], "текст заходит на правую колонку")
+        self.assertGreaterEqual(name_x, c["left"], "текст левее левой колонки")
+        self.assertLessEqual(name_x, c["right"], "текст правее правой колонки")
 
     def test_every_slot_keeps_its_cell(self):
         # даже пустой снимок оставляет 19 ячеек: иначе колонки прыгали бы
@@ -334,6 +339,39 @@ class PaperdollLayoutTests(CardHarness):
         shown = self.lua.eval("function() local n = 0; for i = 1, #TEX_LIST do "
                               "if TEX_LIST[i].__shown then n = n + 1 end end; return n end")()
         self.assertEqual(0, shown, "без снимка иконки вещей не должны быть видны")
+
+
+class Card3DModelTests(CardHarness):
+    """3D: тело по сохранённому id модели + шмот через TryOn (DressUpModel)."""
+
+    def model(self):
+        return self.lua.eval("_G.NearbySpyCardModel")
+
+    def test_card_creates_a_dress_up_model(self):
+        self.open()
+        m = self.model()
+        self.assertIsNotNone(m, "в карточке нет 3D-рамки")
+
+    def test_restores_the_saved_model_id(self):
+        self.lua.execute("""
+TestRecModel = { name = "Кира", level = 60, class = "MAGE", count = 1, source = "unit",
+    gear = { at = 1794300000, ilvl = 57, ids = "1:12345,16:34567", slots = 2, mid = 940356 } }
+""")
+        self.open("TestRecModel")
+        self.assertEqual(940356, self.model()["model"],
+                         "модель не выставлена по сохранённому id")
+
+    def test_falls_back_to_your_own_body_without_a_saved_model(self):
+        self.open("TestRec")          # в этом снимке mid нет
+        m = self.model()
+        self.assertIsNone(m["model"], "без mid модель всё равно подставлена")
+        self.assertEqual("player", m["unit"], "нет фолбэка на свою модель")
+
+    def test_items_are_tried_on_the_model(self):
+        self.open("TestRec")
+        m = self.model()
+        ids = [m["tryon"][i] for i in range(1, len(m["tryon"] or []) + 1)] if m["tryon"] else []
+        self.assertIn(12345, ids, "вещи из снимка не надеты на модель")
 
 
 class StarGlyphTests(CardHarness):
@@ -377,12 +415,16 @@ class CloseTests(CardHarness):
                         "крестик не перехвачен: закрытие зависит от шаблона")
         self.assertTrue("CARD.Close()" in src, "нет явного закрытия")
 
-    def test_star_sits_inside_the_window(self):
+    def test_star_is_anchored_to_the_model_corner(self):
+        # Звезда живёт в углу 3D-панели: раньше она стояла на TOPRIGHT с
+        # положительным y, то есть НАД врезкой, и вылезала за окно.
         src = CARD_FILE.read_text(encoding="utf-8")
-        m = re.search(r'star:SetPoint\("TOPLEFT", CENTER_X \+ CENTER_W - (\d+), (-?\d+)\)', src)
-        self.assertIsNotNone(m, "звезда не привязана к центральной колонке")
-        self.assertLess(int(m.group(2)), 0,
-                        "положительный y ставит звезду НАД врезкой — она вылезает за окно")
+        self.assertTrue('star:SetPoint("BOTTOMRIGHT", model3d, "BOTTOMRIGHT"' in src,
+                        "звезда не привязана к панели модели")
+        self.assertTrue('star:SetPoint("TOPLEFT", host, "TOPLEFT", 8, -8)' in src,
+                        "нет безопасного фолбэка, когда 3D-панели нет")
+        # положительный y в старом варианте — та самая причина жалобы
+        self.assertFalse('star:SetPoint("TOPRIGHT", -60, 3)' in src)
 
     def test_click_right_after_close_does_not_reopen(self):
         self.lua.execute("""
