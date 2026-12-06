@@ -617,7 +617,7 @@ local function Build()
         end)
         rowIcon[slot], rowBtn[slot] = icon, btn
     end
-    local top = -16
+    local top = CELL_TOP
     for i, slot in ipairs(LEFT_SLOTS) do SlotCell(slot, LEFT_X, top - (i - 1) * CELL_STEP) end
     for i, slot in ipairs(RIGHT_SLOTS) do SlotCell(slot, RIGHT_X, top - (i - 1) * CELL_STEP) end
     -- Нижний ряд: оружие в руках, дальний бой и накидка — по центру под моделью.

@@ -389,6 +389,30 @@ class PaperdollLayoutTests(CardHarness):
         self.assertLessEqual(c["desc"] + c["desc_size"], c["w"] - 8,
                              "описание вылезает за окно")
 
+    def test_slot_columns_actually_use_the_top_offset(self):
+        # Константа CELL_TOP может существовать и НЕ использоваться — именно так
+        # и вышло: колонки остались на -16, а владелец увидел «ни на пиксель не
+        # опустились». Тест смотрит на координату живой ячейки.
+        self.open()
+        c = self.consts()
+        src = CARD_FILE.read_text(encoding="utf-8")
+        top = int(re.search(r"local CELL_TOP = -(\d+)", src).group(1))
+        cells = self.cells_at(c["left"])
+        self.assertTrue(cells, "левая колонка не построена")
+        ys = [f["__point"][3] for f in cells]
+        # ближайшая к верху ячейка — это МАКСИМУМ (координаты отрицательные)
+        self.assertEqual(max(ys), -top,
+                         "первая ячейка на %d, а должна на %d" % (max(ys), -top))
+
+    def test_model_and_bottom_row_follow_their_offsets(self):
+        self.open()
+        src = CARD_FILE.read_text(encoding="utf-8")
+        model_top = int(re.search(r"local MODEL_TOP = -(\d+)", src).group(1))
+        model = self.lua.eval("_G.NearbySpyCardModel")
+        pt = model["__point"]
+        # анкор к родителю: {"TOPLEFT", host, "TOPLEFT", x, y} — y пятый
+        self.assertEqual(-model_top, pt[5], "модель стоит не на своём отступе")
+
     def test_description_does_not_touch_the_top_edge(self):
         # Первая строка описания наезжала на верхнюю рамку окна (жалоба владельца)
         src = CARD_FILE.read_text(encoding="utf-8")
