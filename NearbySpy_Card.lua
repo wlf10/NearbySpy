@@ -757,14 +757,21 @@ local function Fill(rec)
                 if model3d and shownRec == rec then pcall(model3d.Show, model3d) end
             end)
         end
-        local mid = tonumber(gear and gear.mid) or 0
+        -- Тело берём ТОЛЬКО через SetUnit — он применяет скин персонажа (раса,
+        -- пол, секции). `SetModel(<fileID>)` грузит одну геометрию без скина, и
+        -- клиент рисует модель БЕЛОЙ (проверено в игре). Приоритет:
+        --   1) живой юнит с тем же GUID — его тело, текстуры, одежда;
+        --   2) своё тело — тогда это честно «примерка на вас».
+        local liveUnit
+        if type(CARD.FindUnit) == "function" and type(rec.guid) == "string" and rec.guid ~= "" then
+            local okU, u = pcall(CARD.FindUnit, rec.guid)
+            if okU and type(u) == "string" and u ~= "" then liveUnit = u end
+        end
         local setOk = false
-        if mid > 0 then
-            setOk = pcall(model3d.SetModel, model3d, mid)
+        if liveUnit then
+            setOk = pcall(model3d.SetUnit, model3d, liveUnit, false, true)
         end
         if not setOk then
-            -- Модели в снимке нет (снята до этой версии или инспект не дал id):
-            -- показываем ЕГО вещи на своём теле и честно это подписываем.
             pcall(model3d.SetUnit, model3d, "player", false, true)
         end
         -- Просим клиент подгрузить данные предметов ДО примерки: TryOn по

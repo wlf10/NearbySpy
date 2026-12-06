@@ -84,7 +84,8 @@ local function Frame()
     f.__calls = {}
     f.SetModel = function(self, id) self.model = id; self.__calls[#self.__calls + 1] = "SetModel"
         CALL_LOG[#CALL_LOG + 1] = "SetModel"; return true end
-    f.SetUnit = function(self, unit) self.unit = unit; self.__calls[#self.__calls + 1] = "SetUnit"; return true end
+    f.SetUnit = function(self, unit) self.unit = unit; self.__calls[#self.__calls + 1] = "SetUnit"
+        CALL_LOG[#CALL_LOG + 1] = "SetUnit"; return true end
     f.TryOn = function(self, id) self.__calls[#self.__calls + 1] = "TryOn"
         self.tryon = self.tryon or {}; self.tryon[#self.tryon + 1] = id end
     f.Undress = function(self) self.__calls[#self.__calls + 1] = "Undress" end
@@ -487,14 +488,29 @@ class Card3DModelTests(CardHarness):
         m = self.model()
         self.assertIsNotNone(m, "в карточке нет 3D-рамки")
 
-    def test_restores_the_saved_model_id(self):
+    def test_body_is_taken_by_set_unit_not_set_model(self):
+        # SetModel(fileID) грузит геометрию БЕЗ скина персонажа → модель белая
         self.lua.execute("""
 TestRecModel = { name = "Кира", level = 60, class = "MAGE", count = 1, source = "unit",
-    gear = { at = 1794300000, ilvl = 57, ids = "1:12345,16:34567", slots = 2, mid = 940356 } }
+    guid = "Player-1-00000001",
+    gear = { at = 1794300000, ilvl = 57, ids = "1:12345", slots = 1, mid = 940356 } }
 """)
         self.open("TestRecModel")
-        self.assertEqual(940356, self.model()["model"],
-                         "модель не выставлена по сохранённому id")
+        m = self.model()
+        self.assertIsNone(m["model"], "модель снова ставится через SetModel — она будет белой")
+        self.assertEqual("player", m["unit"], "тело не выставлено через SetUnit")
+
+    def test_live_unit_is_preferred_for_the_body(self):
+        # если игрок рядом, тело берётся по его GUID (с текстурами)
+        self.lua.execute("""
+TestRecLive = { name = "Кира", level = 60, class = "MAGE", count = 1, source = "unit",
+    guid = "Player-1-00000002",
+    gear = { at = 1794300000, ilvl = 57, ids = "1:12345", slots = 1, mid = 940356 } }
+NSP_CARD.FindUnit = function(guid) return guid == "Player-1-00000002" and "target" or nil end
+""")
+        self.open("TestRecLive")
+        self.assertEqual("target", self.model()["unit"],
+                         "при живом юните тело не взято по GUID")
 
     def test_falls_back_to_your_own_body_without_a_saved_model(self):
         self.open("TestRec")          # в этом снимке mid нет
@@ -525,8 +541,8 @@ TestRecM = { name = "Кира", level = 60, class = "MAGE", count = 1, source = 
         calls = [self.lua.eval("function(i) return CALL_LOG[i] end")(i)
                  for i in range(1, self.lua.eval("function() return #CALL_LOG end")() + 1)]
         self.assertIn("Show", calls, "окно не показано")
-        self.assertIn("SetModel", calls, "модель не выставлена")
-        self.assertLess(calls.index("Show"), calls.index("SetModel"),
+        self.assertIn("SetUnit", calls, "модель не выставлена")
+        self.assertLess(calls.index("Show"), calls.index("SetUnit"),
                         "модель выставлена по скрытому окну — она не загрузится")
 
     def test_item_data_is_requested_before_trying_on(self):

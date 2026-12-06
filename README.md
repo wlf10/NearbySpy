@@ -71,13 +71,13 @@ Hover a cell for the game's own item tooltip — armour, damage, stats,
 requirements — with where the item comes from appended below it; click it to
 keep the item in favourites.
 
-**The 3D model** is the player's own body, restored from the model id that the
-passive inspector captured the last time he was inspected; the gear from the
-same snapshot is then tried on it, and the mouse wheel turns the model. If the
-snapshot has no model id (it predates this feature), the card honestly says so
-and shows *his gear on your own character* instead. If the record came from
-another client over the channel, the model id travels with the packet too — but
-only from clients that have been updated.
+**The 3D model** shows the player's own body when he is around (found by the
+GUID stored in his record), with the gear from his snapshot tried on; the mouse
+wheel turns the model. When he is not nearby, the card shows *his gear on your
+own character* and says so in the description column — the addon never draws a
+body it cannot texture. (A body restored from a bare model id is not used: the
+client paints such a model white, because a character model loaded that way has
+no race/gender skin.)
 
 **The description column** carries class (in class colour), level, faction, race,
 realm, zone, first/last contact, encounter count, source, equipment summary

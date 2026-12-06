@@ -11998,6 +11998,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
             NSP_CARD.L, NSP_CARD.GetDB = L, GetDB
             NSP_CARD.ClassColor, NSP_CARD.ClassName = ClassColorRGB, ClassDisplayName
             NSP_CARD.ZoneDisplay, NSP_CARD.Dbg = ZoneDisplay, D
+            if type(NSP_INSPECT) == "table" then NSP_CARD.FindUnit = NSP_INSPECT.FindUnit end
         end
         -- Journal (1.5.7): open (or recover) this character's session. P and L
         -- are injected because the journal chunk cannot see this file's locals.

@@ -416,6 +416,9 @@ end
 -- Объявление стоит ПОСЛЕ local function Store: ссылка выше него разрешилась бы
 -- в nil-глобал (Lua 5.1 видит только уже объявленные локалы).
 J.Store = function(key, snapshot) return Store(key, snapshot) end
+-- Карточке нужен живой юнит по GUID: по нему 3D-модель берётся как SetUnit
+-- (с текстурами персонажа), а не SetModel по номеру файла (без скина).
+J.FindUnit = function(guid) return FindUnit(guid) end
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- orphan-буфер peer-снапшотов (25.11.2026)
