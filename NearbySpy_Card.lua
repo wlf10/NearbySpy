@@ -25,6 +25,38 @@ local CARD = NSP_CARD
 -- описания. Так просил владелец: «слева игрок с вещами, справа в столбец
 -- описание его».
 local W, H = 780, 430
+-- Пустой слот в клиенте рисует бледный силуэт типа предмета. Текстуру отдаёт
+-- САМ клиент: GetInventorySlotInfo(<ИМЯ СЛОТА>) вторым возвратом. Имена и способ
+-- сняты с Mastercraft, который работает на этом же клиенте.
+-- Фолбэк — файл `Interface\PaperDoll\UI-PaperDoll-Slot-<Тип>` (он есть в
+-- билде: так его строит и сам клиент, и Details).
+local SLOT_NAME = {
+    [1] = "HEADSLOT", [2] = "NECKSLOT", [3] = "SHOULDERSLOT", [4] = "SHIRTSLOT",
+    [5] = "CHESTSLOT", [6] = "WAISTSLOT", [7] = "LEGSSLOT", [8] = "FEETSLOT",
+    [9] = "WRISTSLOT", [10] = "HANDSSLOT", [11] = "FINGER0SLOT", [12] = "FINGER1SLOT",
+    [13] = "TRINKET0SLOT", [14] = "TRINKET1SLOT", [15] = "BACKSLOT",
+    [16] = "MAINHANDSLOT", [17] = "SECONDARYHANDSLOT", [18] = "RANGEDSLOT",
+    [19] = "TABARDSLOT",
+}
+local SLOT_SUFFIX = {
+    [1] = "Head", [2] = "Neck", [3] = "Shoulder", [4] = "Shirt", [5] = "Chest",
+    [6] = "Waist", [7] = "Legs", [8] = "Feet", [9] = "Wrist", [10] = "Hands",
+    [11] = "Finger", [12] = "Finger", [13] = "Trinket", [14] = "Trinket",
+    [15] = "Back", [16] = "MainHand", [17] = "SecondaryHand", [18] = "Ranged",
+    [19] = "Tabard",
+}
+
+function CARD.EmptySlotTexture(slot)
+    local name = SLOT_NAME[slot]
+    if name and type(GetInventorySlotInfo) == "function" then
+        local ok, _id, tex = pcall(GetInventorySlotInfo, name)
+        if ok and type(tex) == "string" and tex ~= "" then return tex end
+    end
+    local suffix = SLOT_SUFFIX[slot]
+    if suffix then return "Interface\\PaperDoll\\UI-PaperDoll-Slot-" .. suffix end
+    return nil
+end
+
 local CELL = 38              -- ячейка слота: как кнопка слота в клиенте
 local CELL_STEP = 40         -- шаг колонки (ячейка + 2px зазор)
 local ICON = 32              -- иконка внутри ячейки (ячейка 38 → рамка 3px)
@@ -541,6 +573,19 @@ local function Build()
         local bg = btn:CreateTexture(nil, "BACKGROUND")
         bg:SetAllPoints()
         bg:SetColorTexture(0.0, 0.0, 0.0, 0.55)
+        -- Силуэт пустого слота (как в клиенте): виден, пока вещи нет.
+        local ghost = btn:CreateTexture(nil, "BORDER")
+        ghost:SetSize(ICON, ICON)
+        ghost:SetPoint("CENTER", 0, 0)
+        local ghostTex = CARD.EmptySlotTexture(slot)
+        if ghostTex then
+            ghost:SetTexture(ghostTex)
+            ghost:SetAlpha(0.45)
+            ghost:Show()
+        else
+            ghost:Hide()
+        end
+        btn.ghost = ghost
         local icon = btn:CreateTexture(nil, "ARTWORK")
         icon:SetSize(ICON, ICON)
         icon:SetPoint("CENTER", 0, 0)
@@ -670,6 +715,7 @@ local function Fill(rec)
             btn.icon:Show()
             -- Рамка слота светлее пустой — так видно, что слот занят
             btn.bg:SetColorTexture(0.12, 0.1, 0.06, 0.85)
+            if btn.ghost then btn.ghost:Hide() end
             btn.itemID = id
             if CARD.IsFavItem(db, id) then
                 CARD.StarTexture(btn.star, true)
@@ -680,6 +726,8 @@ local function Fill(rec)
         else
             btn.icon:Hide()
             btn.bg:SetColorTexture(0.0, 0.0, 0.0, 0.45)
+            -- Пустой слот показывает силуэт типа предмета, как в клиенте
+            if btn.ghost then btn.ghost:Show() end
             btn.itemID = nil
             btn.star:Hide()
         end

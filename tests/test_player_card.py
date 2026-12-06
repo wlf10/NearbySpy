@@ -138,6 +138,20 @@ class CardHarness(unittest.TestCase):
     def open(self, rec="TestRec"):
         return self.lua.eval("NSP_CARD.Open(%s)" % rec)
 
+    def item_icons_shown(self):
+        """Показанные ИКОНКИ вещей (не силуэты пустых слотов)."""
+        n = self.lua.eval("function() return #TEX_LIST end")()
+        count = 0
+        for i in range(1, n + 1):
+            x = self.lua.eval("function(i) return TEX_LIST[i] end")(i)
+            if not x["__shown"]:
+                continue
+            tex = x["__tex"]
+            if isinstance(tex, str) and "PaperDoll-Slot" in tex:
+                continue        # силуэт пустого слота
+            count += 1
+        return count
+
     def texts(self):
         """Все непустые тексты созданных FontString."""
         lua = self.lua
@@ -179,9 +193,7 @@ class CardContentTests(CardHarness):
     def test_items_are_drawn_as_icons_not_labels(self):
         # Как в рамке персонажа: ячейка = иконка, подписей нет (имя — в тултипе)
         self.open()
-        shown = self.lua.eval("function() local n = 0; for i = 1, #TEX_LIST do "
-                              "if TEX_LIST[i].__shown then n = n + 1 end end; return n end")()
-        self.assertEqual(3, shown, "показано не три иконки вещей из снимка")
+        self.assertEqual(3, self.item_icons_shown(), "показано не три иконки вещей из снимка")
 
     def test_unknown_item_keeps_its_identity(self):
         # подписей в ячейке нет, поэтому личность предмета держит СЛОТ (id на
@@ -203,9 +215,7 @@ TestRecUng = { name = "Новый", level = 3, class = "MAGE", count = 1, source
         self.open("TestRecNoGear")
         self.assertTrue(self.has("CARD_GEAR_NONE"),
                         "без снимка карточка обязана это сказать, а не рисовать пусто")
-        shown = self.lua.eval("function() local n = 0; for i = 1, #TEX_LIST do "
-                              "if TEX_LIST[i].__shown then n = n + 1 end end; return n end")()
-        self.assertEqual(0, shown, "иконки вещей не должны быть видны без снимка")
+        self.assertEqual(0, self.item_icons_shown(), "иконки вещей не должны быть видны без снимка")
 
     def test_build_presence_is_reported_both_ways(self):
         self.open()
@@ -375,6 +385,10 @@ class PaperdollLayoutTests(CardHarness):
                                 "модель налезает на левую колонку слотов")
         self.assertLess(c["model"], c["desc"], "модель правее описания")
 
+    def textures(self):
+        n = self.lua.eval("function() return #TEX_LIST end")()
+        return [self.lua.eval("function(i) return TEX_LIST[i] end")(i) for i in range(1, n + 1)]
+
     def test_every_slot_keeps_its_cell(self):
         # даже пустой снимок оставляет 19 ячеек: иначе колонки прыгали бы
         self.open("TestRecNoGear")
@@ -384,9 +398,28 @@ class PaperdollLayoutTests(CardHarness):
             for i in range(1, self.lua.eval("function() return #FRAMES end")() + 1))
             if f["__w"] == c["cell"]]
         self.assertEqual(19, len(all_cells), "ячеек слотов не 19")
-        shown = self.lua.eval("function() local n = 0; for i = 1, #TEX_LIST do "
-                              "if TEX_LIST[i].__shown then n = n + 1 end end; return n end")()
-        self.assertEqual(0, shown, "без снимка иконки вещей не должны быть видны")
+
+    def test_empty_slots_show_the_ghost_of_the_item_type(self):
+        # как в клиенте: пустая ячейка рисует бледный силуэт типа предмета
+        self.open("TestRecNoGear")
+        ghosts = [x for x in self.textures()
+                  if x["__shown"] and isinstance(x.get("__tex") if False else x["__tex"], str)
+                  and "PaperDoll-Slot" in x["__tex"]]
+        self.assertGreaterEqual(len(ghosts), 19,
+                               "силуэты пустых слотов не нарисованы (%d)" % len(ghosts))
+
+    def test_ghosts_are_resolved_through_the_client_slot_info(self):
+        src = CARD_FILE.read_text(encoding="utf-8")
+        self.assertTrue("GetInventorySlotInfo" in src,
+                       "текстура пустого слота берётся не у клиента")
+        self.assertTrue('"MAINHANDSLOT"' in src, "нет имени слота для оружия")
+
+    def test_filled_slot_hides_its_ghost(self):
+        self.open("TestRec")          # в снимке есть слоты 1, 5, 16
+        ghosts = [x for x in self.textures()
+                  if x["__shown"] and isinstance(x["__tex"], str) and "PaperDoll-Slot" in x["__tex"]]
+        # 19 слотов, 3 заняты → силуэтов 16
+        self.assertEqual(16, len(ghosts), "силуэт остался под надетой вещью")
 
 
 class Card3DModelTests(CardHarness):
