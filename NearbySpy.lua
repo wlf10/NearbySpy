@@ -8515,11 +8515,21 @@ local function TacticalRow(parent, index)
         GameTooltip:AddLine(L("UI_CONTACT") .. ": " .. contact, 0.58, 0.65, 0.65)
         GameTooltip:AddLine(L("UI_SOURCE") .. ": " .. tostring(p.source or "?"), 0.45, 0.72, 0.62)
         GameTooltip:AddLine(L("UI_ENCOUNTERS") .. ": " .. tostring(p.count or 1), 0.45, 0.72, 0.62)
+        GameTooltip:AddLine(L("CARD_HINT"), 0.45, 0.55, 0.5)
+
         GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function(self)
         self.hover:Hide()
         if GameTooltip then GameTooltip:Hide() end
+    end)
+    -- Клик открывает карточку игрока: весь смысл списка — «а кто это был и что
+    -- он носит». Модуль отдельный (NearbySpy_Card.lua) и может отсутствовать.
+    row:SetScript("OnMouseUp", function(self, button)
+        if button ~= "LeftButton" then return end
+        if type(NSP_CARD) ~= "table" or type(NSP_CARD.Open) ~= "function" then return end
+        if not self.player then return end
+        pcall(NSP_CARD.Open, self.player)
     end)
     tactical.rows[index] = row
     return row
@@ -10629,6 +10639,23 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         --   /nspy whotest              three send paths, 15 s each
         --   /nspy whotest gap 150 4    four button clicks, 150 s apart
         StartWhoTest(msg:match("^whotest%s+(.*)$"))
+    elseif msg == "card" or msg:match("^card%s+") then
+        -- Карточка игрока из базы: /nspy card <имя>. Поиск — точное имя, затем
+        -- подстрока; UI живёт в NearbySpy_Card.lua за глобалом NSP_CARD.
+        local q = msg:match("^card%s+(.+)$")
+        if type(NSP_CARD) ~= "table" or type(NSP_CARD.Open) ~= "function" then
+            P("card: module is missing (NearbySpy_Card.lua not loaded)")
+        elseif not q or q == "" then
+            P("card: /nspy card <name>")
+        else
+            local okF, rec = pcall(NSP_CARD.Find, GetDB(), q)
+            if not okF or not rec then
+                P("card: not found: " .. tostring(q))
+            else
+                local okC = pcall(NSP_CARD.Open, rec)
+                P("card: " .. tostring(rec.name) .. (okC and "" or " (failed)"))
+            end
+        end
     elseif msg == "me" then
         -- Снимок СВОЕЙ экипировки в SavedVariables (для офлайн-сборки модели).
         --   /nspy me         записать и попросить /reload
@@ -11783,6 +11810,13 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         -- the others — the main chunk is at the Lua 5.1 locals ceiling)
         if type(NSP_ITEMS) == "table" then
             NSP_ITEMS.P, NSP_ITEMS.GetDB = P, GetDB
+        end
+        -- Player card (separate chunk): it cannot see this file's locals, so the
+        -- helpers it needs are injected here — same pattern as NSP_INSPECT.
+        if type(NSP_CARD) == "table" then
+            NSP_CARD.L, NSP_CARD.GetDB = L, GetDB
+            NSP_CARD.ClassColor, NSP_CARD.ClassName = ClassColorRGB, ClassDisplayName
+            NSP_CARD.ZoneDisplay, NSP_CARD.Dbg = ZoneDisplay, D
         end
         -- Journal (1.5.7): open (or recover) this character's session. P and L
         -- are injected because the journal chunk cannot see this file's locals.

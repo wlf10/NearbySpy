@@ -51,6 +51,22 @@ that session at its last heartbeat and marks it truncated.
 Outside the game: `python3 scripts/parse_journal.py <SavedVariables/NearbySpy.lua>`
 prints the same numbers (add `--json` for a machine-readable report).
 
+## Player card: "who was that?"
+
+Click any row in the player window — or type `/nspy card <name>` — to open the
+card of that player:
+
+- class (colour), level, faction, race, realm;
+- zone, first and last time you met them, number of encounters, source;
+- **equipment**: average item level, snapshot time and every item with its icon
+  (taken passively the last time the player was inspected);
+- whether a talent build was captured.
+
+Everything on the card is read from the player record, so it works for players
+met by another client through the sharing channel too. The card shows what is
+known and says so plainly when nothing is: "No equipment snapshot yet" means the
+player was seen but never inspected, not that the addon is broken.
+
 ## Assisted mode: /nspy suggest
 
 Since build 1.60.1.70291 the server answers `/who` **only to a physical click**
