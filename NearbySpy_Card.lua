@@ -742,46 +742,63 @@ local function Fill(rec)
     -- Шапка всегда называет блок; цифры идут отдельными строками, иначе Fit
     -- обрезал «снимок ...» у длинного текста.
     -- ── 3D: тело по сохранённому id модели, шмот через TryOn ────────────────
+    -- СНАЧАЛА показать окно и саму модель: в этом клиенте СКРЫТАЯ модель не
+    -- грузится (проверено пробой NspModelProbe), поэтому SetModel/TryOn по
+    -- скрытой рамке терялись — модель появлялась только после клика по вещи
+    -- (клик перерисовывал уже показанное окно), и появлялась голой.
+    shownRec = rec
+    win:Show()
     if model3d then
+        model3d:Show()
+        if C_Timer and C_Timer.After then
+            -- Геометрия подгружается в следующем кадре; подстраховка на случай
+            -- медленной загрузки — та же логика, что и повтор ниже.
+            C_Timer.After(0, function()
+                if model3d and shownRec == rec then pcall(model3d.Show, model3d) end
+            end)
+        end
         local mid = tonumber(gear and gear.mid) or 0
         local setOk = false
         if mid > 0 then
             setOk = pcall(model3d.SetModel, model3d, mid)
         end
         if not setOk then
-            -- Модели в снимке нет (снята до 1.6.14 или инспект не дал id):
+            -- Модели в снимке нет (снята до этой версии или инспект не дал id):
             -- показываем ЕГО вещи на своём теле и честно это подписываем.
             pcall(model3d.SetUnit, model3d, "player", false, true)
         end
-        -- СНЯТЬ всё, что на модели уже надето. Без этого на «своём» теле видны
-        -- МОИ вещи, а не те, что в карточке (жалоба владельца: «показываешь
-        -- просто текущего персонажа в моей одежде»). Undress есть у DressUpModel
-        -- и чистит слоты, не трогая тело.
-        if model3d.Undress then pcall(model3d.Undress, model3d) end
-        local tried = 0
+        -- Просим клиент подгрузить данные предметов ДО примерки: TryOn по
+        -- неизвестному предмету не даёт вида.
+        local ci = rawget(_G, "C_Item")
+        local ids = {}
         for _, slot in ipairs(ALL_SLOTS) do
             local id = bySlot[slot]
             if id then
-                tried = tried + 1
-                pcall(model3d.TryOn, model3d, id)
+                ids[#ids + 1] = id
+                if ci and type(ci.RequestLoadItemDataByID) == "function" then
+                    pcall(ci.RequestLoadItemDataByID, id)
+                end
             end
         end
-        -- Вещи грузятся асинхронно: первый TryOn по незнакомому предмету может не
-        -- дать вида. Один повтор через 0.6 с, только если карточка всё ещё та же.
-        if tried > 0 and C_Timer and C_Timer.After then
-            local token = rec
+        local function Dress()
+            -- СНЯТЬ всё, что на модели уже надето: иначе на «своём» теле видны
+            -- МОИ вещи, а не те, что в карточке.
+            if model3d.Undress then pcall(model3d.Undress, model3d) end
+            for i = 1, #ids do pcall(model3d.TryOn, model3d, ids[i]) end
+        end
+        Dress()
+        -- Повтор через 0.6 с: текстуры/модели предметов приходят асинхронно.
+        -- Только если карточка всё ещё показывает ТУ ЖЕ запись.
+        if #ids > 0 and C_Timer and C_Timer.After then
             C_Timer.After(0.6, function()
-                if not model3d or shownRec ~= token then return end
-                for _, slot in ipairs(ALL_SLOTS) do
-                    local id = bySlot[slot]
-                    if id then pcall(model3d.TryOn, model3d, id) end
-                end
+                if not model3d or shownRec ~= rec then return end
+                pcall(model3d.Show, model3d)
+                Dress()
             end)
         end
-        pcall(model3d.SetRotation, model3d, model3d.rot or 0.6)
         if setOk then
             line.mode:SetText(Fit(line.mode, L("CARD_MODEL_REAL"), DESC_W))
-        elseif tried > 0 then
+        elseif #ids > 0 then
             line.mode:SetText(Fit(line.mode, L("CARD_MODEL_TRYON"), DESC_W))
         else
             line.mode:SetText(Fit(line.mode, L("CARD_MODEL_NONE"), DESC_W))
@@ -819,8 +836,6 @@ local function Fill(rec)
     tail[#tail + 1] = L("CARD_HINT")
     line.build:SetText(Fit(line.build, table.concat(tail, "  -  "), DESC_W))
 
-    shownRec = rec
-    win:Show()
 end
 
 -- ── Окно «Избранное» ────────────────────────────────────────────────────────

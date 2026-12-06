@@ -78,11 +78,12 @@ local function Frame()
     f.SetMovable = function() end
     f.RegisterForDrag = function() end
     f.SetScript = function(self, ev, fn) self.__scripts = self.__scripts or {}; self.__scripts[ev] = fn end
-    f.Show = function(self) self.__shown = true end
+    f.Show = function(self) self.__shown = true; CALL_LOG[#CALL_LOG + 1] = "Show" end
     f.Hide = function(self) self.__shown = false end
     f.IsShown = function(self) return self.__shown end
     f.__calls = {}
-    f.SetModel = function(self, id) self.model = id; self.__calls[#self.__calls + 1] = "SetModel"; return true end
+    f.SetModel = function(self, id) self.model = id; self.__calls[#self.__calls + 1] = "SetModel"
+        CALL_LOG[#CALL_LOG + 1] = "SetModel"; return true end
     f.SetUnit = function(self, unit) self.unit = unit; self.__calls[#self.__calls + 1] = "SetUnit"; return true end
     f.TryOn = function(self, id) self.__calls[#self.__calls + 1] = "TryOn"
         self.tryon = self.tryon or {}; self.tryon[#self.tryon + 1] = id end
@@ -94,6 +95,7 @@ local function Frame()
     return f
 end
 
+CALL_LOG = {}
 FRAMES = {}
 function CreateFrame(kind, name, parent, template)
     local f = Frame()
@@ -509,6 +511,28 @@ TestRecModel = { name = "Кира", level = 60, class = "MAGE", count = 1, sourc
             out.append(c)
             i += 1
         return out
+
+    def test_window_is_shown_before_the_model_is_set(self):
+        # Скрытая модель в этом клиенте не грузится: если поставить её до
+        # Show(), геометрия не подтянется и модель останется пустой, пока
+        # пользователь не кликнет по вещи.
+        self.lua.execute("""
+CALL_LOG = {}
+TestRecM = { name = "Кира", level = 60, class = "MAGE", count = 1, source = "unit",
+    gear = { at = 1794300000, ilvl = 57, ids = "1:12345", slots = 1, mid = 940356 } }
+""")
+        self.open("TestRecM")
+        calls = [self.lua.eval("function(i) return CALL_LOG[i] end")(i)
+                 for i in range(1, self.lua.eval("function() return #CALL_LOG end")() + 1)]
+        self.assertIn("Show", calls, "окно не показано")
+        self.assertIn("SetModel", calls, "модель не выставлена")
+        self.assertLess(calls.index("Show"), calls.index("SetModel"),
+                        "модель выставлена по скрытому окну — она не загрузится")
+
+    def test_item_data_is_requested_before_trying_on(self):
+        src = CARD_FILE.read_text(encoding="utf-8")
+        self.assertTrue("RequestLoadItemDataByID" in src,
+                        "данные предметов не запрашиваются перед примеркой")
 
     def test_model_is_undressed_before_dressing_with_his_items(self):
         # Иначе на «своём» теле видны МОИ вещи, а не вещи из карточки
