@@ -406,7 +406,7 @@ local function ClassLine(rec)
     elseif rec.faction == "Horde" then
         parts[#parts + 1] = L("HORDE")
     end
-    return table.concat(parts, "  ·  ")
+    return table.concat(parts, "  -  ")
 end
 
 local function ZoneLine(rec)
@@ -542,7 +542,9 @@ local function Build()
     for _, d in ipairs(defs) do
         local fs = NewLine(host, d.big, 0.9, 0.86, 0.78)
         fs:SetPoint("TOPLEFT", DESC_X, d.y)
-        fs:SetWidth(DESC_W)
+        -- У имени справа стоит звезда избранного: оставляем под неё место,
+        -- иначе длинное имя рисуется под иконкой.
+        fs:SetWidth((d.key == "name") and (DESC_W - 26) or DESC_W)
         fs:SetJustifyH("LEFT")
         line[d.key] = fs
     end
@@ -631,13 +633,11 @@ local function Build()
     -- Звезда «этот игрок в избранном» — у заголовка окна.
     local star = CreateFrame("Button", nil, host)
     star:SetSize(22, 22)
-    -- ВНУТРИ центральной колонки, у имени. Раньше стояла на TOPRIGHT с y = +3,
-    -- то есть НАД верхней кромкой врезки — звезда вылезала за окно.
-    if model3d then
-        star:SetPoint("BOTTOMRIGHT", model3d, "BOTTOMRIGHT", -6, 6)
-    else
-        star:SetPoint("TOPLEFT", host, "TOPLEFT", 8, -8)
-    end
+    -- Напротив имени игрока, по ПРАВОМУ краю колонки описания (просьба
+    -- владельца). Раньше стояла на углу модели и вылезала за врезку.
+    -- +26 — ровно то место, что отнято у строки имени под звезду: правый край
+    -- звезды совпадает с правым краем колонки описания.
+    star:SetPoint("RIGHT", line.name, "RIGHT", 26, 0)
     star.tex = star:CreateTexture(nil, "ARTWORK")
     star.tex:SetAllPoints()
     CARD.StarTexture(star.tex, false)
@@ -686,7 +686,7 @@ local function Fill(rec)
     local rp = {}
     if rec.race and rec.race ~= "" then rp[#rp + 1] = tostring(rec.race) end
     if rec.realm and rec.realm ~= "" and rec.realm ~= "?" then rp[#rp + 1] = tostring(rec.realm) end
-    line.sub2:SetText(Fit(line.sub2, table.concat(rp, "  ·  "), DESC_W))
+    line.sub2:SetText(Fit(line.sub2, table.concat(rp, "  -  "), DESC_W))
     line.sub3:SetText(Fit(line.sub3, ZoneLine(rec), DESC_W))
 
     local ls = tonumber(rec.lastSeen) or 0
@@ -694,7 +694,7 @@ local function Fill(rec)
     local contact = (ls > 0 and When(ls)) or (pa > 0 and When(pa)) or "?"
     line.sub4:SetText(Fit(line.sub4, L("UI_CONTACT") .. ": " .. contact, DESC_W))
     line.sub5:SetText(Fit(line.sub5, L("UI_ENCOUNTERS") .. ": " .. tostring(rec.count or 1)
-        .. "  ·  " .. L("UI_SOURCE") .. ": " .. tostring(rec.source or "?"), DESC_W))
+        .. "  -  " .. L("UI_SOURCE") .. ": " .. tostring(rec.source or "?"), DESC_W))
 
     -- ── Экипировка по слотам ────────────────────────────────────────────────
     local gear = type(rec.gear) == "table" and rec.gear or nil
@@ -801,7 +801,7 @@ local function Fill(rec)
     else
         local ilvl = tonumber(gear.ilvl) or 0
         local note = L("CARD_SLOTS"):format(found)
-        if ilvl > 0 then note = L("CARD_ILVL"):format(ilvl) .. "  ·  " .. note end
+        if ilvl > 0 then note = L("CARD_ILVL"):format(ilvl) .. "  -  " .. note end
         line.gearNote:SetText(Fit(line.gearNote, note, DESC_W))
         if (tonumber(gear.at) or 0) > 0 then
             line.gearWhen:SetText(Fit(line.gearWhen, L("CARD_SNAPSHOT"):format(When(gear.at)), DESC_W))
@@ -817,7 +817,7 @@ local function Fill(rec)
         tail[#tail + 1] = L("CARD_BUILD_NO")
     end
     tail[#tail + 1] = L("CARD_HINT")
-    line.build:SetText(Fit(line.build, table.concat(tail, "  ·  "), DESC_W))
+    line.build:SetText(Fit(line.build, table.concat(tail, "  -  "), DESC_W))
 
     shownRec = rec
     win:Show()
@@ -951,7 +951,7 @@ local function FillFavorites()
     local ilist = SortedFavKeys(fav.i, db)
 
     local ph = L("FAV_PLAYERS") .. "  (" .. tostring(#pkeys) .. ")"
-    if #pkeys > FAV_LIST_MAX then ph = ph .. "  ·  " .. L("FAV_MORE"):format(#pkeys - FAV_LIST_MAX) end
+    if #pkeys > FAV_LIST_MAX then ph = ph .. "  -  " .. L("FAV_MORE"):format(#pkeys - FAV_LIST_MAX) end
     favHead.players:SetText(ph)
 
     for i = 1, FAV_LIST_MAX do
@@ -973,7 +973,7 @@ local function FillFavorites()
                 if rec.level then bits[#bits + 1] = L("LVL_PREFIX") .. tostring(rec.level) end
                 local ls = tonumber(rec.lastSeen) or 0
                 if ls > 0 then bits[#bits + 1] = L("UI_CONTACT") .. ": " .. When(ls) end
-                if #bits > 0 then tail = "  ·  " .. table.concat(bits, " · ") end
+                if #bits > 0 then tail = "  -  " .. table.concat(bits, " - ") end
             end
             row.label:SetText(Fit(row.label, name .. tail, W - 60))
             row.itemID = nil
@@ -985,7 +985,7 @@ local function FillFavorites()
     end
 
     local ih = L("FAV_ITEMS") .. "  (" .. tostring(#ilist) .. ")"
-    if #ilist > FAV_LIST_MAX then ih = ih .. "  ·  " .. L("FAV_MORE"):format(#ilist - FAV_LIST_MAX) end
+    if #ilist > FAV_LIST_MAX then ih = ih .. "  -  " .. L("FAV_MORE"):format(#ilist - FAV_LIST_MAX) end
     favHead.items:SetText(ih)
 
     for i = 1, FAV_LIST_MAX do
@@ -999,7 +999,7 @@ local function FillFavorites()
             row.icon:Show()
             local nm = (id and ItemName(db, id)) or ("?" .. tostring(entry.key))
             local src = id and CARD.SourceLines(db, id) or {}
-            local tail = (#src > 0) and ("  ·  " .. src[1]) or ("  ·  " .. L("SRC_UNKNOWN_SHORT"))
+            local tail = (#src > 0) and ("  -  " .. src[1]) or ("  -  " .. L("SRC_UNKNOWN_SHORT"))
             row.label:SetText(Fit(row.label, nm .. tail, W - 80))
             row:Show()
         else

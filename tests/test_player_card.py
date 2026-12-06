@@ -566,16 +566,20 @@ class CloseTests(CardHarness):
                         "крестик не перехвачен: закрытие зависит от шаблона")
         self.assertTrue("CARD.Close()" in src, "нет явного закрытия")
 
-    def test_star_is_anchored_to_the_model_corner(self):
-        # Звезда живёт в углу 3D-панели: раньше она стояла на TOPRIGHT с
-        # положительным y, то есть НАД врезкой, и вылезала за окно.
+    def test_star_sits_opposite_the_name_right_aligned(self):
+        # Просьба владельца: звезда напротив имени игрока, по правому краю
         src = CARD_FILE.read_text(encoding="utf-8")
-        self.assertTrue('star:SetPoint("BOTTOMRIGHT", model3d, "BOTTOMRIGHT"' in src,
-                        "звезда не привязана к панели модели")
-        self.assertTrue('star:SetPoint("TOPLEFT", host, "TOPLEFT", 8, -8)' in src,
-                        "нет безопасного фолбэка, когда 3D-панели нет")
-        # положительный y в старом варианте — та самая причина жалобы
-        self.assertFalse('star:SetPoint("TOPRIGHT", -60, 3)' in src)
+        self.assertTrue('star:SetPoint("RIGHT", line.name, "RIGHT", 26, 0)' in src,
+                        "звезда не привязана к строке имени / не выровнена по краю")
+        self.assertTrue("(DESC_W - 26)" in src,
+                        "под звезду не оставлено место — имя заедет под неё")
+
+    def test_card_text_has_no_glyphs_missing_from_the_client_font(self):
+        # U+00B7 (·) и U+2605/2606 (★☆) в клиентском шрифте отсутствуют — вместо
+        # них рисовались квадратики. В СТРОКАХ их быть не должно.
+        src = CARD_FILE.read_text(encoding="utf-8")
+        for bad, name in ((chr(0x00B7), "·"), (chr(0x2605), "★"), (chr(0x2606), "☆")):
+            self.assertNotIn(bad, src, "в тексте карточки остался %s" % name)
 
     def test_click_right_after_close_does_not_reopen(self):
         self.lua.execute("""
