@@ -376,6 +376,14 @@ class PaperdollLayoutTests(CardHarness):
         self.assertLessEqual(c["desc"] + c["desc_size"], c["w"] - 8,
                              "описание вылезает за окно")
 
+    def test_description_does_not_touch_the_top_edge(self):
+        # Первая строка описания наезжала на верхнюю рамку окна (жалоба владельца)
+        src = CARD_FILE.read_text(encoding="utf-8")
+        m = re.search(r"local TOP = -(\d+)", src)
+        self.assertIsNotNone(m, "отступ колонки описания не найден")
+        self.assertGreaterEqual(int(m.group(1)), 24,
+                                "описание начинается слишком высоко — налезет на рамку")
+
     def test_model_and_items_share_the_left_half(self):
         c = self.consts()
         # модель между колонками слотов: правая колонка начинается после неё
