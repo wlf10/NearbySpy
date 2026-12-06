@@ -281,14 +281,15 @@ class PaperdollLayoutTests(CardHarness):
         out = {}
         for key, pat in (("left", r"local LEFT_X = (\d+)"),
                          ("right", r"local RIGHT_X = (\d+)"),
-                         ("center", r"local CENTER_X, CENTER_W = (\d+), (\d+)"),
+                         ("model", r"local MODEL_X, MODEL_W = (\d+), (\d+)"),
+                         ("desc", r"local DESC_X, DESC_W = (\d+), (\d+)"),
                          ("cell", r"local CELL = (\d+)"),
                          ("w", r"local W, H = (\d+), (\d+)")):
             m = re.search(pat, src)
             self.assertIsNotNone(m, "константа %s не найдена" % key)
             out[key] = int(m.group(1))
-            if key == "center":
-                out["center_w"] = int(m.group(2))
+            if key in ("model", "desc"):
+                out[key + "_size"] = int(m.group(2))
         return out
 
     def cells_at(self, x):
@@ -318,7 +319,7 @@ class PaperdollLayoutTests(CardHarness):
         self.assertLessEqual(c["right"] + c["cell"], c["w"],
                              "правая колонка вылезает за окно")
 
-    def test_player_text_sits_between_the_columns(self):
+    def test_description_sits_in_the_right_column(self):
         self.open()
         c = self.consts()
         n = self.lua.eval("function() return #FS_LIST end")()
@@ -328,8 +329,20 @@ class PaperdollLayoutTests(CardHarness):
             if fs["GetText"](fs) == "Пол Консервы":
                 name_x = fs["__point"][2]
         self.assertIsNotNone(name_x, "имя игрока не нарисовано")
-        self.assertGreaterEqual(name_x, c["left"], "текст левее левой колонки")
-        self.assertLessEqual(name_x, c["right"], "текст правее правой колонки")
+        self.assertEqual(c["desc"], name_x, "описание не в правой колонке")
+        self.assertGreaterEqual(c["desc"], c["right"] + c["cell"],
+                                "описание налезает на правую колонку слотов")
+        self.assertLessEqual(c["desc"] + c["desc_size"], c["w"] - 8,
+                             "описание вылезает за окно")
+
+    def test_model_and_items_share_the_left_half(self):
+        c = self.consts()
+        # модель между колонками слотов: правая колонка начинается после неё
+        self.assertLessEqual(c["model"] + c["model_size"], c["right"],
+                             "модель налезает на правую колонку слотов")
+        self.assertGreaterEqual(c["model"], c["left"] + c["cell"],
+                                "модель налезает на левую колонку слотов")
+        self.assertLess(c["model"], c["desc"], "модель правее описания")
 
     def test_every_slot_keeps_its_cell(self):
         # даже пустой снимок оставляет 19 ячеек: иначе колонки прыгали бы

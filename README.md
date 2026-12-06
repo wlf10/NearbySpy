@@ -59,9 +59,12 @@ the centre, equipment as icon cells in two columns down the sides (head..hands o
 the left, back/fingers/trinkets/weapons/tabard on the right). Like the game's own
 frame, the cell shows only the icon — hover it for the game's own item tooltip
 (armour, damage, stats, requirements), with where the item comes from appended
-below it; click it to keep it in favourites. In the middle stands a 3D model of
-that player: his own body restored from the model id captured during the last
-inspect, wearing the gear from the same snapshot (mouse wheel turns it). When a
+below it; click it to keep it in favourites. The left half is the player himself: a 3D model
+between the two equipment columns (his own body restored from the model id
+captured during the last inspect, wearing the gear from the same snapshot,
+mouse wheel turns it). The right column is his description: class, level,
+faction, race, realm, zone, when you met him, how often, equipment summary and
+whether a talent build was captured. When a
 snapshot predates this feature, the card honestly says so and shows his gear on
 your own character instead:
 

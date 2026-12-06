@@ -21,15 +21,18 @@ local CARD = NSP_CARD
 -- Раскладка «как в клиенте»: игрок в центре, вещи колонками по бокам.
 -- Порядок слотов — как у настоящей рамки персонажа: слева голова..кисти,
 -- справа спина, кольца, аксессуары, оружие, гербовая накидка.
-local W, H = 660, 680
+-- Слева — сам игрок (3D-модель) в окружении своих вещей, справа — колонка
+-- описания. Так просил владелец: «слева игрок с вещами, справа в столбец
+-- описание его».
+local W, H = 780, 560
 local CELL = 38              -- ячейка слота: как кнопка слота в клиенте
 local CELL_STEP = 40         -- шаг колонки (ячейка + 2px зазор)
 local ICON = 32              -- иконка внутри ячейки (ячейка 38 → рамка 3px)
-local LEFT_X = 12
-local RIGHT_X = 610          -- W - 12 - CELL: правый край 648, внутри окна
-local CENTER_X, CENTER_W = 186, 288
-local MODEL_H = 400          -- высота 3D-панели (модель по центру)
-local TEXT_X, TEXT_W = 50, 560   -- текст идёт ПОД моделью, во всю ширину
+local LEFT_X = 12            -- левая колонка слотов
+local MODEL_X, MODEL_W = 62, 300   -- 3D-модель между колонками слотов
+local MODEL_H = 430
+local RIGHT_X = 374          -- правая колонка слотов
+local DESC_X, DESC_W = 436, 330    -- колонка описания справа
 local ROW_H = CELL_STEP
 local LEFT_SLOTS = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }
 local RIGHT_SLOTS = { 15, 11, 12, 13, 14, 16, 17, 18, 19 }
@@ -472,8 +475,8 @@ local function Build()
     -- «attempt to call a nil value» — проверено пробой на живом клиенте.
     local okModel, mdl = pcall(CreateFrame, "DressUpModel", "NearbySpyCardModel", host)
     if okModel and mdl then
-        mdl:SetSize(CENTER_W, MODEL_H)
-        mdl:SetPoint("TOP", host, "TOP", 0, -18)
+        mdl:SetSize(MODEL_W, MODEL_H)
+        mdl:SetPoint("TOPLEFT", host, "TOPLEFT", MODEL_X, -14)
         mdl.rot = 0.6
         if mdl.SetCamDistanceScale then pcall(mdl.SetCamDistanceScale, mdl, 1.15) end
         pcall(mdl.SetRotation, mdl, mdl.rot)
@@ -485,43 +488,43 @@ local function Build()
         model3d = mdl
     end
 
-    -- ── Текст под моделью ───────────────────────────────────────────────────
-    local TOP = -(MODEL_H + 26)
+    -- ── Колонка описания справа ────────────────────────────────────────────
+    local TOP = -14
     local defs = {
         { key = "name", big = "large", y = TOP },
-        { key = "sub", y = TOP - 24 },
-        { key = "sub2", y = TOP - 44 },
-        { key = "sub3", y = TOP - 64 },
-        { key = "sub4", y = TOP - 84 },
-        { key = "sub5", y = TOP - 104 },
+        { key = "sub", y = TOP - 26 },
+        { key = "sub2", y = TOP - 48 },
+        { key = "sub3", y = TOP - 70 },
+        { key = "sub4", y = TOP - 96 },
+        { key = "sub5", y = TOP - 118 },
     }
     for _, d in ipairs(defs) do
         local fs = NewLine(host, d.big, 0.9, 0.86, 0.78)
-        fs:SetPoint("TOPLEFT", TEXT_X, d.y)
-        fs:SetWidth(TEXT_W)
-        fs:SetJustifyH("CENTER")
+        fs:SetPoint("TOPLEFT", DESC_X, d.y)
+        fs:SetWidth(DESC_W)
+        fs:SetJustifyH("LEFT")
         line[d.key] = fs
     end
     line.gear = NewLine(host, "large", 1, 0.82, 0.2)
-    line.gear:SetPoint("TOPLEFT", TEXT_X, TOP - 132)
-    line.gear:SetWidth(TEXT_W)
-    line.gear:SetJustifyH("CENTER")
+    line.gear:SetPoint("TOPLEFT", DESC_X, TOP - 152)
+    line.gear:SetWidth(DESC_W)
+    line.gear:SetJustifyH("LEFT")
     line.gearNote = NewLine(host, "small", 0.62, 0.58, 0.5)
-    line.gearNote:SetPoint("TOPLEFT", TEXT_X, TOP - 152)
-    line.gearNote:SetWidth(TEXT_W)
-    line.gearNote:SetJustifyH("CENTER")
+    line.gearNote:SetPoint("TOPLEFT", DESC_X, TOP - 174)
+    line.gearNote:SetWidth(DESC_W)
+    line.gearNote:SetJustifyH("LEFT")
     line.gearWhen = NewLine(host, "small", 0.55, 0.56, 0.48)
-    line.gearWhen:SetPoint("TOPLEFT", TEXT_X, TOP - 168)
-    line.gearWhen:SetWidth(TEXT_W)
-    line.gearWhen:SetJustifyH("CENTER")
+    line.gearWhen:SetPoint("TOPLEFT", DESC_X, TOP - 192)
+    line.gearWhen:SetWidth(DESC_W)
+    line.gearWhen:SetJustifyH("LEFT")
     line.mode = NewLine(host, "small", 0.7, 0.78, 0.62)
-    line.mode:SetPoint("TOPLEFT", TEXT_X, TOP - 186)
-    line.mode:SetWidth(TEXT_W)
-    line.mode:SetJustifyH("CENTER")
+    line.mode:SetPoint("TOPLEFT", DESC_X, TOP - 212)
+    line.mode:SetWidth(DESC_W)
+    line.mode:SetJustifyH("LEFT")
     line.build = NewLine(host, "small", 0.55, 0.6, 0.55)
-    line.build:SetPoint("TOPLEFT", TEXT_X, TOP - 208)
-    line.build:SetWidth(TEXT_W)
-    line.build:SetJustifyH("CENTER")
+    line.build:SetPoint("TOPLEFT", DESC_X, TOP - 236)
+    line.build:SetWidth(DESC_W)
+    line.build:SetJustifyH("LEFT")
 
     -- ── Боковые колонки вещей ───────────────────────────────────────────────
     -- Как в рамке персонажа: КВАДРАТНЫЕ ЯЧЕЙКИ С ИКОНКАМИ, без подписей.
@@ -615,22 +618,22 @@ local function Fill(rec)
         CARD.StarTexture(line.star.tex, CARD.IsFavPlayer(db, rec))
     end
     local r, g, b = ClassColor(rec.class)
-    line.name:SetText(Fit(line.name, name, TEXT_W))
+    line.name:SetText(Fit(line.name, name, DESC_W))
     line.name:SetTextColor(r, g, b)
-    line.sub:SetText(Fit(line.sub, ClassLine(rec), TEXT_W))
+    line.sub:SetText(Fit(line.sub, ClassLine(rec), DESC_W))
 
     local rp = {}
     if rec.race and rec.race ~= "" then rp[#rp + 1] = tostring(rec.race) end
     if rec.realm and rec.realm ~= "" and rec.realm ~= "?" then rp[#rp + 1] = tostring(rec.realm) end
-    line.sub2:SetText(Fit(line.sub2, table.concat(rp, "  ·  "), TEXT_W))
-    line.sub3:SetText(Fit(line.sub3, ZoneLine(rec), TEXT_W))
+    line.sub2:SetText(Fit(line.sub2, table.concat(rp, "  ·  "), DESC_W))
+    line.sub3:SetText(Fit(line.sub3, ZoneLine(rec), DESC_W))
 
     local ls = tonumber(rec.lastSeen) or 0
     local pa = tonumber(rec.peerAt) or 0
     local contact = (ls > 0 and When(ls)) or (pa > 0 and When(pa)) or "?"
-    line.sub4:SetText(Fit(line.sub4, L("UI_CONTACT") .. ": " .. contact, TEXT_W))
+    line.sub4:SetText(Fit(line.sub4, L("UI_CONTACT") .. ": " .. contact, DESC_W))
     line.sub5:SetText(Fit(line.sub5, L("UI_ENCOUNTERS") .. ": " .. tostring(rec.count or 1)
-        .. "  ·  " .. L("UI_SOURCE") .. ": " .. tostring(rec.source or "?"), TEXT_W))
+        .. "  ·  " .. L("UI_SOURCE") .. ": " .. tostring(rec.source or "?"), DESC_W))
 
     -- ── Экипировка по слотам ────────────────────────────────────────────────
     local gear = type(rec.gear) == "table" and rec.gear or nil
@@ -704,27 +707,27 @@ local function Fill(rec)
         end
         pcall(model3d.SetRotation, model3d, model3d.rot or 0.6)
         if setOk then
-            line.mode:SetText(Fit(line.mode, L("CARD_MODEL_REAL"), TEXT_W))
+            line.mode:SetText(Fit(line.mode, L("CARD_MODEL_REAL"), DESC_W))
         elseif tried > 0 then
-            line.mode:SetText(Fit(line.mode, L("CARD_MODEL_TRYON"), TEXT_W))
+            line.mode:SetText(Fit(line.mode, L("CARD_MODEL_TRYON"), DESC_W))
         else
-            line.mode:SetText(Fit(line.mode, L("CARD_MODEL_NONE"), TEXT_W))
+            line.mode:SetText(Fit(line.mode, L("CARD_MODEL_NONE"), DESC_W))
         end
     else
-        line.mode:SetText(Fit(line.mode, L("CARD_MODEL_NONE"), TEXT_W))
+        line.mode:SetText(Fit(line.mode, L("CARD_MODEL_NONE"), DESC_W))
     end
 
     line.gear:SetText(L("CARD_GEAR"))
     if found == 0 then
-        line.gearNote:SetText(Fit(line.gearNote, L("CARD_GEAR_NONE"), TEXT_W))
+        line.gearNote:SetText(Fit(line.gearNote, L("CARD_GEAR_NONE"), DESC_W))
         line.gearWhen:SetText("")
     else
         local ilvl = tonumber(gear.ilvl) or 0
         local note = L("CARD_SLOTS"):format(found)
         if ilvl > 0 then note = L("CARD_ILVL"):format(ilvl) .. "  ·  " .. note end
-        line.gearNote:SetText(Fit(line.gearNote, note, TEXT_W))
+        line.gearNote:SetText(Fit(line.gearNote, note, DESC_W))
         if (tonumber(gear.at) or 0) > 0 then
-            line.gearWhen:SetText(Fit(line.gearWhen, L("CARD_SNAPSHOT"):format(When(gear.at)), TEXT_W))
+            line.gearWhen:SetText(Fit(line.gearWhen, L("CARD_SNAPSHOT"):format(When(gear.at)), DESC_W))
         else
             line.gearWhen:SetText("")
         end
@@ -737,7 +740,7 @@ local function Fill(rec)
         tail[#tail + 1] = L("CARD_BUILD_NO")
     end
     tail[#tail + 1] = L("CARD_HINT")
-    line.build:SetText(Fit(line.build, table.concat(tail, "  ·  "), TEXT_W))
+    line.build:SetText(Fit(line.build, table.concat(tail, "  ·  "), DESC_W))
 
     shownRec = rec
     win:Show()
