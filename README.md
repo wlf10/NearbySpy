@@ -54,7 +54,9 @@ prints the same numbers (add `--json` for a machine-readable report).
 ## Player card: "who was that?"
 
 Click any row in the player window — or type `/nspy card <name>` — to open the
-card of that player:
+card of that player. The card follows the character-sheet layout: the player in
+the centre, equipment in two columns down the sides (head..hands on the left,
+back/fingers/trinkets/weapons/tabard on the right):
 
 - class (colour), level, faction, race, realm;
 - zone, first and last time you met them, number of encounters, source;

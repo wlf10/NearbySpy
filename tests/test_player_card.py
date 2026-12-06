@@ -262,6 +262,82 @@ class CardCyrillicSearchTests(CardHarness):
         self.assertIsNotNone(self.lua.execute("return NSP_CARD.Find(TestDB5, 'wolfy')"))
 
 
+class PaperdollLayoutTests(CardHarness):
+    """Игрок в центре, вещи колонками по бокам — как в рамке персонажа."""
+
+    def consts(self):
+        src = CARD_FILE.read_text(encoding="utf-8")
+        m = re.search(r"LEFT_X, CENTER_X, RIGHT_X = (\d+), (\d+), (\d+)", src)
+        self.assertIsNotNone(m, "константы колонок не найдены")
+        return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+    def icons_at(self, x):
+        n = self.lua.eval("function() return #TEX_LIST end")()
+        out = []
+        for i in range(1, n + 1):
+            tex = self.lua.eval("function(i) return TEX_LIST[i] end")(i)
+            pt = tex["__point"]
+            if pt is not None and len(pt) >= 2 and pt[2] == x:
+                out.append(tex)
+        return out
+
+    def test_items_are_split_into_left_and_right_columns(self):
+        self.open()
+        left_x, center_x, right_x = self.consts()
+        self.assertEqual(10, len(self.icons_at(left_x)),
+                         "левая колонка должна содержать 10 слотов")
+        self.assertEqual(9, len(self.icons_at(right_x)),
+                         "правая колонка должна содержать 9 слотов")
+        self.assertLess(left_x, center_x)
+        self.assertLess(center_x, right_x)
+
+    def test_player_text_sits_between_the_columns(self):
+        self.open()
+        left_x, center_x, right_x = self.consts()
+        n = self.lua.eval("function() return #FS_LIST end")()
+        name_x = None
+        for i in range(1, n + 1):
+            fs = self.lua.eval("function(i) return FS_LIST[i] end")(i)
+            if fs["GetText"](fs) == "Пол Консервы":
+                pt = fs["__point"]
+                if pt is not None and len(pt) >= 2:
+                    name_x = pt[2]
+        self.assertIsNotNone(name_x, "имя игрока не нарисовано")
+        self.assertEqual(center_x, name_x, "имя игрока не в центральной колонке")
+
+    def test_empty_slots_keep_their_place(self):
+        # снимок без вещей: все 19 иконок скрыты, но строки существуют — иначе
+        # колонки прыгали бы при смене игрока
+        self.open("TestRecNoGear")
+        left_x, _, right_x = self.consts()
+        icons = self.icons_at(left_x) + self.icons_at(right_x)
+        self.assertEqual(19, len(icons), "слотов в карточке не 19")
+        self.assertTrue(all(not i["__shown"] for i in icons), "пустые слоты показаны")
+
+
+class CardStackingTests(unittest.TestCase):
+    """Карточка обязана быть ВЫШЕ окна списка (жалоба «показывается под ним»)."""
+
+    def setUp(self):
+        self.card = CARD_FILE.read_text(encoding="utf-8")
+        self.main = MAIN_FILE.read_text(encoding="utf-8")
+
+    # assertTrue, not assertIn: a failed assertIn prints the whole 700KB source
+    # into the log and buries the message it was meant for.
+    def test_card_is_on_a_higher_strata_than_the_list(self):
+        self.assertTrue('w:SetFrameStrata("FULLSCREEN_DIALOG")' in self.card,
+                        "карточка осталась в страте списка")
+        self.assertTrue("SetFrameLevel, w, 400" in self.card,
+                        "уровень кадра не поднят — окно списка перекроет карточку")
+
+    def test_list_window_is_the_dialog_one(self):
+        # Список живёт в DIALOG уровнем 100 (StackWindow(win, 100)) — карточка
+        # обязана быть выше и по страте, и по уровню.
+        self.assertTrue('win:SetFrameStrata("DIALOG")' in self.main)
+        self.assertTrue("StackWindow(win, 100)" in self.main,
+                        "уровень окна списка изменился — проверить порядок окон")
+
+
 class CardWiringTests(unittest.TestCase):
     """Связка с главным файлом: без неё карточка просто не откроется."""
 

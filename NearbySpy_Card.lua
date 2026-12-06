@@ -17,13 +17,19 @@ top-level locals, и новая фича, объявленная там, лом�
 NSP_CARD = {}
 
 local CARD = NSP_CARD
-local W, H = 430, 560
 
-local ITEM_COLS = 2
-local ITEM_MAX = 18          -- два столбца по девять строк
-local COL_W = 200            -- ширина ячейки вещи
+-- Раскладка «как в клиенте»: игрок в центре, вещи колонками по бокам.
+-- Порядок слотов — как у настоящей рамки персонажа: слева голова..кисти,
+-- справа спина, кольца, аксессуары, оружие, гербовая накидка.
+local W, H = 660, 560
+local SIDE_W = 186           -- ширина боковой колонки (иконка + название)
+local LEFT_X, CENTER_X, RIGHT_X = 8, 206, 466
+local CENTER_W = 246         -- строка «класс · уровень · фракция» обязана влезать
+                             -- целиком: на 194px она обрезалась до класса
 local ICON = 18
-local ROW_STEP = 22
+local ROW_H = 24
+local LEFT_SLOTS = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }
+local RIGHT_SLOTS = { 15, 11, 12, 13, 14, 16, 17, 18, 19 }
 local MAX_SRC = 3            -- сколько строк источника показывать
 local FAV_LIST_MAX = 9       -- строк на раздел в окне «Избранное»
 
@@ -344,7 +350,10 @@ local function Build()
 
     w:SetSize(W, H)
     w:SetPoint("CENTER")
-    w:SetFrameStrata("DIALOG")
+    -- Слой ВЫШЕ окна списка: оно тоже DIALOG, но с уровнем 300, поэтому одной
+    -- страты DIALOG не хватало — карточка открывалась ПОД списком.
+    w:SetFrameStrata("FULLSCREEN_DIALOG")
+    if w.SetFrameLevel then pcall(w.SetFrameLevel, w, 400) end
     w:EnableMouse(true)
     w:SetMovable(true)
     w:RegisterForDrag("LeftButton")
@@ -353,8 +362,8 @@ local function Build()
     w:SetScript("OnHide", function() shownRec = nil end)
     if type(UISpecialFrames) == "table" then
         local present = false
-        for _, name in ipairs(UISpecialFrames) do
-            if name == "NearbySpyCardWindow" then present = true; break end
+        for _, nm in ipairs(UISpecialFrames) do
+            if nm == "NearbySpyCardWindow" then present = true; break end
         end
         if not present then table.insert(UISpecialFrames, "NearbySpyCardWindow") end
     end
@@ -362,45 +371,51 @@ local function Build()
     local host = w.Inset or w
     content = host
     line = {}
+    rowIcon, rowFs, rowBtn = {}, {}, {}
+
+    -- ── Центр: сам игрок ────────────────────────────────────────────────────
     local defs = {
-        { key = "name", big = "large", y = -6 },
-        { key = "sub", y = -30 },
-        { key = "sub2", y = -50 },
-        { key = "sub3", y = -70 },
-        { key = "sub4", y = -90 },
-        { key = "sub5", y = -110 },
+        { key = "name", big = "large", y = -14 },
+        { key = "sub", y = -40 },
+        { key = "sub2", y = -60 },
+        { key = "sub3", y = -80 },
+        { key = "sub4", y = -100 },
+        { key = "sub5", y = -120 },
     }
     for _, d in ipairs(defs) do
         local fs = NewLine(host, d.big, 0.9, 0.86, 0.78)
-        fs:SetPoint("TOPLEFT", 12, d.y)
-        fs:SetWidth(W - 40)
+        fs:SetPoint("TOPLEFT", CENTER_X, d.y)
+        fs:SetWidth(CENTER_W)
         line[d.key] = fs
     end
     line.gear = NewLine(host, "large", 1, 0.82, 0.2)
-    line.gear:SetPoint("TOPLEFT", 12, -142)
-    line.gear:SetWidth(W - 40)
+    line.gear:SetPoint("TOPLEFT", CENTER_X, -152)
+    line.gear:SetWidth(CENTER_W)
     line.gearNote = NewLine(host, "small", 0.62, 0.58, 0.5)
-    line.gearNote:SetPoint("TOPLEFT", 12, -162)
-    line.gearNote:SetWidth(W - 40)
+    line.gearNote:SetPoint("TOPLEFT", CENTER_X, -172)
+    line.gearNote:SetWidth(CENTER_W)
+    line.gearWhen = NewLine(host, "small", 0.55, 0.56, 0.48)
+    line.gearWhen:SetPoint("TOPLEFT", CENTER_X, -188)
+    line.gearWhen:SetWidth(CENTER_W)
+    line.build = NewLine(host, "small", 0.55, 0.6, 0.55)
+    line.build:SetPoint("TOPLEFT", CENTER_X, -212)
+    line.build:SetWidth(CENTER_W)
 
-    local top = -182
-    for i = 1, ITEM_MAX do
-        local col = (i - 1) % ITEM_COLS
-        local rowIdx = math.floor((i - 1) / ITEM_COLS)
-        local x = 12 + col * COL_W
-        local yy = top - rowIdx * ROW_STEP
+    -- ── Боковые колонки вещей ───────────────────────────────────────────────
+    -- Строка = иконка + название, поверх ячейки лежит кнопка: текстура мышь не
+    -- ловит, а нужны и наведение (источник предмета), и клик (избранное).
+    local function SideRow(slot, x, y)
         local icon = host:CreateTexture(nil, "ARTWORK")
         icon:SetSize(ICON, ICON)
-        icon:SetPoint("TOPLEFT", x, yy)
+        icon:SetPoint("TOPLEFT", x, y)
         icon:Hide()
         local fs = NewLine(host, "small", 0.86, 0.84, 0.78)
         fs:SetPoint("LEFT", icon, "RIGHT", 5, 0)
-        fs:SetWidth(COL_W - ICON - 14)
+        fs:SetWidth(SIDE_W - ICON - 12)
         fs:SetText("")
-        -- Кнопка на всю ячейку: текстура мышь не ловит, а наведение и клик нужны.
         local btn = CreateFrame("Button", nil, host)
-        btn:SetSize(COL_W - 10, ROW_STEP - 2)
-        btn:SetPoint("TOPLEFT", x, yy + 1)
+        btn:SetSize(SIDE_W, ROW_H - 2)
+        btn:SetPoint("TOPLEFT", x, y + 1)
         btn:SetScript("OnEnter", function(self)
             if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID) end
         end)
@@ -413,15 +428,13 @@ local function Build()
             CARD.Refresh()
             CARD.ShowItemTooltip(self, DB(), self.itemID)
         end)
-        rowIcon[i], rowFs[i], rowBtn[i] = icon, fs, btn
+        rowIcon[slot], rowFs[slot], rowBtn[slot] = icon, fs, btn
     end
+    local top = -14
+    for i, slot in ipairs(LEFT_SLOTS) do SideRow(slot, LEFT_X, top - (i - 1) * ROW_H) end
+    for i, slot in ipairs(RIGHT_SLOTS) do SideRow(slot, RIGHT_X, top - (i - 1) * ROW_H) end
 
-    line.build = NewLine(host, "small", 0.55, 0.6, 0.55)
-    line.build:SetPoint("BOTTOMLEFT", 12, 14)
-    line.build:SetWidth(W - 40)
-
-    -- Звезда «этот игрок в избранном». Кнопка, потому что текстура и подпись
-    -- кликов не ловят.
+    -- Звезда «этот игрок в избранном» — у заголовка окна.
     local star = CreateFrame("Button", nil, host)
     star:SetSize(26, 26)
     star:SetPoint("TOPRIGHT", -30, 2)
@@ -450,8 +463,6 @@ local function Build()
     return w
 end
 
--- Заполнение карточки записью игрока: отдельной функцией, чтобы повторная
--- отрисовка не пересоздавала окно.
 local function Fill(rec)
     local db = DB()
     local name = tostring(rec.name or "?")
@@ -460,71 +471,73 @@ local function Fill(rec)
         line.star.label:SetText(CARD.IsFavPlayer(db, rec) and "\226\152\133" or "\226\152\134")
     end
     local r, g, b = ClassColor(rec.class)
-    line.name:SetText(name)
+    line.name:SetText(Fit(line.name, name, CENTER_W))
     line.name:SetTextColor(r, g, b)
-    line.sub:SetText(ClassLine(rec))
+    line.sub:SetText(Fit(line.sub, ClassLine(rec), CENTER_W))
 
     local rp = {}
-    if rec.race and rec.race ~= "" then rp[#rp + 1] = L("CARD_RACE") .. ": " .. tostring(rec.race) end
-    if rec.realm and rec.realm ~= "" and rec.realm ~= "?" then
-        rp[#rp + 1] = L("UI_REALM") .. ": " .. tostring(rec.realm)
-    end
-    line.sub2:SetText(table.concat(rp, "  ·  "))
-    line.sub3:SetText(ZoneLine(rec))
+    if rec.race and rec.race ~= "" then rp[#rp + 1] = tostring(rec.race) end
+    if rec.realm and rec.realm ~= "" and rec.realm ~= "?" then rp[#rp + 1] = tostring(rec.realm) end
+    line.sub2:SetText(Fit(line.sub2, table.concat(rp, "  ·  "), CENTER_W))
+    line.sub3:SetText(Fit(line.sub3, ZoneLine(rec), CENTER_W))
 
     local ls = tonumber(rec.lastSeen) or 0
     local pa = tonumber(rec.peerAt) or 0
-    local contact = (ls > 0 and When(ls)) or (pa > 0 and (When(pa) .. " (" .. L("UI_PEER") .. ")")) or "?"
-    line.sub4:SetText(L("UI_FIRST") .. ": " .. When(rec.firstSeen) .. "  ·  " .. L("UI_CONTACT") .. ": " .. contact)
-    line.sub5:SetText(L("UI_ENCOUNTERS") .. ": " .. tostring(rec.count or 1)
-        .. "  ·  " .. L("UI_SOURCE") .. ": " .. tostring(rec.source or "?"))
+    local contact = (ls > 0 and When(ls)) or (pa > 0 and When(pa)) or "?"
+    line.sub4:SetText(Fit(line.sub4, L("UI_CONTACT") .. ": " .. contact, CENTER_W))
+    line.sub5:SetText(Fit(line.sub5, L("UI_ENCOUNTERS") .. ": " .. tostring(rec.count or 1)
+        .. "  ·  " .. L("UI_SOURCE") .. ": " .. tostring(rec.source or "?"), CENTER_W))
 
-    -- ── Экипировка ──────────────────────────────────────────────────────────
+    -- ── Экипировка по слотам ────────────────────────────────────────────────
     local gear = type(rec.gear) == "table" and rec.gear or nil
-    local items = {}
+    local bySlot, found = {}, 0
     if gear and type(gear.ids) == "string" then
-        for _slot, id in gear.ids:gmatch("(%d+):(%d+)") do
-            items[#items + 1] = tonumber(id)
+        for slot, id in gear.ids:gmatch("(%d+):(%d+)") do
+            bySlot[tonumber(slot)] = tonumber(id)
+            found = found + 1
         end
     end
 
-    line.gear:SetText(L("CARD_GEAR"))
-    if #items == 0 then
-        line.gearNote:SetText(L("CARD_GEAR_NONE"))
-        for i = 1, ITEM_MAX do
-            rowIcon[i]:Hide()
-            rowFs[i]:SetText("")
-            rowBtn[i].itemID = nil
+    local function PaintSlot(slot)
+        local icon, fs, btn = rowIcon[slot], rowFs[slot], rowBtn[slot]
+        if not (icon and fs and btn) then return end
+        local id = bySlot[slot]
+        if id then
+            local tex = ItemTexture(id)
+            if tex then
+                icon:SetTexture(tex)
+            else
+                icon:SetColorTexture(0.2, 0.16, 0.1, 1)
+            end
+            icon:Show()
+            local nm = ItemName(db, id) or L("CARD_ITEM"):format(id)
+            if CARD.IsFavItem(db, id) then nm = "\226\152\133 " .. nm end
+            fs:SetText(Fit(fs, nm, SIDE_W - ICON - 12))
+            btn.itemID = id
+        else
+            icon:Hide()
+            fs:SetText("")
+            btn.itemID = nil
         end
+    end
+    for _, slot in ipairs(LEFT_SLOTS) do PaintSlot(slot) end
+    for _, slot in ipairs(RIGHT_SLOTS) do PaintSlot(slot) end
+
+    -- Шапка всегда называет блок; цифры идут отдельными строками, иначе Fit
+    -- обрезал «снимок ...» у длинного текста.
+    line.gear:SetText(L("CARD_GEAR"))
+    if found == 0 then
+        line.gearNote:SetText(Fit(line.gearNote, L("CARD_GEAR_NONE"), CENTER_W))
+        line.gearWhen:SetText("")
     else
         local ilvl = tonumber(gear.ilvl) or 0
-        if ilvl > 0 then
-            line.gear:SetText(L("CARD_GEAR") .. "  ·  " .. L("CARD_ILVL"):format(ilvl))
-        end
-        local note = L("CARD_SLOTS"):format(#items)
+        local note = L("CARD_SLOTS"):format(found)
+        if ilvl > 0 then note = L("CARD_ILVL"):format(ilvl) .. "  ·  " .. note end
+        line.gearNote:SetText(Fit(line.gearNote, note, CENTER_W))
         if (tonumber(gear.at) or 0) > 0 then
-            note = note .. "  ·  " .. L("CARD_SNAPSHOT"):format(When(gear.at))
-        end
-        line.gearNote:SetText(note)
-        for i = 1, ITEM_MAX do
-            local id = items[i]
-            if id then
-                local tex = ItemTexture(id)
-                if tex then
-                    rowIcon[i]:SetTexture(tex)
-                else
-                    rowIcon[i]:SetColorTexture(0.2, 0.16, 0.1, 1)
-                end
-                rowIcon[i]:Show()
-                local nm = ItemName(db, id) or L("CARD_ITEM"):format(id)
-                if CARD.IsFavItem(db, id) then nm = "\226\152\133 " .. nm end
-                rowFs[i]:SetText(Fit(rowFs[i], nm, COL_W - ICON - 14))
-                rowBtn[i].itemID = id
-            else
-                rowIcon[i]:Hide()
-                rowFs[i]:SetText("")
-                rowBtn[i].itemID = nil
-            end
+            line.gearWhen:SetText(Fit(line.gearWhen, L("CARD_SNAPSHOT"):format(When(gear.at)), CENTER_W))
+        else
+            line.gearWhen:SetText("")
         end
     end
 
@@ -535,7 +548,7 @@ local function Fill(rec)
         tail[#tail + 1] = L("CARD_BUILD_NO")
     end
     tail[#tail + 1] = L("CARD_HINT")
-    line.build:SetText(table.concat(tail, "  ·  "))
+    line.build:SetText(Fit(line.build, table.concat(tail, "  ·  "), CENTER_W))
 
     shownRec = rec
     win:Show()
