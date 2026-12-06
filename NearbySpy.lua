@@ -5889,6 +5889,7 @@ function NspPruneDebug(db)
         -- world data (vendors, fish, guild roster) and zone dictionary
         vendorsDropped = true, fishDropped = true, guildAdded = true,
         dropsDropped = true, craftsScanned = true,
+        cardOpens = true, cardCloses = true,
         guildOnline = true, guildSeen = true, zoneMap = true,
         itemNamesRun = true, itemStatsKeys = true, scanErr = true,
         -- one-time migrations and their counters

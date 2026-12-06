@@ -58,6 +58,10 @@ local function Texture()
     t.SetPoint = function() end
     t.SetAllPoints = function() end
     t.SetTexture = function(self, tex) self.__tex = tex end
+    t.SetTexCoord = function(self, a, b, c, d) self.__tc = { a, b, c, d } end
+    t.SetAtlas = function(self, atlas) self.atlas = atlas; return true end
+    t.SetAlpha = function(self, v) self.__alpha = v end
+    t.SetVertexColor = function(self, r, g, b, a) self.__vcol = { r, g, b, a } end
     t.SetColorTexture = function() end
     t.Show = function(self) self.__shown = true end
     t.Hide = function(self) self.__shown = false end

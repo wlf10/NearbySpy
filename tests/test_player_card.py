@@ -56,6 +56,10 @@ local function Texture()
     t.SetPoint = function(self, ...) self.__point = { ... } end
     t.SetAllPoints = function() end
     t.SetTexture = function(self, tex) self.__tex = tex end
+    t.SetTexCoord = function(self, a, b, c, d) self.__tc = { a, b, c, d } end
+    t.SetAtlas = function(self, atlas) self.atlas = atlas; return true end
+    t.SetAlpha = function(self, v) self.__alpha = v end
+    t.SetVertexColor = function(self, r, g, b, a) self.__vcol = { r, g, b, a } end
     t.SetColorTexture = function(self, ...) self.__colored = true end
     t.Show = function(self) self.__shown = true end
     t.Hide = function(self) self.__shown = false end
@@ -196,8 +200,11 @@ TestRecUng = { name = "Новый", level = 3, class = "MAGE", count = 1, source
         self.assertTrue(self.has("CARD_BUILD_NO"), "билда нет, а карточка обещает")
 
     def test_long_item_name_is_truncated_not_blanked(self):
+        # Ширина колонки изменилась (место под звезду избранного), поэтому
+        # проверяем САМО поведение: строка осталась, начинается с начала имени и
+        # заканчивается многоточием. Точный отрезок зависит от шрифта.
         self.open()
-        long_names = [t for t in self.texts() if "Длинный меч" in t]
+        long_names = [t for t in self.texts() if t.startswith("Длин") or "Длинный" in t]
         self.assertTrue(long_names, "длинное имя предмета потерялось целиком")
         self.assertTrue(any(t.endswith("...") for t in long_names),
                         "длинное имя не обрезано: %r" % (long_names,))
@@ -313,6 +320,82 @@ class PaperdollLayoutTests(CardHarness):
         icons = self.icons_at(left_x) + self.icons_at(right_x)
         self.assertEqual(19, len(icons), "слотов в карточке не 19")
         self.assertTrue(all(not i["__shown"] for i in icons), "пустые слоты показаны")
+
+
+class StarGlyphTests(CardHarness):
+    """Звезда — текстура клиента: в клиентском шрифте нет глифов U+2605/2606."""
+
+    def test_no_star_glyphs_anywhere_in_the_card(self):
+        src = CARD_FILE.read_text(encoding="utf-8")
+        for bad, name in ((chr(0x2605), "U+2605"), (chr(0x2606), "U+2606")):
+            self.assertNotIn(bad, src, "%s в исходнике: шрифт его не рисует" % name)
+
+    def tex(self):
+        self.lua.execute("T = CreateFrame('Button'):CreateTexture(nil, 'ARTWORK')")
+        return self.lua.eval("T")
+
+    def test_falls_back_to_the_reputation_star_file(self):
+        tex = self.tex()
+        self.lua.eval("NSP_CARD.StarTexture(T, true)")
+        self.assertEqual("Interface\\Common\\ReputationStar", tex["__tex"],
+                         "фолбэк-текстура звезды не та")
+        self.assertEqual((0, 0.5, 0, 0.5), tuple(tex["__tc"][i] for i in (1, 2, 3, 4)),
+                         "у «включённой» звезды не тот квадрант листа")
+        self.lua.eval("NSP_CARD.StarTexture(T, false)")
+        self.assertEqual((0.5, 1, 0, 0.5), tuple(tex["__tc"][i] for i in (1, 2, 3, 4)),
+                         "у «выключенной» звезды не тот квадрант листа")
+
+    def test_uses_the_client_atlas_when_available(self):
+        tex = self.tex()
+        self.lua.execute("""
+C_Texture = { GetAtlasInfo = function(a) return { width = 16, height = 16 } end }
+""")
+        self.lua.eval("NSP_CARD.StarTexture(T, true)")
+        self.assertEqual("auctionhouse-icon-favorite", tex["atlas"], "атлас звезды не применился")
+
+
+class CloseTests(CardHarness):
+    """Окно обязано закрываться, и закрытие не должно отменяться тем же кликом."""
+
+    def test_close_button_gets_an_explicit_handler(self):
+        src = CARD_FILE.read_text(encoding="utf-8")
+        self.assertTrue('CloseButton, "OnClick"' in src,
+                        "крестик не перехвачен: закрытие зависит от шаблона")
+        self.assertTrue("CARD.Close()" in src, "нет явного закрытия")
+
+    def test_star_does_not_overlap_the_close_button(self):
+        src = CARD_FILE.read_text(encoding="utf-8")
+        m = re.search(r'star:SetPoint\("TOPRIGHT", -(\d+),', src)
+        self.assertIsNotNone(m, "позиция звезды не найдена")
+        star_x = int(m.group(1))
+        # крестик шаблона: TOPRIGHT(-6) шириной 32 → его левый край на -38
+        self.assertGreaterEqual(star_x, 6 + 32,
+                                "звезда лежит поверх крестика — клик по «X» уходит в неё")
+
+    def test_click_right_after_close_does_not_reopen(self):
+        self.lua.execute("""
+NOW = 100
+function GetTime() return NOW end
+""")
+        self.assertTrue(self.lua.eval("NSP_CARD.Open(TestRec)"), "первое открытие не удалось")
+        self.lua.eval("NSP_CARD.Close()")
+        self.assertFalse(self.lua.eval("NSP_CARD.Open(TestRec)"),
+                         "карточка открылась тем же кликом, что её закрыл")
+        self.lua.execute("NOW = 101")
+        self.assertTrue(self.lua.eval("NSP_CARD.Open(TestRec)"),
+                        "после паузы карточка не открывается")
+
+    def test_open_and_close_are_counted_for_diagnostics(self):
+        self.lua.execute("""
+NOW = 200
+function GetTime() return NOW end
+TestDB = { debug = {} }
+NSP_CARD.GetDB = function() return TestDB end
+""")
+        self.lua.eval("NSP_CARD.Open(TestRec)")
+        self.lua.eval("NSP_CARD.Close()")
+        self.assertEqual(1, self.lua.eval("TestDB.debug.cardCloses"),
+                         "закрытие не сосчитано — диагностику будет нечем читать")
 
 
 class CardStackingTests(unittest.TestCase):

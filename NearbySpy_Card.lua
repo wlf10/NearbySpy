@@ -34,11 +34,12 @@ local MAX_SRC = 3            -- сколько строк источника п�
 local FAV_LIST_MAX = 9       -- строк на раздел в окне «Избранное»
 
 local win, content
-local rowFs, rowIcon, rowBtn = {}, {}, {}
+local rowFs, rowIcon, rowBtn, rowStar = {}, {}, {}, {}
 local line                       -- FontString'ы карточки по ключам
 local shownRec
 local favWin, favLine = nil, {}
 local favItemRows                -- строки предметов в окне избранного (пул)
+local lastCloseAt = 0            -- время последнего закрытия (дебаунс)
 
 local function L(key)
     if type(CARD.L) == "function" then
@@ -187,6 +188,65 @@ function CARD.SourceLines(db, id)
 end
 
 -- Локализация и хелперы приходят из главного чанка инъекцией (PLAYER_LOGIN).
+-- Звезда «избранное» — ТЕКСТУРОЙ, а не символом: в клиентском шрифте нет
+-- глифов U+2605/U+2606, и вместо звезды рисовался квадрат (жалоба владельца).
+-- Цепочка снята с Mastercraft, который работает на этом же клиенте: сначала
+-- атлас аукциона, иначе файл `Interface\Common\ReputationStar`, где четыре
+-- состояния лежат в квадрантах листа (он — левый верхний, выкл — правый
+-- верхний).
+local STAR_ATLAS_ON, STAR_ATLAS_OFF = "auctionhouse-icon-favorite", "auctionhouse-icon-favorite-off"
+
+function CARD.StarTexture(tex, on)
+    if not tex then return false end
+    local atlas = on and STAR_ATLAS_ON or STAR_ATLAS_OFF
+    local drawn = false
+    local ct = rawget(_G, "C_Texture")
+    if tex.SetAtlas and type(ct) == "table" and type(ct.GetAtlasInfo) == "function" then
+        local okInfo, info = pcall(ct.GetAtlasInfo, atlas)
+        if okInfo and info then
+            local okSet, res = pcall(tex.SetAtlas, tex, atlas, false)
+            drawn = okSet and res ~= false
+        end
+    end
+    if not drawn then
+        pcall(tex.SetTexture, tex, "Interface\\Common\\ReputationStar")
+        if on then
+            pcall(tex.SetTexCoord, tex, 0, 0.5, 0, 0.5)
+        else
+            pcall(tex.SetTexCoord, tex, 0.5, 1, 0, 0.5)
+        end
+    end
+    if tex.SetVertexColor then pcall(tex.SetVertexColor, tex, 1, 1, 1, on and 1 or 0.6) end
+    if tex.SetAlpha then pcall(tex.SetAlpha, tex, on and 1 or 0.6) end
+    return true
+end
+
+local function Now()
+    if type(GetTime) == "function" then
+        local ok, t = pcall(GetTime)
+        if ok and type(t) == "number" then return t end
+    end
+    return 0
+end
+
+-- Счётчики открытия/закрытия пишутся ЛИТЕРАЛЬНЫМИ ключами: тест
+-- tests/test_debug_prune.py грепает `debug.<key>` по исходникам, чтобы белый
+-- список prune не расходился с кодом. Динамический `db.debug[name]` он не
+-- видит — и решает, что ключи в белом списке мёртвые.
+local function CountOpen()
+    local db = DB()
+    if type(db) ~= "table" then return end
+    if type(db.debug) ~= "table" then db.debug = {} end
+    db.debug.cardOpens = (tonumber(db.debug.cardOpens) or 0) + 1
+end
+
+local function CountClose()
+    local db = DB()
+    if type(db) ~= "table" then return end
+    if type(db.debug) ~= "table" then db.debug = {} end
+    db.debug.cardCloses = (tonumber(db.debug.cardCloses) or 0) + 1
+end
+
 local function ClassColor(classFile)
     if type(CARD.ClassColor) == "function" then
         local ok, r, g, b = pcall(CARD.ClassColor, classFile)
@@ -371,7 +431,7 @@ local function Build()
     local host = w.Inset or w
     content = host
     line = {}
-    rowIcon, rowFs, rowBtn = {}, {}, {}
+    rowIcon, rowFs, rowBtn, rowStar = {}, {}, {}, {}
 
     -- ── Центр: сам игрок ────────────────────────────────────────────────────
     local defs = {
@@ -428,6 +488,12 @@ local function Build()
             CARD.Refresh()
             CARD.ShowItemTooltip(self, DB(), self.itemID)
         end)
+        -- Метка избранного — своя маленькая текстура у правого края колонки.
+        local st = host:CreateTexture(nil, "ARTWORK")
+        st:SetSize(12, 12)
+        st:SetPoint("TOPLEFT", x + SIDE_W - 14, y + 3)
+        st:Hide()
+        rowStar[slot] = st
         rowIcon[slot], rowFs[slot], rowBtn[slot] = icon, fs, btn
     end
     local top = -14
@@ -436,15 +502,18 @@ local function Build()
 
     -- Звезда «этот игрок в избранном» — у заголовка окна.
     local star = CreateFrame("Button", nil, host)
-    star:SetSize(26, 26)
-    star:SetPoint("TOPRIGHT", -30, 2)
-    star.label = NewLine(star, "large", 1, 0.82, 0.2)
-    star.label:SetPoint("CENTER")
-    star.label:SetText("\226\152\134")
+    star:SetSize(22, 22)
+    -- Правее крестика: крестик занимает TOPRIGHT(-6) шириной 32, то есть до -38,
+    -- и раньше звезда лежала поверх него — клик по левой половине «X» уходил в
+    -- звезду, и окно выглядело незакрывающимся.
+    star:SetPoint("TOPRIGHT", -60, 3)
+    star.tex = star:CreateTexture(nil, "ARTWORK")
+    star.tex:SetAllPoints()
+    CARD.StarTexture(star.tex, false)
     star:SetScript("OnClick", function(self)
         if not shownRec then return end
         local on = CARD.ToggleFavPlayer(DB(), shownRec)
-        self.label:SetText(on and "\226\152\133" or "\226\152\134")
+        CARD.StarTexture(self.tex, on)
         CARD.Refresh()
     end)
     star:SetScript("OnEnter", function(self)
@@ -459,6 +528,14 @@ local function Build()
     end)
     line.star = star
 
+    -- Крестик шаблона может звать HideUIPanel (он требует зарегистрированной
+    -- панели) или не иметь обработчика вовсе — вешаем свой: кнопка обязана
+    -- закрывать окно безусловно. Жалоба «окно не закрывается» пришла именно
+    -- после смены слоя, поэтому закрытие больше не зависит от шаблона.
+    if w.CloseButton and w.CloseButton.SetScript then
+        pcall(w.CloseButton.SetScript, w.CloseButton, "OnClick", function() CARD.Close() end)
+    end
+
     win = w
     return w
 end
@@ -467,8 +544,8 @@ local function Fill(rec)
     local db = DB()
     local name = tostring(rec.name or "?")
     if win.TitleText then win.TitleText:SetText(L("CARD_TITLE")) end
-    if line.star and line.star.label then
-        line.star.label:SetText(CARD.IsFavPlayer(db, rec) and "\226\152\133" or "\226\152\134")
+    if line.star and line.star.tex then
+        CARD.StarTexture(line.star.tex, CARD.IsFavPlayer(db, rec))
     end
     local r, g, b = ClassColor(rec.class)
     line.name:SetText(Fit(line.name, name, CENTER_W))
@@ -511,13 +588,22 @@ local function Fill(rec)
             end
             icon:Show()
             local nm = ItemName(db, id) or L("CARD_ITEM"):format(id)
-            if CARD.IsFavItem(db, id) then nm = "\226\152\133 " .. nm end
-            fs:SetText(Fit(fs, nm, SIDE_W - ICON - 12))
+            fs:SetText(Fit(fs, nm, SIDE_W - ICON - 26))
             btn.itemID = id
+            local st = rowStar[slot]
+            if st then
+                if CARD.IsFavItem(db, id) then
+                    CARD.StarTexture(st, true)
+                    st:Show()
+                else
+                    st:Hide()
+                end
+            end
         else
             icon:Hide()
             fs:SetText("")
             btn.itemID = nil
+            if rowStar[slot] then rowStar[slot]:Hide() end
         end
     end
     for _, slot in ipairs(LEFT_SLOTS) do PaintSlot(slot) end
@@ -706,7 +792,7 @@ local function FillFavorites()
                 if ls > 0 then bits[#bits + 1] = L("UI_CONTACT") .. ": " .. When(ls) end
                 if #bits > 0 then tail = "  ·  " .. table.concat(bits, " · ") end
             end
-            row.label:SetText(Fit(row.label, "\226\152\133 " .. name .. tail, W - 60))
+            row.label:SetText(Fit(row.label, name .. tail, W - 60))
             row.itemID = nil
             row:Show()
         else
@@ -731,7 +817,7 @@ local function FillFavorites()
             local nm = (id and ItemName(db, id)) or ("?" .. tostring(entry.key))
             local src = id and CARD.SourceLines(db, id) or {}
             local tail = (#src > 0) and ("  ·  " .. src[1]) or ("  ·  " .. L("SRC_UNKNOWN_SHORT"))
-            row.label:SetText(Fit(row.label, "\226\152\133 " .. nm .. tail, W - 80))
+            row.label:SetText(Fit(row.label, nm .. tail, W - 80))
             row:Show()
         else
             row.itemID = nil
@@ -772,6 +858,11 @@ end
 
 function CARD.Open(rec)
     if type(rec) ~= "table" then return false end
+    -- Только что закрыли — этот же клик не должен открыть карточку заново
+    -- (клик по крестику проходит и по строке под ним, и окно «не закрывалось»).
+    local now = Now()
+    if lastCloseAt > 0 and now > 0 and (now - lastCloseAt) < 0.25 then return false end
+    CountOpen()
     if not win then
         local ok, err = pcall(Build)
         if not ok then
@@ -792,6 +883,8 @@ function CARD.IsShown()
 end
 
 function CARD.Close()
+    lastCloseAt = Now()
+    CountClose()
     if win then win:Hide() end
 end
 
