@@ -24,7 +24,7 @@ local CARD = NSP_CARD
 -- Слева — сам игрок (3D-модель) в окружении своих вещей, справа — колонка
 -- описания. Так просил владелец: «слева игрок с вещами, справа в столбец
 -- описание его».
-local W, H = 780, 430
+local W, H = 780, 450
 -- Пустой слот в клиенте рисует бледный силуэт типа предмета. Текстуру отдаёт
 -- САМ клиент: GetInventorySlotInfo(<ИМЯ СЛОТА>) вторым возвратом. Имена и способ
 -- сняты с Mastercraft, который работает на этом же клиенте.
@@ -65,6 +65,11 @@ local MODEL_X, MODEL_W = 62, 300   -- 3D-модель между колонка�
 local MODEL_H = 320
 local RIGHT_X = 374          -- правая колонка слотов
 local DESC_X, DESC_W = 436, 330    -- колонка описания справа
+-- Отступы от верхней кромки врезки. Владелец дважды просил опустить блоки:
+-- на нуле они наезжали на рамку окна и заголовок.
+local CELL_TOP = -26          -- первая ячейка слотов
+local MODEL_TOP = -26         -- 3D-модель
+local DESC_TOP = -46          -- первая строка описания
 local ROW_H = CELL_STEP
 -- Сетка как в окне персонажа клиента (по скриншотам владельца): 8 ячеек
 -- слева, 8 справа и 3 внизу — оружие в руках и дальний бой.
@@ -512,7 +517,7 @@ local function Build()
     local okModel, mdl = pcall(CreateFrame, "DressUpModel", "NearbySpyCardModel", host)
     if okModel and mdl then
         mdl:SetSize(MODEL_W, MODEL_H)
-        mdl:SetPoint("TOPLEFT", host, "TOPLEFT", MODEL_X, -14)
+        mdl:SetPoint("TOPLEFT", host, "TOPLEFT", MODEL_X, MODEL_TOP)
         mdl.rot = 0.6
         if mdl.SetCamDistanceScale then pcall(mdl.SetCamDistanceScale, mdl, 1.15) end
         pcall(mdl.SetRotation, mdl, mdl.rot)
@@ -525,9 +530,7 @@ local function Build()
     end
 
     -- ── Колонка описания справа ────────────────────────────────────────────
-    -- Отступ от верхней кромки врезки: на -14 первая строка наезжала на рамку
-    -- окна и заголовок (жалоба владельца).
-    local TOP = -32
+    local TOP = DESC_TOP
     local defs = {
         { key = "name", big = "large", y = TOP },
         { key = "sub", y = TOP - 26 },
@@ -620,7 +623,7 @@ local function Build()
     -- Нижний ряд: оружие в руках, дальний бой и накидка — по центру под моделью.
     local bottomW = #BOTTOM_SLOTS * CELL_STEP - (CELL_STEP - CELL)
     local bottomX = MODEL_X + math.floor((MODEL_W - bottomW) / 2)
-    local bottomY = -(MODEL_H + 18)
+    local bottomY = MODEL_TOP - MODEL_H - 8
     for i, slot in ipairs(BOTTOM_SLOTS) do
         SlotCell(slot, bottomX + (i - 1) * CELL_STEP, bottomY)
     end
@@ -772,7 +775,11 @@ local function Fill(rec)
 
     line.gear:SetText(L("CARD_GEAR"))
     if found == 0 then
-        line.gearNote:SetText(Fit(line.gearNote, L("CARD_GEAR_NONE"), DESC_W))
+        -- Две РАЗНЫЕ причины пустоты, и путать их нельзя: свою запись аддон
+        -- снимет сам при следующей встрече, а экипировку peer-записи присылают
+        -- только те, кто осматривал этого игрока инспектом.
+        local isPeer = (rec.source == "peer") or ((tonumber(rec.peerAt) or 0) > 0)
+        line.gearNote:SetText(Fit(line.gearNote, L(isPeer and "CARD_GEAR_NONE_PEER" or "CARD_GEAR_NONE"), DESC_W))
         line.gearWhen:SetText("")
     else
         local ilvl = tonumber(gear.ilvl) or 0

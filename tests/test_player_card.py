@@ -211,6 +211,19 @@ TestRecUng = { name = "Новый", level = 3, class = "MAGE", count = 1, source
                 ids.add(f["itemID"])
         self.assertIn(999999, ids, "предмет без имени потерялся: у ячейки нет id")
 
+    def test_peer_record_explains_a_different_reason(self):
+        # своя запись — «снимет при следующей встрече»; peer — «никто не осматривал»
+        self.lua.execute("""
+TestRecPeer = { name = "Чужой", level = 60, class = "MAGE", count = 1,
+                source = "peer", peerAt = 1794300000 }
+""")
+        self.open("TestRecPeer")
+        self.assertTrue(self.has("CARD_GEAR_NONE_PEER"),
+                        "для peer-записи не сказано, почему вещей нет")
+        self.open("TestRecNoGear")
+        self.assertTrue(self.has("CARD_GEAR_NONE"),
+                        "для своей записи пропала прежняя подпись")
+
     def test_missing_snapshot_is_stated_explicitly(self):
         self.open("TestRecNoGear")
         self.assertTrue(self.has("CARD_GEAR_NONE"),
@@ -379,10 +392,14 @@ class PaperdollLayoutTests(CardHarness):
     def test_description_does_not_touch_the_top_edge(self):
         # Первая строка описания наезжала на верхнюю рамку окна (жалоба владельца)
         src = CARD_FILE.read_text(encoding="utf-8")
-        m = re.search(r"local TOP = -(\d+)", src)
+        m = re.search(r"local DESC_TOP = -(\d+)", src)
         self.assertIsNotNone(m, "отступ колонки описания не найден")
-        self.assertGreaterEqual(int(m.group(1)), 24,
+        self.assertGreaterEqual(int(m.group(1)), 40,
                                 "описание начинается слишком высоко — налезет на рамку")
+        cell = re.search(r"local CELL_TOP = -(\d+)", src)
+        self.assertIsNotNone(cell, "отступ ячеек слотов не найден")
+        self.assertGreaterEqual(int(cell.group(1)), 20,
+                                "ячейки слотов прижаты к верхней кромке")
 
     def test_model_and_items_share_the_left_half(self):
         c = self.consts()
