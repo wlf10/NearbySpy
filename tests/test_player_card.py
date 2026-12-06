@@ -305,13 +305,44 @@ class PaperdollLayoutTests(CardHarness):
                 out.append(f)
         return out
 
+    def cells_at_y(self, y):
+        c = self.consts()
+        n = self.lua.eval("function() return #FRAMES end")()
+        out = []
+        for i in range(1, n + 1):
+            f = self.lua.eval("function(i) return FRAMES[i] end")(i)
+            pt = f["__point"]
+            if pt is not None and len(pt) >= 3 and pt[3] == y and f["__w"] == c["cell"]:
+                out.append(f)
+        return out
+
     def test_items_are_split_into_left_and_right_columns(self):
         self.open()
         c = self.consts()
         self.assertEqual(10, len(self.cells_at(c["left"])),
                          "левая колонка должна содержать 10 слотов")
-        self.assertEqual(9, len(self.cells_at(c["right"])),
-                         "правая колонка должна содержать 9 слотов")
+        self.assertEqual(5, len(self.cells_at(c["right"])),
+                         "справа остаются спина, кольца и аксессуары (5)")
+
+    def test_weapons_stand_in_a_row_below_the_model(self):
+        self.open()
+        c = self.consts()
+        model_h = int(re.search(r"local MODEL_H = (\d+)", CARD_FILE.read_text(encoding="utf-8")).group(1))
+        # нижний ряд — под моделью: 4 ячейки на одной линии
+        rows = {}
+        n = self.lua.eval("function() return #FRAMES end")()
+        for i in range(1, n + 1):
+            f = self.lua.eval("function(i) return FRAMES[i] end")(i)
+            pt = f["__point"]
+            if pt is not None and len(pt) >= 3 and f["__w"] == c["cell"] and pt[3] < -(model_h):
+                rows[pt[3]] = rows.get(pt[3], 0) + 1
+        self.assertTrue(rows, "нижнего ряда под моделью нет")
+        y, count = max(rows.items(), key=lambda kv: kv[1])
+        self.assertEqual(4, count, "в нижнем ряду должно быть 4 слота (оружие, лук, накидка)")
+        xs = sorted(f["__point"][2] for f in self.cells_at_y(y))
+        self.assertGreaterEqual(xs[0], c["model"], "ряд вылезает левее модели")
+        self.assertLessEqual(xs[-1] + c["cell"], c["model"] + c["model_size"],
+                             "ряд вылезает правее модели")
 
     def test_cells_stay_inside_the_window(self):
         c = self.consts()
@@ -348,7 +379,11 @@ class PaperdollLayoutTests(CardHarness):
         # даже пустой снимок оставляет 19 ячеек: иначе колонки прыгали бы
         self.open("TestRecNoGear")
         c = self.consts()
-        self.assertEqual(19, len(self.cells_at(c["left"])) + len(self.cells_at(c["right"])))
+        all_cells = [f for f in (
+            self.lua.eval("function(i) return FRAMES[i] end")(i)
+            for i in range(1, self.lua.eval("function() return #FRAMES end")() + 1))
+            if f["__w"] == c["cell"]]
+        self.assertEqual(19, len(all_cells), "ячеек слотов не 19")
         shown = self.lua.eval("function() local n = 0; for i = 1, #TEX_LIST do "
                               "if TEX_LIST[i].__shown then n = n + 1 end end; return n end")()
         self.assertEqual(0, shown, "без снимка иконки вещей не должны быть видны")

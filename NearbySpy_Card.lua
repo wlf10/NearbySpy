@@ -35,7 +35,11 @@ local RIGHT_X = 374          -- правая колонка слотов
 local DESC_X, DESC_W = 436, 330    -- колонка описания справа
 local ROW_H = CELL_STEP
 local LEFT_SLOTS = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }
-local RIGHT_SLOTS = { 15, 11, 12, 13, 14, 16, 17, 18, 19 }
+-- Как в рамке персонажа: справа только спина, кольца и аксессуары, а оружие,
+-- дальний бой и накидка стоят ОТДЕЛЬНЫМ РЯДОМ под моделью.
+local RIGHT_SLOTS = { 15, 11, 12, 13, 14 }
+local BOTTOM_SLOTS = { 16, 17, 18, 19 }
+local ALL_SLOTS = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 11, 12, 13, 14, 16, 17, 18, 19 }
 local MAX_SRC = 3            -- сколько строк источника показывать
 local FAV_LIST_MAX = 9       -- строк на раздел в окне «Избранное»
 
@@ -566,6 +570,13 @@ local function Build()
     local top = -16
     for i, slot in ipairs(LEFT_SLOTS) do SlotCell(slot, LEFT_X, top - (i - 1) * CELL_STEP) end
     for i, slot in ipairs(RIGHT_SLOTS) do SlotCell(slot, RIGHT_X, top - (i - 1) * CELL_STEP) end
+    -- Нижний ряд: оружие в руках, дальний бой и накидка — по центру под моделью.
+    local bottomW = #BOTTOM_SLOTS * CELL_STEP - (CELL_STEP - CELL)
+    local bottomX = MODEL_X + math.floor((MODEL_W - bottomW) / 2)
+    local bottomY = -(MODEL_H + 18)
+    for i, slot in ipairs(BOTTOM_SLOTS) do
+        SlotCell(slot, bottomX + (i - 1) * CELL_STEP, bottomY)
+    end
 
     -- Звезда «этот игрок в избранном» — у заголовка окна.
     local star = CreateFrame("Button", nil, host)
@@ -673,8 +684,7 @@ local function Fill(rec)
             btn.star:Hide()
         end
     end
-    for _, slot in ipairs(LEFT_SLOTS) do PaintSlot(slot) end
-    for _, slot in ipairs(RIGHT_SLOTS) do PaintSlot(slot) end
+    for _, slot in ipairs(ALL_SLOTS) do PaintSlot(slot) end
 
     -- Шапка всегда называет блок; цифры идут отдельными строками, иначе Fit
     -- обрезал «снимок ...» у длинного текста.
@@ -691,14 +701,7 @@ local function Fill(rec)
             pcall(model3d.SetUnit, model3d, "player", false, true)
         end
         local tried = 0
-        for _, slot in ipairs(LEFT_SLOTS) do
-            local id = bySlot[slot]
-            if id then
-                tried = tried + 1
-                pcall(model3d.TryOn, model3d, id)
-            end
-        end
-        for _, slot in ipairs(RIGHT_SLOTS) do
+        for _, slot in ipairs(ALL_SLOTS) do
             local id = bySlot[slot]
             if id then
                 tried = tried + 1
