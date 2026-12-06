@@ -132,6 +132,60 @@ NSP_INSPECT = nil
 """
 
 
+class ModelInPacketTests(unittest.TestCase):
+    """Номер модели едет в том же G7 отдельным полем с флагом 'm'."""
+
+    def setUp(self):
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        # Порядок важен: харнесс объявляет `local function D`, и код, вызванный
+        # ИМ, должен идти после — иначе `D` резолвится в nil-глобал.
+        self.lua.execute(SEND_HARNESS + "\n" + codec_block() + "\n" + gear_send_block())
+        self.g = self.lua.globals()
+
+    def payload(self, mid=None, ilvl=57, imp=IMPORT):
+        self.g["SNAP"] = self.lua.table_from({
+            "ids": TYPICAL_IDS, "ilvl": ilvl, "slots": 8,
+            "imp": imp, "mid": mid, "at": 1000,
+        })
+        self.g["DB"]["players"]["Волк-Realm"] = self.lua.table_from({
+            "name": "Волк", "realm": REALM, "level": 60, "class": "WARRIOR"})
+        return self.g["PeerQueueGear"]("Волк-Realm", self.g["SNAP"], None)
+
+    def drain(self):
+        self.g["PeerDrainGear"](self.g["DB"])
+        n = self.g["SENT"]
+        return n[1] if n and len(n) > 0 else None
+
+    def test_model_rides_with_the_gear(self):
+        self.payload(mid=940356)
+        payload = self.drain()
+        self.assertIsNotNone(payload, "пакет не ушёл")
+        fields = payload.split(";")
+        self.assertEqual("G7", fields[0])
+        self.assertIn("m", fields[5], "флаг модели не выставлен: %r" % (fields[5],))
+        self.assertEqual("940356", fields[-1], "номер модели не последним полем")
+
+    def test_packet_without_model_is_unchanged(self):
+        self.payload(mid=None)
+        payload = self.drain()
+        fields = payload.split(";")
+        self.assertNotIn("m", fields[5], "флаг модели выставлен без модели")
+        self.assertNotEqual("940356", fields[-1])
+
+    def test_model_alone_is_not_a_reason_to_send(self):
+        # пустой снимок без вещей и без билда, но с моделью — пакет имеет смысл
+        self.payload(mid=940356, ilvl=0, imp=None)
+        payload = self.drain()
+        self.assertIsNotNone(payload, "пакет с одной моделью не ушёл")
+        self.assertIn("m", payload.split(";")[5])
+
+    def test_garbage_model_is_dropped(self):
+        self.payload(mid=999999999999)
+        payload = self.drain()
+        fields = payload.split(";")
+        self.assertNotIn("m", fields[5], "мусорный номер модели попал в пакет")
+
+
 class GearCodecTests(unittest.TestCase):
     def setUp(self):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
@@ -402,13 +456,15 @@ class GearReceiveTests(unittest.TestCase):
         return key
 
     def packet(self, name="Wolfrider Alpha", ids=LONG_IDS, imp=IMPORT, at=1794300000,
-               ilvl=60, flags="gt"):
+               ilvl=60, flags="gt", mid=None):
         packed = str(self.g["TestPack"](ids, ilvl)) if ids else None
         parts = ["G7", "f", "a", name, str(at), flags]
         if packed and "g" in flags:
             parts.append(packed)
         if imp and "t" in flags:
             parts.append(imp)
+        if mid and "m" in flags:
+            parts.append(str(mid))
         return ";".join(parts)
 
     def recv(self, msg):
@@ -440,6 +496,26 @@ class GearReceiveTests(unittest.TestCase):
         self.assertEqual(TYPICAL_IDS, str(gear["ids"]))
         self.assertEqual(IMPORT, str(gear["imp"]),
                          "пакет без талантов не должен стирать известный билд")
+
+    def test_model_field_lands_in_the_snapshot(self):
+        key = self.add_player()
+        self.recv(self.packet(flags="gtm", mid=940356))
+        gear = self.g["TestDB"]["players"][key]["gear"]
+        self.assertEqual(940356, gear["mid"], "номер модели не сохранён из пакета")
+
+    def test_packet_without_model_leaves_it_as_known(self):
+        # старые клиенты поля не шлют: это не повод стирать известную модель
+        key = self.add_player()
+        self.recv(self.packet(flags="gtm", mid=940356))
+        self.recv(self.packet(ids=TYPICAL_IDS, imp=None, at=1794300100, flags="g"))
+        gear = self.g["TestDB"]["players"][key]["gear"]
+        self.assertEqual(940356, gear["mid"], "пакет без модели стёр известную")
+
+    def test_garbage_model_is_ignored(self):
+        key = self.add_player()
+        self.recv(self.packet(flags="gtm", mid=999999999999))
+        gear = self.g["TestDB"]["players"][key]["gear"]
+        self.assertIsNone(gear["mid"], "мусорный номер модели записан в базу")
 
     # --- свежесть ----------------------------------------------------------
 

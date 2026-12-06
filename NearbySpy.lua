@@ -2725,6 +2725,9 @@ function PeerQueueGear(key, snapshot, opts)
         game = db.game, at = time(), snapAt = at,
         ids = snapshot.ids, ilvl = tonumber(snapshot.ilvl) or 0,
         imp = type(snapshot.imp) == "string" and snapshot.imp or nil,
+        -- Номер файла модели (одно число): без него получатель может показать
+        -- только «примерку на себе», а не тело этого игрока.
+        mid = tonumber(snapshot.mid) or nil,
         gearFromPeer = snapshot.from and true or nil,
         -- Снапшот-ответ не имеет права обогнать свою запись о встрече: у
         -- получателя без строки он уйдёт в orphan (живой SV 22.11.2026: 68
@@ -2743,12 +2746,15 @@ end
 function PeerGearPayload(db, it)
     local gearB64 = PeerGearPack(it.ids, it.ilvl)
     local imp = it.imp
+    -- Модель: разумный диапазон fileID, чужой мусор не отправляем.
+    local mid = tonumber(it.mid)
+    if mid and (mid < 1 or mid > 16777215) then mid = nil end
     if type(imp) ~= "string" or imp == "" then imp = nil end
     -- Таланты: только символы алфавита import-строки. Чужой текст в этом поле
     -- не должен ни удлинять пакет, ни ломать разбор у получателя.
     if imp and not imp:match("^[%w+/]+$") then imp = nil end
     if imp and #imp > 64 then imp = nil end
-    if not gearB64 and not imp then return nil end
+    if not gearB64 and not imp and not mid then return nil end
 
     local game = PeerEncode("game", it.game)
     if game == PEER_CODE_UNKNOWN or game == PEER_CODE_NONE then game = it.game end
@@ -2765,18 +2771,30 @@ function PeerGearPayload(db, it)
     end
     local stamp = PeerTimeCode(it.snapAt > 0 and it.snapAt or it.at)
 
-    local function Build(withGear, withTalents)
+    -- Флаги в ПОРЯДКЕ ПОЛЕЙ: g — упакованная экипировка, t — import-строка,
+    -- m — номер модели. Старые получатели знают только g/t и лишний флаг
+    -- игнорируют, поэтому пакет остаётся совместимым: они прочитают те же поля
+    -- по своим позициям, а поле модели просто не тронут.
+    local function Build(withGear, withTalents, withMid)
         local flags = (withGear and "g" or "") .. (withTalents and "t" or "")
+            .. (withMid and "m" or "")
         local parts = {"G7", game, realm, it.name, stamp, flags}
         if withGear then parts[#parts + 1] = gearB64 end
         if withTalents then parts[#parts + 1] = imp end
+        if withMid then parts[#parts + 1] = tostring(mid) end
         return table.concat(parts, ";")
     end
-    local payload = Build(gearB64 ~= nil, imp ~= nil)
+    local payload = Build(gearB64 ~= nil, imp ~= nil, mid ~= nil)
     -- Деградация в фиксированном порядке: сначала таланты (их можно прислать
-    -- отдельным пакетом позже), потом уже вся запись не годится.
-    if #payload > PEER_PAYLOAD_MAX and imp then payload = Build(gearB64 ~= nil, false) end
-    if #payload > PEER_PAYLOAD_MAX and gearB64 then payload = Build(false, imp ~= nil) end
+    -- отдельным пакетом позже), потом номер модели (он приятный бонус, а вещи —
+    -- суть), и только затем запись не годится целиком.
+    if #payload > PEER_PAYLOAD_MAX and imp then
+        payload = Build(gearB64 ~= nil, false, mid ~= nil)
+    end
+    if #payload > PEER_PAYLOAD_MAX and mid then
+        payload = Build(gearB64 ~= nil, imp ~= nil, false)
+    end
+    if #payload > PEER_PAYLOAD_MAX and gearB64 then payload = Build(false, imp ~= nil, false) end
     if #payload > PEER_PAYLOAD_MAX then return nil end
     return payload
 end
@@ -4519,7 +4537,8 @@ function ReceivePeerGear(fields, sender)
     local flags = fields[6] or ""
     local wantGear = flags:find("g", 1, true) ~= nil
     local wantTalents = flags:find("t", 1, true) ~= nil
-    if not wantGear and not wantTalents then return Drop("no flags") end
+    local wantModel = flags:find("m", 1, true) ~= nil
+    if not wantGear and not wantTalents and not wantModel then return Drop("no flags") end
     local idx = 7
     local ids, ilvl, slots
     if wantGear then
@@ -4539,8 +4558,20 @@ function ReceivePeerGear(fields, sender)
         -- Только алфавит import-строки и разумная длина: чужой текст в этом
         -- поле не должен ни попасть в SV, ни сломать сайт.
         if type(t) == "string" and #t > 0 and #t <= 64 and t:match("^[%w+/]+$") then imp = t end
+        -- Сдвиг ОБЯЗАТЕЛЕН: раньше таланты были последним полем и индекс не
+        -- двигался; с полем модели номер читался из строки билда (tonumber →
+        -- nil) и модель молча терялась — поймано тестом.
+        idx = idx + 1
     end
-    if not ids and not imp then return end
+    -- Номер модели читается ПОСЛЕ талантов — в том же порядке, в каком отправитель
+    -- кладёт поля. Старые пакеты флага 'm' не несут, и это поле просто не
+    -- читается: совместимость в обе стороны.
+    local mid
+    if wantModel then
+        local m = tonumber(fields[idx])
+        if m and m >= 1 and m <= 16777215 then mid = m end
+    end
+    if not ids and not imp and not mid then return end
     local key = name .. "-" .. realm
     local entry = db.players and db.players[key]
     if type(entry) ~= "table" and guessedRealm then
@@ -4577,6 +4608,7 @@ function ReceivePeerGear(fields, sender)
         slots = slots or (have and have.slots) or nil,
         ilvl = ilvl or (have and have.ilvl) or nil,
         imp = imp or (have and have.imp) or nil,
+        mid = mid or (have and have.mid) or nil,
         -- Мир в пакете был пуст (баг 1.6.0) и подставлен наш: пометка остаётся в
         -- записи, чтобы на сайте и в разборе было видно, что мир не из пакета.
         realmGuessed = guessedRealm or nil,
