@@ -81,9 +81,12 @@ local function Frame()
     f.Show = function(self) self.__shown = true end
     f.Hide = function(self) self.__shown = false end
     f.IsShown = function(self) return self.__shown end
-    f.SetModel = function(self, id) self.model = id; return true end
-    f.SetUnit = function(self, unit) self.unit = unit; return true end
-    f.TryOn = function(self, id) self.tryon = self.tryon or {}; self.tryon[#self.tryon + 1] = id end
+    f.__calls = {}
+    f.SetModel = function(self, id) self.model = id; self.__calls[#self.__calls + 1] = "SetModel"; return true end
+    f.SetUnit = function(self, unit) self.unit = unit; self.__calls[#self.__calls + 1] = "SetUnit"; return true end
+    f.TryOn = function(self, id) self.__calls[#self.__calls + 1] = "TryOn"
+        self.tryon = self.tryon or {}; self.tryon[#self.tryon + 1] = id end
+    f.Undress = function(self) self.__calls[#self.__calls + 1] = "Undress" end
     f.SetRotation = function(self, r) self.rot = r end
     f.SetCamDistanceScale = function() end
     f.StartMoving = function() end
@@ -496,6 +499,24 @@ TestRecModel = { name = "Кира", level = 60, class = "MAGE", count = 1, sourc
         m = self.model()
         self.assertIsNone(m["model"], "без mid модель всё равно подставлена")
         self.assertEqual("player", m["unit"], "нет фолбэка на свою модель")
+
+    def model_calls(self, m):
+        out, i = [], 1
+        while True:
+            c = m["__calls"][i]
+            if c is None:
+                break
+            out.append(c)
+            i += 1
+        return out
+
+    def test_model_is_undressed_before_dressing_with_his_items(self):
+        # Иначе на «своём» теле видны МОИ вещи, а не вещи из карточки
+        self.open("TestRec")
+        calls = self.model_calls(self.model())
+        self.assertIn("Undress", calls, "модель не раздевают перед примеркой")
+        self.assertLess(calls.index("Undress"), calls.index("TryOn"),
+                        "TryOn идёт раньше Undress — вещи не применятся")
 
     def test_items_are_tried_on_the_model(self):
         self.open("TestRec")

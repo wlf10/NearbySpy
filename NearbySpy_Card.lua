@@ -753,6 +753,11 @@ local function Fill(rec)
             -- показываем ЕГО вещи на своём теле и честно это подписываем.
             pcall(model3d.SetUnit, model3d, "player", false, true)
         end
+        -- СНЯТЬ всё, что на модели уже надето. Без этого на «своём» теле видны
+        -- МОИ вещи, а не те, что в карточке (жалоба владельца: «показываешь
+        -- просто текущего персонажа в моей одежде»). Undress есть у DressUpModel
+        -- и чистит слоты, не трогая тело.
+        if model3d.Undress then pcall(model3d.Undress, model3d) end
         local tried = 0
         for _, slot in ipairs(ALL_SLOTS) do
             local id = bySlot[slot]
@@ -760,6 +765,18 @@ local function Fill(rec)
                 tried = tried + 1
                 pcall(model3d.TryOn, model3d, id)
             end
+        end
+        -- Вещи грузятся асинхронно: первый TryOn по незнакомому предмету может не
+        -- дать вида. Один повтор через 0.6 с, только если карточка всё ещё та же.
+        if tried > 0 and C_Timer and C_Timer.After then
+            local token = rec
+            C_Timer.After(0.6, function()
+                if not model3d or shownRec ~= token then return end
+                for _, slot in ipairs(ALL_SLOTS) do
+                    local id = bySlot[slot]
+                    if id then pcall(model3d.TryOn, model3d, id) end
+                end
+            end)
         end
         pcall(model3d.SetRotation, model3d, model3d.rot or 0.6)
         if setOk then
