@@ -319,10 +319,10 @@ class PaperdollLayoutTests(CardHarness):
     def test_items_are_split_into_left_and_right_columns(self):
         self.open()
         c = self.consts()
-        self.assertEqual(10, len(self.cells_at(c["left"])),
-                         "левая колонка должна содержать 10 слотов")
-        self.assertEqual(5, len(self.cells_at(c["right"])),
-                         "справа остаются спина, кольца и аксессуары (5)")
+        self.assertEqual(8, len(self.cells_at(c["left"])),
+                         "левая колонка должна содержать 8 слотов, как в клиенте")
+        self.assertEqual(8, len(self.cells_at(c["right"])),
+                         "правая колонка должна содержать 8 слотов, как в клиенте")
 
     def test_weapons_stand_in_a_row_below_the_model(self):
         self.open()
@@ -338,7 +338,7 @@ class PaperdollLayoutTests(CardHarness):
                 rows[pt[3]] = rows.get(pt[3], 0) + 1
         self.assertTrue(rows, "нижнего ряда под моделью нет")
         y, count = max(rows.items(), key=lambda kv: kv[1])
-        self.assertEqual(4, count, "в нижнем ряду должно быть 4 слота (оружие, лук, накидка)")
+        self.assertEqual(3, count, "в нижнем ряду должно быть 3 слота (две руки и дальний бой)")
         xs = sorted(f["__point"][2] for f in self.cells_at_y(y))
         self.assertGreaterEqual(xs[0], c["model"], "ряд вылезает левее модели")
         self.assertLessEqual(xs[-1] + c["cell"], c["model"] + c["model_size"],
