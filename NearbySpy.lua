@@ -888,6 +888,9 @@ local WORLD_LIM = {
     perVendor = 200, -- позиций на вендора
     items = 4000,    -- позиций всего
     fish = 3000,     -- строк рыбалки
+    drops = 2500,    -- предметов с записанным источником добычи
+    perDrop = 6,     -- источников на предмет
+    crafts = 3000,   -- предметов с рецептом (из открытых окон профессий)
     -- сколько позиций вендора догадывать именем через тултип (каждая
     -- отрисовка небесплатна; на практике безымянных единицы)
     nameLookup = 40,
@@ -1171,6 +1174,121 @@ function WR.CollectFishing()
         end
     end)
     if not ok then DbgErr("fishing", err) end
+end
+
+-- CollectLoot — «с кого падает»: пишем предмет -> источник при обычном луте
+-- (рыбалку не трогаем, у неё своя таблица). Серверных таблиц лута в клиенте
+-- НЕТ, поэтому единственный честный источник — собственные наблюдения игрока:
+-- пока он не убил моба, про этот моб в аддоне ничего не будет.
+function WR.CollectLoot()
+    local okFlag, isFish = pcall(IsFishingLoot)
+    if okFlag and isFish then return end
+    local okNum, num = pcall(GetNumLootItems)
+    num = okNum and tonumber(num) or 0
+    if num <= 0 then return end
+    -- Источник = тот, с кого лутаем: текущая цель (обычно труп) или то, на что
+    -- смотрим. Названия нет — не пишем ничего: «неизвестно с кого» хуже пустоты.
+    local src
+    for _, unit in ipairs({ "target", "mouseover" }) do
+        local okE, exists = pcall(UnitExists, unit)
+        if okE and exists then
+            local okN, n = pcall(UnitName, unit)
+            if okN and type(n) == "string" and n ~= "" then src = n; break end
+        end
+    end
+    if not src then return end
+    local db = GetDB()
+    local world = db.world
+    if type(world) ~= "table" then world = { vendors = {}, fish = {} }; db.world = world end
+    world.drops = world.drops or {}
+    local zoneName = PlayerZone()
+    local added = 0
+    for i = 1, num do
+        local okLink, link = pcall(GetLootSlotLink, i)
+        local itemID
+        if okLink and type(link) == "string" then
+            itemID = tonumber(link:match("item:(%d+)"))
+        end
+        if itemID then
+            local row = world.drops[itemID]
+            if not row then
+                local count = 0
+                for _ in pairs(world.drops) do count = count + 1 end
+                if count >= WORLD_LIM.drops then
+                    db.debug = db.debug or {}
+                    db.debug.dropsDropped = (db.debug.dropsDropped or 0) + 1
+                    return
+                end
+                row = { n = {} }
+                world.drops[itemID] = row
+            end
+            row.n = row.n or {}
+            local perNpc = 0
+            for _ in pairs(row.n) do perNpc = perNpc + 1 end
+            if row.n[src] or perNpc < WORLD_LIM.perDrop then
+                row.n[src] = (row.n[src] or 0) + 1
+                added = added + 1
+            end
+            row.last = time()
+            row.zn = zoneName
+        end
+    end
+end
+
+-- ScanRecipes — «из чего делается»: пары «предмет -> рецепт» из ОТКРЫТОГО окна
+-- профессии. GetAllRecipeIDs отдаёт рецепты только текущей профессии, поэтому
+-- таблица наполняется по мере того, как игрок открывает окна крафта.
+function WR.ScanRecipes()
+    local T = rawget(_G, "C_TradeSkillUI")
+    if type(T) ~= "table" or type(T.GetAllRecipeIDs) ~= "function" then return 0 end
+    local okIds, ids = pcall(T.GetAllRecipeIDs)
+    if not okIds or type(ids) ~= "table" then return 0 end
+    local prof
+    if type(T.GetBaseProfessionInfo) == "function" then
+        local okB, b = pcall(T.GetBaseProfessionInfo)
+        if okB and type(b) == "table" and type(b.professionName) == "string" then prof = b.professionName end
+    end
+    if type(T.GetRecipeOutputItemData) ~= "function" then return 0 end
+    local db = GetDB()
+    local world = db.world
+    if type(world) ~= "table" then world = { vendors = {}, fish = {} }; db.world = world end
+    world.crafts = world.crafts or {}
+    local n = 0
+    for _, recipeID in ipairs(ids) do
+        local okOut, out = pcall(T.GetRecipeOutputItemData, recipeID, {})
+        local itemID
+        if okOut and type(out) == "table" then
+            itemID = tonumber(out.itemID)
+            if not itemID and type(out.hyperlink) == "string" then
+                itemID = tonumber(out.hyperlink:match("item:(%d+)"))
+            end
+        end
+        if itemID then
+            local rname
+            if type(T.GetRecipeInfo) == "function" then
+                local okR, info = pcall(T.GetRecipeInfo, recipeID)
+                if okR and type(info) == "table" and type(info.name) == "string" then rname = info.name end
+            end
+            local row = world.crafts[itemID]
+            if not row then
+                local count = 0
+                for _ in pairs(world.crafts) do count = count + 1 end
+                if count < WORLD_LIM.crafts then
+                    row = {}
+                    world.crafts[itemID] = row
+                end
+            end
+            if row then
+                row.r = rname
+                row.prof = prof
+                row.at = time()
+                n = n + 1
+            end
+        end
+    end
+    db.debug = db.debug or {}
+    db.debug.craftsScanned = n
+    return n
 end
 
 -- WorldCounts — сколько собрано (для /nspy world)
@@ -5770,6 +5888,7 @@ function NspPruneDebug(db)
         addedEvents = true, src = true,
         -- world data (vendors, fish, guild roster) and zone dictionary
         vendorsDropped = true, fishDropped = true, guildAdded = true,
+        dropsDropped = true, craftsScanned = true,
         guildOnline = true, guildSeen = true, zoneMap = true,
         itemNamesRun = true, itemStatsKeys = true, scanErr = true,
         -- one-time migrations and their counters
@@ -8477,6 +8596,12 @@ local function TacticalRow(parent, index)
     row.seen:SetPoint("LEFT", NSP_CONST.COL_SEEN_X, 0)
     row.seen:SetWidth(NSP_CONST.COL_SEEN_W)
     row.seen:SetJustifyH("LEFT")
+    -- Звезда «игрок в избранном»: прижата к правому краю строки. Показывается
+    -- только у избранных, поэтому в обычном списке колонка пустая.
+    row.fav = NewText(row, 15, 1, 0.82, 0.2)
+    row.fav:SetPoint("RIGHT", -6, 0)
+    row.fav:SetText("\226\152\133")
+    row.fav:Hide()
     -- 16pt text in a fixed-width column: wordwrap defaults to TRUE, so a long
     -- name/zone would spill a second line over the 36px row. Clipping at the
     -- column edge is the honest behaviour here (same as the zone column).
@@ -8619,6 +8744,9 @@ local function TacticalRows()
     -- Теперь строк в пуле ровно столько, сколько влезает в видимую область, и
     -- они переезжают по мере прокрутки: длина списка задаётся временем вкладки.
     local total = #list
+    -- Одна ссылка на базу на весь проход: проверка избранного идёт для каждой
+    -- строки, а GetDB() внутри цикла — это 24 вызова на каждую перерисовку.
+    local rowFavDb = (type(NSP_CARD) == "table") and GetDB() or nil
     local viewRows = 24                      -- запас, если высоту окна не узнать
     local first = 1
     if tactical.sf then
@@ -8654,12 +8782,21 @@ local function TacticalRows()
             row._nspColor = nil
             row._nspClass = nil
             row._nspFaction = nil
+            row._nspFav = nil
             row:ClearAllPoints()
             row:SetPoint("TOPLEFT", 0, -(idx - 1) * TACTICAL_ROW_H)
             row.bg:SetColorTexture(idx % 2 == 0 and 0.09 or 0.06,
                 idx % 2 == 0 and 0.075 or 0.05, idx % 2 == 0 and 0.05 or 0.035, 0.9)
         end
         row.player = p
+        if rowFavDb ~= nil and type(NSP_CARD) == "table" and type(NSP_CARD.IsFavPlayer) == "function" then
+            local okF, isFav = pcall(NSP_CARD.IsFavPlayer, rowFavDb, p)
+            isFav = (okF and isFav) and true or false
+            if row._nspFav ~= isFav then
+                row._nspFav = isFav
+                if isFav then row.fav:Show() else row.fav:Hide() end
+            end
+        end
         if row._nspClass ~= p.class then
             row._nspClass = p.class
             TacticalClassIcon(row.icon, p.class)
@@ -10639,6 +10776,13 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         --   /nspy whotest              three send paths, 15 s each
         --   /nspy whotest gap 150 4    four button clicks, 150 s apart
         StartWhoTest(msg:match("^whotest%s+(.*)$"))
+    elseif msg == "fav" then
+        if type(NSP_CARD) ~= "table" or type(NSP_CARD.OpenFavorites) ~= "function" then
+            P("fav: module is missing (NearbySpy_Card.lua not loaded)")
+        else
+            local okF = pcall(NSP_CARD.OpenFavorites)
+            P("fav: " .. (okF and "opened" or "failed"))
+        end
     elseif msg == "card" or msg:match("^card%s+") then
         -- Карточка игрока из базы: /nspy card <имя>. Поиск — точное имя, затем
         -- подстрока; UI живёт в NearbySpy_Card.lua за глобалом NSP_CARD.
@@ -11676,6 +11820,10 @@ frame:RegisterEvent("LUA_WARNING")
 -- если проба не включена — регистрация ничего не стоит)
 frame:RegisterEvent("MERCHANT_SHOW")
 frame:RegisterEvent("LOOT_OPENED")
+-- Источники предметов: окно профессии даёт пары «предмет-рецепт», лута —
+-- «предмет-источник». Без этих событий в карточке нечего показать.
+frame:RegisterEvent("TRADE_SKILL_SHOW")
+frame:RegisterEvent("TRADE_SKILL_LIST_UPDATE")
 -- Journal (1.5.7): session boundaries, zones, level-ups, deaths
 frame:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 frame:RegisterEvent("PLAYER_LOGOUT")
@@ -12010,6 +12158,13 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
     elseif event == "LOOT_OPENED" then
         local okC, errC = pcall(WR.CollectFishing)
         if not okC then DbgErr("fishing", errC) end
+        -- Не рыбалка: пишем «с кого падает». Отдельным pcall, чтобы отказ одного
+        -- сборщика не убивал другой.
+        local okL, errL = pcall(WR.CollectLoot)
+        if not okL then DbgErr("loot", errL) end
+    elseif event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_LIST_UPDATE" then
+        local okR, errR = pcall(WR.ScanRecipes)
+        if not okR then DbgErr("recipes", errR) end
     elseif event == "CHAT_MSG_SYSTEM" then
         -- custom server messages ("Интересная операция…") arrive via system chat
         local okE, errE = pcall(function()

@@ -62,6 +62,17 @@ card of that player:
   (taken passively the last time the player was inspected);
 - whether a talent build was captured.
 
+Hover an item to see **where it comes from**, click it to keep it: the card
+records three kinds of source, all of them collected by the addon itself —
+"Sold by" (merchants whose window you opened), "Drops from" (corpses you looted)
+and "Made by" (recipes from a profession window you opened). The game client has
+no server loot tables, so a source you never saw is honestly reported as
+"Source unknown so far" — the tables fill up as you play.
+
+Players and items can be starred: **/nspy fav** opens the favourites window with
+both lists, and starred players are marked in the main list. Everything is kept
+in SavedVariables, so it survives a relog.
+
 Everything on the card is read from the player record, so it works for players
 met by another client through the sharing channel too. The card shows what is
 known and says so plainly when nothing is: "No equipment snapshot yet" means the
