@@ -54,41 +54,54 @@ prints the same numbers (add `--json` for a machine-readable report).
 ## Player card: "who was that?"
 
 Click any row in the player window — or type `/nspy card <name>` — to open the
-card of that player. The card follows the character-sheet layout: the player in
-the centre, equipment as icon cells in two columns down the sides (head..hands on
-the left, back/fingers/trinkets/weapons/tabard on the right). Like the game's own
-frame, the cell shows only the icon — hover it for the game's own item tooltip
-(armour, damage, stats, requirements), with where the item comes from appended
-below it; click it to keep it in favourites. The left half is the player himself: a 3D model
-between the two equipment columns (his own body restored from the model id
-captured during the last inspect, wearing the gear from the same snapshot,
-mouse wheel turns it). The right column is his description: class, level,
-faction, race, realm, zone, when you met him, how often, equipment summary and
-whether a talent build was captured. When a
-snapshot predates this feature, the card honestly says so and shows his gear on
-your own character instead:
+card of that player. The layout follows the game's own character sheet: the
+player's **3D model sits in the middle of the equipment cells**, and the
+description is a column on the right.
 
-- class (colour), level, faction, race, realm;
-- zone, first and last time you met them, number of encounters, source;
-- **equipment**: average item level, snapshot time and every item with its icon
-  (taken passively the last time the player was inspected);
-- whether a talent build was captured.
+**Equipment grid** — 8 cells on the left, 8 on the right and 3 underneath, the
+same arrangement as the character frame:
 
-Hover an item to see **where it comes from**, click it to keep it: the card
-records three kinds of source, all of them collected by the addon itself —
-"Sold by" (merchants whose window you opened), "Drops from" (corpses you looted)
-and "Made by" (recipes from a profession window you opened). The game client has
-no server loot tables, so a source you never saw is honestly reported as
-"Source unknown so far" — the tables fill up as you play.
+| Left (8) | Right (8) | Under the model (3) |
+|---|---|---|
+| head, neck, shoulder, chest, waist, legs, feet, shirt | wrist, hands, back, two fingers, two trinkets, tabard | main hand, off hand, ranged |
 
-Players and items can be starred: **/nspy fav** opens the favourites window with
-both lists, and starred players are marked in the main list. Everything is kept
+A cell shows only the icon, like the game. An empty cell shows the faint
+silhouette of that item type (the client's own `UI-PaperDoll-Slot-*` art).
+Hover a cell for the game's own item tooltip — armour, damage, stats,
+requirements — with where the item comes from appended below it; click it to
+keep the item in favourites.
+
+**The 3D model** is the player's own body, restored from the model id that the
+passive inspector captured the last time he was inspected; the gear from the
+same snapshot is then tried on it, and the mouse wheel turns the model. If the
+snapshot has no model id (it predates this feature), the card honestly says so
+and shows *his gear on your own character* instead. If the record came from
+another client over the channel, the model id travels with the packet too — but
+only from clients that have been updated.
+
+**The description column** carries class (in class colour), level, faction, race,
+realm, zone, first/last contact, encounter count, source, equipment summary
+(item level, number of items, snapshot time), which 3D mode is in use, and
+whether a talent build was captured.
+
+**Where items come from.** The card records three kinds of source, all collected
+by the addon itself: "Made by" (recipes from a profession window you opened),
+"Sold by" (merchants whose window you opened) and "Drops from" (corpses you
+looted). The game client ships no server loot tables, so a source you never saw
+is reported as "Source unknown so far" — the tables fill up as you play.
+
+**Favourites.** The star next to the player's name keeps him; a click on an item
+cell keeps that item. `/nspy fav` opens the favourites window with both lists
+(click a player there to open his card, click an item to drop it from the list).
+Starred players are also marked with a star in the main list. Everything is kept
 in SavedVariables, so it survives a relog.
 
 Everything on the card is read from the player record, so it works for players
-met by another client through the sharing channel too. The card shows what is
-known and says so plainly when nothing is: "No equipment snapshot yet" means the
-player was seen but never inspected, not that the addon is broken.
+met by another client through the sharing channel too. Two honest notes: a
+numeric stat sheet (health, mana, strength…) is **not** shown, because the
+client gives no API for another player's stats; and "no equipment snapshot" in a
+row that came over the channel means nobody has inspected that player yet — gear
+arrives in the channel only from clients that did.
 
 ## Assisted mode: /nspy suggest
 
@@ -131,6 +144,8 @@ Your only job is clicking the search button — no typing required.
 | `/nspy reset` | clear the database |
 | `/nspy server` | server census window (ships with the NearbySpy_Data module) |
 | `/nspy menu` | hub menu window (also: left-click the minimap button) |
+| `/nspy card <name>` | player card: 3D model, gear with item tooltips, description |
+| `/nspy fav` | favourites window (starred players and items) |
 | `/nspy minimap` | show/hide the minimap button |
 | `/nspy settings` | settings window (peer sharing, interface language, heatmap timezone) |
 
@@ -175,10 +190,15 @@ A second packet type **G7** carries what the passive inspector already collects
 for players you meet — the equipped items and the talent build:
 
 ```
-G7;game;realm;name;time;flags;gear[;talents]
+G7;game;realm;name;time;flags;gear[;talents[;modelID]]
 ```
 
-`flags` is `g` (gear present), `t` (build present) or `gt`. `gear` is a bit
+`flags` carry `g` (gear present), `t` (build present) and `m` (model id
+present) in that order — the fields follow the same order:
+`gear`, `talents`, `model id`. Older clients ignore the unknown flag letter and
+read the same field positions, so the packet stays compatible in both
+directions; the model id is dropped first when a message would exceed the
+240-byte cap, and the gear last. `gear` is a bit
 stream in base64: a 19-bit bitmap of which slots are filled, 8 bits of item
 level and 20 bits per item id, in ascending slot order — the slot number is not
 sent because the bitmap already carries it. Measured on 849 live snapshots, the
