@@ -57,8 +57,9 @@ Click any row in the player window — or type `/nspy card <name>` — to open t
 card of that player. The card follows the character-sheet layout: the player in
 the centre, equipment as icon cells in two columns down the sides (head..hands on
 the left, back/fingers/trinkets/weapons/tabard on the right). Like the game's own
-frame, the cell shows only the icon — hover it for the name and where the item
-comes from, click it to keep it in favourites. In the middle stands a 3D model of
+frame, the cell shows only the icon — hover it for the game's own item tooltip
+(armour, damage, stats, requirements), with where the item comes from appended
+below it; click it to keep it in favourites. In the middle stands a 3D model of
 that player: his own body restored from the model id captured during the last
 inspect, wearing the gear from the same snapshot (mouse wheel turns it). When a
 snapshot predates this feature, the card honestly says so and shows his gear on

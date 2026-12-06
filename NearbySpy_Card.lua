@@ -374,12 +374,24 @@ end
 
 -- Тултип строки вещи: имя + откуда берётся + что делает клик. Источники
 -- приходят из CARD.SourceLines (свои наблюдения торговцев, лута и рецептов).
-function CARD.ShowItemTooltip(anchorFrame, db, id)
+-- Тултип вещи: СНАЧАЛА родной тултип клиента по id (он сам рисует броню, урон,
+-- статы, требования — свой парсер характеристик не нужен и навряд ли совпадёт
+-- с игрой), а НИЖЕ наши строки: откуда берётся и что делает клик.
+-- `GameTooltip:SetItemByID` в этом клиенте есть (используется Mastercraft,
+-- Auctionator — 24 вызова), поэтому характеристики не выдумываются.
+function CARD.ShowItemTooltip(anchorFrame, db, id, retry)
     if not GameTooltip or not anchorFrame then return end
     id = tonumber(id)
     if not id then return end
     GameTooltip:SetOwner(anchorFrame, "ANCHOR_RIGHT")
-    GameTooltip:AddLine(ItemName(db, id) or L("CARD_ITEM"):format(id), 1, 1, 1, true)
+    local native = false
+    if GameTooltip.SetItemByID then
+        native = pcall(GameTooltip.SetItemByID, GameTooltip, id) and true or false
+    end
+    if not native then
+        -- без родного тултипа показываем хотя бы имя, но не пустоту
+        GameTooltip:AddLine(ItemName(db, id) or L("CARD_ITEM"):format(id), 1, 1, 1, true)
+    end
     local src = CARD.SourceLines(db, id)
     if #src == 0 then
         GameTooltip:AddLine(L("SRC_UNKNOWN"), 0.72, 0.66, 0.52, true)
@@ -390,6 +402,23 @@ function CARD.ShowItemTooltip(anchorFrame, db, id)
     end
     GameTooltip:AddLine(CARD.IsFavItem(db, id) and L("CARD_FAV_DEL") or L("CARD_FAV_ADD"), 0.5, 0.72, 0.55, true)
     GameTooltip:Show()
+
+    -- Данные предмета приходят асинхронно: без запроса родной тултип покажет
+    -- «Получение сведений о предмете» без характеристик. Ретрай ОДИН: иначе
+    -- пока курсор висит на вещи, которой нет в кэше, получился бы вечный цикл.
+    if not retry and not ItemName(db, id) then
+        local ci = rawget(_G, "C_Item")
+        if ci and type(ci.RequestLoadItemDataByID) == "function" and C_Timer and C_Timer.After then
+            pcall(ci.RequestLoadItemDataByID, id)
+            C_Timer.After(0.4, function()
+                if not GameTooltip.IsShown or not GameTooltip:IsShown() then return end
+                local ok, owner = pcall(GameTooltip.GetOwner, GameTooltip)
+                if ok and owner == anchorFrame then
+                    CARD.ShowItemTooltip(anchorFrame, db, id, true)
+                end
+            end)
+        end
+    end
 end
 
 local function Build()

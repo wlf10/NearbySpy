@@ -30,9 +30,15 @@ UISpecialFrames = {}
 UIParent = {}
 GameFontNormal, GameFontNormalSmall, GameFontNormalLarge = {tag="normal"}, {tag="small"}, {tag="large"}
 TooltipLines = {}
+TipNative = nil
+TipOwner = nil
 GameTooltip = {
-    SetOwner = function() end,
-    Show = function() end,
+    shown = false,
+    SetOwner = function(self, owner) TipOwner = owner end,
+    Show = function(self) self.shown = true end,
+    IsShown = function(self) return self.shown end,
+    GetOwner = function(self) return TipOwner end,
+    SetItemByID = function(self, id) TipNative = id end,
     AddLine = function(self, text) TooltipLines[#TooltipLines + 1] = text end,
 }
 
@@ -173,8 +179,11 @@ class TooltipTests(CardBase):
         return [self.lua.eval("function(i) return TooltipLines[i] end")(i) for i in range(1, n + 1)]
 
     def test_known_item_shows_name_and_source(self):
+        # Имя и характеристики рисует РОДНОЙ тултип по id, наши строки идут ниже:
+        # проверяем, что запрос был, а источник на месте.
         lines = self.lines(12345)
-        self.assertTrue(any("Шлем" in l for l in lines), "имя предмета не в тултипе: %r" % (lines,))
+        self.assertEqual(12345, self.lua.eval("TipNative"),
+                         "родной тултип по id не запрошен")
         self.assertTrue(any("SRC_SOLD" in l for l in lines), "источник не в тултипе: %r" % (lines,))
 
     def test_unknown_source_is_stated(self):
@@ -187,6 +196,34 @@ class TooltipTests(CardBase):
         self.lua.eval("NSP_CARD.ToggleFavItem(TestDB, 12345)")
         self.assertTrue(any("CARD_FAV_DEL" in l for l in self.lines(12345)),
                         "у избранного предмета нет подсказки «убрать»")
+
+
+class NativeTooltipTests(CardBase):
+    """Характеристики вещи — родным тултипом клиента, а не своим парсером."""
+
+    def show(self, item_id):
+        self.lua.execute("TooltipLines = {} TipNative = nil")
+        self.lua.execute("Anchor2 = CreateFrame('Button')")
+        self.lua.eval("NSP_CARD.ShowItemTooltip(Anchor2, TestDB, %d)" % item_id)
+
+    def test_native_item_tooltip_is_used(self):
+        self.show(12345)
+        self.assertEqual(12345, self.lua.eval("TipNative"),
+                         "родной тултип по id не запрошен — характеристик не будет")
+
+    def test_our_lines_are_appended_below_the_native_ones(self):
+        self.show(12345)
+        n = self.lua.eval("function() return #TooltipLines end")()
+        lines = [self.lua.eval("function(i) return TooltipLines[i] end")(i) for i in range(1, n + 1)]
+        self.assertTrue(any("SRC_SOLD" in l for l in lines), "источник потерялся: %r" % (lines,))
+        self.assertTrue(any("CARD_FAV" in l for l in lines), "подсказка избранного потерялась")
+
+    def test_falls_back_to_a_name_line_without_the_native_call(self):
+        self.lua.execute("GameTooltip.SetItemByID = nil; GameTooltip.AddLine_old = GameTooltip.AddLine")
+        self.show(12345)
+        n = self.lua.eval("function() return #TooltipLines end")() 
+        lines = [self.lua.eval("function(i) return TooltipLines[i] end")(i) for i in range(1, n + 1)]
+        self.assertTrue(any("Шлем" in l for l in lines), "без родного тултипа нет даже имени: %r" % (lines,))
 
 
 class FavouriteTests(CardBase):
