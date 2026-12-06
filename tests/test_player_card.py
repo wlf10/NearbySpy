@@ -87,7 +87,7 @@ local function Frame()
     f.SetUnit = function(self, unit) self.unit = unit; self.__calls[#self.__calls + 1] = "SetUnit"
         CALL_LOG[#CALL_LOG + 1] = "SetUnit"; return true end
     f.TryOn = function(self, id) self.__calls[#self.__calls + 1] = "TryOn"
-        self.tryon = self.tryon or {}; self.tryon[#self.tryon + 1] = id end
+        self.tryon = self.tryon or {}; self.tryon[#self.tryon + 1] = id; return 1 end
     f.Undress = function(self) self.__calls[#self.__calls + 1] = "Undress" end
     f.SetRotation = function(self, r) self.rot = r end
     f.SetCamDistanceScale = function() end
@@ -558,11 +558,26 @@ TestRecM = { name = "Кира", level = 60, class = "MAGE", count = 1, source = 
         self.assertLess(calls.index("Undress"), calls.index("TryOn"),
                         "TryOn идёт раньше Undress — вещи не применятся")
 
+    def test_items_are_tried_on_by_link_not_by_number(self):
+        # Число этот клиент молча игнорирует — вещи не надеваются, модель голая.
+        self.lua.execute("""
+TestRecLink = { name = "Кира", level = 60, class = "MAGE", count = 1, source = "unit",
+    gear = { at = 1794300000, ilvl = 57, ids = "1:12345,5:67890", slots = 2 } }
+""")
+        self.open("TestRecLink")
+        tried = self.model()["tryon"]
+        ids = list(tried.values()) if tried is not None and hasattr(tried, "values") else []
+        self.assertTrue(ids, "TryOn не вызывался")
+        for id in ids:
+            self.assertTrue(isinstance(id, str) and id.startswith("item:"),
+                            "TryOn получил %r — нужна ссылка 'item:<id>'" % (id,))
+
     def test_items_are_tried_on_the_model(self):
         self.open("TestRec")
         m = self.model()
-        ids = [m["tryon"][i] for i in range(1, len(m["tryon"] or []) + 1)] if m["tryon"] else []
-        self.assertIn(12345, ids, "вещи из снимка не надеты на модель")
+        tried = m["tryon"]
+        ids = list(tried.values()) if tried is not None and hasattr(tried, "values") else []
+        self.assertIn("item:12345", ids, "вещи из снимка не надеты на модель")
 
 
 class StarGlyphTests(CardHarness):

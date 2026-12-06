@@ -791,7 +791,25 @@ local function Fill(rec)
             -- СНЯТЬ всё, что на модели уже надето: иначе на «своём» теле видны
             -- МОИ вещи, а не те, что в карточке.
             if model3d.Undress then pcall(model3d.Undress, model3d) end
-            for i = 1, #ids do pcall(model3d.TryOn, model3d, ids[i]) end
+            -- TryOn ждёт ССЫЛКУ на предмет ("item:<id>"), а не голое число:
+            -- с числом этот клиент молча ничего не надевает (так же делают
+            -- Mastercraft и Glimpse). Число оставляем вторым заходом.
+            local worn, refused, failed = 0, 0, 0
+            for i = 1, #ids do
+                local ok, why = pcall(model3d.TryOn, model3d, "item:" .. ids[i])
+                if not ok then
+                    local ok2, why2 = pcall(model3d.TryOn, model3d, ids[i])
+                    if ok2 and why2 then worn = worn + 1 else failed = failed + 1 end
+                elseif why then
+                    worn = worn + 1
+                else
+                    refused = refused + 1
+                end
+            end
+            local dbg = CARD.GetDB and select(2, pcall(CARD.GetDB)) or nil
+            if type(dbg) == "table" and type(dbg.debug) == "table" then
+                dbg.debug.cardDress = { worn = worn, refused = refused, failed = failed, items = #ids }
+            end
         end
         Dress()
         -- Повтор через 0.6 с: текстуры/модели предметов приходят асинхронно.

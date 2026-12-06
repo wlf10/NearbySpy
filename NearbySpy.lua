@@ -5922,6 +5922,7 @@ function NspPruneDebug(db)
         vendorsDropped = true, fishDropped = true, guildAdded = true,
         dropsDropped = true, craftsScanned = true,
         cardOpens = true, cardCloses = true,
+        cardDress = true,
         guildOnline = true, guildSeen = true, zoneMap = true,
         itemNamesRun = true, itemStatsKeys = true, scanErr = true,
         -- one-time migrations and their counters
