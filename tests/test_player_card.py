@@ -171,19 +171,28 @@ class CardContentTests(CardHarness):
         self.assertTrue(self.has("CARD_ILVL"), "ilvl не показан")
         self.assertTrue(self.has("CARD_SNAPSHOT"), "время снимка не показано")
 
-    def test_item_names_come_from_the_dictionary(self):
+    def test_items_are_drawn_as_icons_not_labels(self):
+        # Как в рамке персонажа: ячейка = иконка, подписей нет (имя — в тултипе)
         self.open()
-        self.assertTrue(self.has("Шлем"), "имя предмета из словаря не показано")
-        self.assertTrue(self.has("Кираса"), "второй предмет не показан")
+        shown = self.lua.eval("function() local n = 0; for i = 1, #TEX_LIST do "
+                              "if TEX_LIST[i].__shown then n = n + 1 end end; return n end")()
+        self.assertEqual(3, shown, "показано не три иконки вещей из снимка")
 
     def test_unknown_item_keeps_its_identity(self):
-        # предмет не в словаре и клиент его не знает — показываем номер, а не пустоту
+        # подписей в ячейке нет, поэтому личность предмета держит СЛОТ (id на
+        # кнопке) — по нему тултип покажет «предмет #id», если имя неизвестно
         self.lua.execute("""
 TestRecUng = { name = "Новый", level = 3, class = "MAGE", count = 1, source = "unit",
                gear = { at = 1794300000, ids = "1:999999", slots = 1 } }
 """)
         self.open("TestRecUng")
-        self.assertTrue(self.has("CARD_ITEM"), "нет фолбэка на номер предмета")
+        ids = set()
+        n = self.lua.eval("function() return #FRAMES end")()
+        for i in range(1, n + 1):
+            f = self.lua.eval("function(i) return FRAMES[i] end")(i)
+            if f["itemID"] is not None:
+                ids.add(f["itemID"])
+        self.assertIn(999999, ids, "предмет без имени потерялся: у ячейки нет id")
 
     def test_missing_snapshot_is_stated_explicitly(self):
         self.open("TestRecNoGear")
@@ -198,16 +207,6 @@ TestRecUng = { name = "Новый", level = 3, class = "MAGE", count = 1, source
         self.assertTrue(self.has("CARD_BUILD_YES"), "билд есть, а карточка молчит")
         self.open("TestRecNoGear")
         self.assertTrue(self.has("CARD_BUILD_NO"), "билда нет, а карточка обещает")
-
-    def test_long_item_name_is_truncated_not_blanked(self):
-        # Ширина колонки изменилась (место под звезду избранного), поэтому
-        # проверяем САМО поведение: строка осталась, начинается с начала имени и
-        # заканчивается многоточием. Точный отрезок зависит от шрифта.
-        self.open()
-        long_names = [t for t in self.texts() if t.startswith("Длин") or "Длинный" in t]
-        self.assertTrue(long_names, "длинное имя предмета потерялось целиком")
-        self.assertTrue(any(t.endswith("...") for t in long_names),
-                        "длинное имя не обрезано: %r" % (long_names,))
 
 
 class CardWithoutHelpersTests(unittest.TestCase):
@@ -270,56 +269,71 @@ class CardCyrillicSearchTests(CardHarness):
 
 
 class PaperdollLayoutTests(CardHarness):
-    """Игрок в центре, вещи колонками по бокам — как в рамке персонажа."""
+    """Игрок в центре, вещи — квадратными ячейками по бокам, как в клиенте."""
 
     def consts(self):
         src = CARD_FILE.read_text(encoding="utf-8")
-        m = re.search(r"LEFT_X, CENTER_X, RIGHT_X = (\d+), (\d+), (\d+)", src)
-        self.assertIsNotNone(m, "константы колонок не найдены")
-        return int(m.group(1)), int(m.group(2)), int(m.group(3))
+        out = {}
+        for key, pat in (("left", r"local LEFT_X = (\d+)"),
+                         ("right", r"local RIGHT_X = (\d+)"),
+                         ("center", r"local CENTER_X, CENTER_W = (\d+), (\d+)"),
+                         ("cell", r"local CELL = (\d+)"),
+                         ("w", r"local W, H = (\d+), (\d+)")):
+            m = re.search(pat, src)
+            self.assertIsNotNone(m, "константа %s не найдена" % key)
+            out[key] = int(m.group(1))
+            if key == "center":
+                out["center_w"] = int(m.group(2))
+        return out
 
-    def icons_at(self, x):
-        n = self.lua.eval("function() return #TEX_LIST end")()
+    def cells_at(self, x):
+        """Кнопки-ячейки слотов: размер CELL, левый край x."""
+        c = self.consts()
+        n = self.lua.eval("function() return #FRAMES end")()
         out = []
         for i in range(1, n + 1):
-            tex = self.lua.eval("function(i) return TEX_LIST[i] end")(i)
-            pt = tex["__point"]
-            if pt is not None and len(pt) >= 2 and pt[2] == x:
-                out.append(tex)
+            f = self.lua.eval("function(i) return FRAMES[i] end")(i)
+            pt = f["__point"]
+            if (pt is not None and len(pt) >= 2 and pt[2] == x
+                    and f["CreateTexture"] is not None and f["__w"] == c["cell"]):
+                out.append(f)
         return out
 
     def test_items_are_split_into_left_and_right_columns(self):
         self.open()
-        left_x, center_x, right_x = self.consts()
-        self.assertEqual(10, len(self.icons_at(left_x)),
+        c = self.consts()
+        self.assertEqual(10, len(self.cells_at(c["left"])),
                          "левая колонка должна содержать 10 слотов")
-        self.assertEqual(9, len(self.icons_at(right_x)),
+        self.assertEqual(9, len(self.cells_at(c["right"])),
                          "правая колонка должна содержать 9 слотов")
-        self.assertLess(left_x, center_x)
-        self.assertLess(center_x, right_x)
+
+    def test_cells_stay_inside_the_window(self):
+        c = self.consts()
+        self.assertGreaterEqual(c["left"], 0, "левая колонка вылезает за окно")
+        self.assertLessEqual(c["right"] + c["cell"], c["w"],
+                             "правая колонка вылезает за окно")
 
     def test_player_text_sits_between_the_columns(self):
         self.open()
-        left_x, center_x, right_x = self.consts()
+        c = self.consts()
         n = self.lua.eval("function() return #FS_LIST end")()
         name_x = None
         for i in range(1, n + 1):
             fs = self.lua.eval("function(i) return FS_LIST[i] end")(i)
             if fs["GetText"](fs) == "Пол Консервы":
-                pt = fs["__point"]
-                if pt is not None and len(pt) >= 2:
-                    name_x = pt[2]
+                name_x = fs["__point"][2]
         self.assertIsNotNone(name_x, "имя игрока не нарисовано")
-        self.assertEqual(center_x, name_x, "имя игрока не в центральной колонке")
+        self.assertGreater(name_x, c["left"] + c["cell"], "имя налезает на левую колонку")
+        self.assertLess(name_x + c["center_w"], c["right"], "текст заходит на правую колонку")
 
-    def test_empty_slots_keep_their_place(self):
-        # снимок без вещей: все 19 иконок скрыты, но строки существуют — иначе
-        # колонки прыгали бы при смене игрока
+    def test_every_slot_keeps_its_cell(self):
+        # даже пустой снимок оставляет 19 ячеек: иначе колонки прыгали бы
         self.open("TestRecNoGear")
-        left_x, _, right_x = self.consts()
-        icons = self.icons_at(left_x) + self.icons_at(right_x)
-        self.assertEqual(19, len(icons), "слотов в карточке не 19")
-        self.assertTrue(all(not i["__shown"] for i in icons), "пустые слоты показаны")
+        c = self.consts()
+        self.assertEqual(19, len(self.cells_at(c["left"])) + len(self.cells_at(c["right"])))
+        shown = self.lua.eval("function() local n = 0; for i = 1, #TEX_LIST do "
+                              "if TEX_LIST[i].__shown then n = n + 1 end end; return n end")()
+        self.assertEqual(0, shown, "без снимка иконки вещей не должны быть видны")
 
 
 class StarGlyphTests(CardHarness):
@@ -363,14 +377,12 @@ class CloseTests(CardHarness):
                         "крестик не перехвачен: закрытие зависит от шаблона")
         self.assertTrue("CARD.Close()" in src, "нет явного закрытия")
 
-    def test_star_does_not_overlap_the_close_button(self):
+    def test_star_sits_inside_the_window(self):
         src = CARD_FILE.read_text(encoding="utf-8")
-        m = re.search(r'star:SetPoint\("TOPRIGHT", -(\d+),', src)
-        self.assertIsNotNone(m, "позиция звезды не найдена")
-        star_x = int(m.group(1))
-        # крестик шаблона: TOPRIGHT(-6) шириной 32 → его левый край на -38
-        self.assertGreaterEqual(star_x, 6 + 32,
-                                "звезда лежит поверх крестика — клик по «X» уходит в неё")
+        m = re.search(r'star:SetPoint\("TOPLEFT", CENTER_X \+ CENTER_W - (\d+), (-?\d+)\)', src)
+        self.assertIsNotNone(m, "звезда не привязана к центральной колонке")
+        self.assertLess(int(m.group(2)), 0,
+                        "положительный y ставит звезду НАД врезкой — она вылезает за окно")
 
     def test_click_right_after_close_does_not_reopen(self):
         self.lua.execute("""

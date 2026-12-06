@@ -22,19 +22,20 @@ local CARD = NSP_CARD
 -- Порядок слотов — как у настоящей рамки персонажа: слева голова..кисти,
 -- справа спина, кольца, аксессуары, оружие, гербовая накидка.
 local W, H = 660, 560
-local SIDE_W = 186           -- ширина боковой колонки (иконка + название)
-local LEFT_X, CENTER_X, RIGHT_X = 8, 206, 466
-local CENTER_W = 246         -- строка «класс · уровень · фракция» обязана влезать
-                             -- целиком: на 194px она обрезалась до класса
-local ICON = 18
-local ROW_H = 24
+local CELL = 38              -- ячейка слота: как кнопка слота в клиенте
+local CELL_STEP = 40         -- шаг колонки (ячейка + 2px зазор)
+local ICON = 32              -- иконка внутри ячейки (ячейка 38 → рамка 3px)
+local LEFT_X = 12
+local RIGHT_X = 610          -- W - 12 - CELL: правый край 648, внутри окна
+local CENTER_X, CENTER_W = 186, 288
+local ROW_H = CELL_STEP
 local LEFT_SLOTS = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }
 local RIGHT_SLOTS = { 15, 11, 12, 13, 14, 16, 17, 18, 19 }
 local MAX_SRC = 3            -- сколько строк источника показывать
 local FAV_LIST_MAX = 9       -- строк на раздел в окне «Избранное»
 
 local win, content
-local rowFs, rowIcon, rowBtn, rowStar = {}, {}, {}, {}
+local rowIcon, rowBtn = {}, {}   -- ячейки слотов: иконка и кнопка
 local line                       -- FontString'ы карточки по ключам
 local shownRec
 local favWin, favLine = nil, {}
@@ -431,7 +432,7 @@ local function Build()
     local host = w.Inset or w
     content = host
     line = {}
-    rowIcon, rowFs, rowBtn, rowStar = {}, {}, {}, {}
+    rowIcon, rowBtn = {}, {}
 
     -- ── Центр: сам игрок ────────────────────────────────────────────────────
     local defs = {
@@ -462,20 +463,28 @@ local function Build()
     line.build:SetWidth(CENTER_W)
 
     -- ── Боковые колонки вещей ───────────────────────────────────────────────
-    -- Строка = иконка + название, поверх ячейки лежит кнопка: текстура мышь не
-    -- ловит, а нужны и наведение (источник предмета), и клик (избранное).
-    local function SideRow(slot, x, y)
-        local icon = host:CreateTexture(nil, "ARTWORK")
-        icon:SetSize(ICON, ICON)
-        icon:SetPoint("TOPLEFT", x, y)
-        icon:Hide()
-        local fs = NewLine(host, "small", 0.86, 0.84, 0.78)
-        fs:SetPoint("LEFT", icon, "RIGHT", 5, 0)
-        fs:SetWidth(SIDE_W - ICON - 12)
-        fs:SetText("")
+    -- Как в рамке персонажа: КВАДРАТНЫЕ ЯЧЕЙКИ С ИКОНКАМИ, без подписей.
+    -- Название, источник и подсказка про избранное — в тултипе при наведении:
+    -- в клиенте подписей у слотов нет, и с ними колонки выглядели списком.
+    local function SlotCell(slot, x, y)
         local btn = CreateFrame("Button", nil, host)
-        btn:SetSize(SIDE_W, ROW_H - 2)
-        btn:SetPoint("TOPLEFT", x, y + 1)
+        btn:SetSize(CELL, CELL)
+        btn:SetPoint("TOPLEFT", x, y)
+        local bg = btn:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0.0, 0.0, 0.0, 0.55)
+        local icon = btn:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(ICON, ICON)
+        icon:SetPoint("CENTER", 0, 0)
+        icon:Hide()
+        btn.icon = icon
+        btn.bg = bg
+        -- метка избранного — маленькая звезда в углу ячейки
+        local st = btn:CreateTexture(nil, "OVERLAY")
+        st:SetSize(12, 12)
+        st:SetPoint("BOTTOMRIGHT", 1, -1)
+        st:Hide()
+        btn.star = st
         btn:SetScript("OnEnter", function(self)
             if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID) end
         end)
@@ -488,25 +497,18 @@ local function Build()
             CARD.Refresh()
             CARD.ShowItemTooltip(self, DB(), self.itemID)
         end)
-        -- Метка избранного — своя маленькая текстура у правого края колонки.
-        local st = host:CreateTexture(nil, "ARTWORK")
-        st:SetSize(12, 12)
-        st:SetPoint("TOPLEFT", x + SIDE_W - 14, y + 3)
-        st:Hide()
-        rowStar[slot] = st
-        rowIcon[slot], rowFs[slot], rowBtn[slot] = icon, fs, btn
+        rowIcon[slot], rowBtn[slot] = icon, btn
     end
-    local top = -14
-    for i, slot in ipairs(LEFT_SLOTS) do SideRow(slot, LEFT_X, top - (i - 1) * ROW_H) end
-    for i, slot in ipairs(RIGHT_SLOTS) do SideRow(slot, RIGHT_X, top - (i - 1) * ROW_H) end
+    local top = -16
+    for i, slot in ipairs(LEFT_SLOTS) do SlotCell(slot, LEFT_X, top - (i - 1) * CELL_STEP) end
+    for i, slot in ipairs(RIGHT_SLOTS) do SlotCell(slot, RIGHT_X, top - (i - 1) * CELL_STEP) end
 
     -- Звезда «этот игрок в избранном» — у заголовка окна.
     local star = CreateFrame("Button", nil, host)
     star:SetSize(22, 22)
-    -- Правее крестика: крестик занимает TOPRIGHT(-6) шириной 32, то есть до -38,
-    -- и раньше звезда лежала поверх него — клик по левой половине «X» уходил в
-    -- звезду, и окно выглядело незакрывающимся.
-    star:SetPoint("TOPRIGHT", -60, 3)
+    -- ВНУТРИ центральной колонки, у имени. Раньше стояла на TOPRIGHT с y = +3,
+    -- то есть НАД верхней кромкой врезки — звезда вылезала за окно.
+    star:SetPoint("TOPLEFT", CENTER_X + CENTER_W - 24, -14)
     star.tex = star:CreateTexture(nil, "ARTWORK")
     star.tex:SetAllPoints()
     CARD.StarTexture(star.tex, false)
@@ -576,34 +578,31 @@ local function Fill(rec)
     end
 
     local function PaintSlot(slot)
-        local icon, fs, btn = rowIcon[slot], rowFs[slot], rowBtn[slot]
-        if not (icon and fs and btn) then return end
+        local btn = rowBtn[slot]
+        if not btn then return end
         local id = bySlot[slot]
         if id then
             local tex = ItemTexture(id)
             if tex then
-                icon:SetTexture(tex)
+                btn.icon:SetTexture(tex)
             else
-                icon:SetColorTexture(0.2, 0.16, 0.1, 1)
+                btn.icon:SetColorTexture(0.2, 0.16, 0.1, 1)
             end
-            icon:Show()
-            local nm = ItemName(db, id) or L("CARD_ITEM"):format(id)
-            fs:SetText(Fit(fs, nm, SIDE_W - ICON - 26))
+            btn.icon:Show()
+            -- Рамка слота светлее пустой — так видно, что слот занят
+            btn.bg:SetColorTexture(0.12, 0.1, 0.06, 0.85)
             btn.itemID = id
-            local st = rowStar[slot]
-            if st then
-                if CARD.IsFavItem(db, id) then
-                    CARD.StarTexture(st, true)
-                    st:Show()
-                else
-                    st:Hide()
-                end
+            if CARD.IsFavItem(db, id) then
+                CARD.StarTexture(btn.star, true)
+                btn.star:Show()
+            else
+                btn.star:Hide()
             end
         else
-            icon:Hide()
-            fs:SetText("")
+            btn.icon:Hide()
+            btn.bg:SetColorTexture(0.0, 0.0, 0.0, 0.45)
             btn.itemID = nil
-            if rowStar[slot] then rowStar[slot]:Hide() end
+            btn.star:Hide()
         end
     end
     for _, slot in ipairs(LEFT_SLOTS) do PaintSlot(slot) end
