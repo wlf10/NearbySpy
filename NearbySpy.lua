@@ -10590,6 +10590,135 @@ local function HeatOffsetHours()
     return 0
 end
 
+-- ── Содержимое «Сервера» от РЕАЛЬНОГО размера родителя ──────────────────────
+-- Раньше раскладка была жёсткой под окно 460x620 с панелями 428 px, поэтому в
+-- оболочке (страница ~884x817) данные занимали четверть ширины, а окно висело
+-- коробочкой по центру страницы. Теперь геометрия считается от W/H: сетка часов
+-- растягивается по ширине панели, полосы классов и зоны — от той же панели, а
+-- высота строк классов делит остаток высоты, поэтому на высокой странице низ не
+-- пустует. Параметры: top — отступ начала содержимого (в окне с шаблоном под
+-- заголовком он больше), heading — рисовать ли свой заголовок раздела.
+-- Global, не local: главный чанк стоит у потолка Lua 5.1 в 200 локалов.
+function NspBuildServerContent(parent, W, H, top, heading)
+    if type(parent) ~= "table" then return end
+    W = math.max(360, tonumber(W) or 460)
+    H = math.max(420, tonumber(H) or 620)
+    local pad = 16
+    local panelW = W - pad * 2
+    local y = tonumber(top) or -16
+
+    if heading then
+        svr.title = NewText(parent, 13, 0.93, 0.88, 0.78)
+        svr.title:SetPoint("TOPLEFT", pad, y)
+        y = y - 26
+    end
+
+    svr.date = NewText(parent, 9, 0.62, 0.55, 0.42); svr.date:SetPoint("TOPLEFT", pad, y)
+    svr.stale = NewText(parent, 9, 0.9, 0.6, 0.2); svr.stale:SetPoint("TOPRIGHT", -pad, y)
+    svr.stale:SetJustifyH("RIGHT")
+    y = y - 24
+    svr.total = NewText(parent, 16, 0.93, 0.91, 0.87); svr.total:SetPoint("TOPLEFT", pad, y)
+    svr.totalLbl = NewText(parent, 9, 0.62, 0.55, 0.42)
+    svr.totalLbl:SetPoint("LEFT", svr.total, "RIGHT", 6, -3); svr.totalLbl:SetText(L("SVR_TOTAL"))
+    y = y - 28
+    svr.factions = NewText(parent, 10, 0.8, 0.78, 0.7); svr.factions:SetPoint("TOPLEFT", pad, y)
+    y = y - 26
+
+    local function Panel(py, ph)
+        local panel = CreateFrame("Frame", nil, parent)
+        panel:SetPoint("TOPLEFT", pad, py); panel:SetSize(panelW, ph)
+        local bg = panel:CreateTexture(nil, "BACKGROUND"); bg:SetAllPoints()
+        bg:SetColorTexture(0.07, 0.055, 0.035, 1)
+        return panel
+    end
+
+    -- heat grid: 7 days x 24 hours. Шаг считается от ширины панели, поэтому при
+    -- растягивании окна сетка занимает всю ширину, а не жмётся в 360 px.
+    local stepX = math.max(12, math.floor((panelW - 44) / 24))
+    local cellW = math.max(8, stepX - 2)
+    local stepY = math.max(12, math.min(26, math.floor(stepX * 0.8)))
+    local cellH = math.max(8, stepY - 2)
+    local gridLeft = 32
+    local heatH = 24 + 7 * stepY + 22
+    local heatPanel = Panel(y, heatH)
+    local ht = NewText(heatPanel, 9, 0.62, 0.55, 0.42); ht:SetPoint("TOPLEFT", 8, -7)
+    ht:SetText(L("SVR_PRIME"))
+    svr.heatTitle = ht
+    svr.heatCells = {}
+    for d = 1, 7 do
+        local dl = NewText(heatPanel, 8, 0.55, 0.47, 0.32)
+        dl:SetPoint("TOPLEFT", 8, -27 - (d - 1) * stepY); dl:SetWidth(20)
+        dl:SetText(L("SVR_D" .. d))
+        svr.heatCells[d] = {}
+        for h = 0, 23 do
+            local cell = heatPanel:CreateTexture(nil, "ARTWORK")
+            cell:SetPoint("TOPLEFT", gridLeft + h * stepX, -24 - (d - 1) * stepY)
+            cell:SetSize(cellW, cellH)
+            cell:SetColorTexture(0.94, 0.73, 0.04, 0.04)
+            svr.heatCells[d][h] = cell
+        end
+    end
+    for h = 0, 23 do
+        local hl = NewText(heatPanel, 7, 0.4, 0.36, 0.26)
+        hl:SetPoint("TOPLEFT", gridLeft + h * stepX - 2, -(24 + 7 * stepY + 4))
+        hl:SetWidth(math.max(14, stepX + 2)); hl:SetJustifyH("CENTER")
+        hl:SetText(tostring(h))
+    end
+    svr.peak = NewText(heatPanel, 8, 0.55, 0.47, 0.32); svr.peak:SetPoint("BOTTOMLEFT", 8, 6)
+    y = y - heatH - 8
+
+    -- class bars: полоса и высота строки считаются от панели и остатка высоты —
+    -- иначе на высокой странице строки остаются по 19 px и низ пустует.
+    local rowW = panelW - 16
+    local barLeft, barRight = 96, 6
+    local barW = math.max(80, rowW - barLeft - barRight)
+    local zoneH = 56
+    local classH = math.max(120, H + y - zoneH - 8 - 16)
+    local rowH = math.max(16, math.min(30, math.floor((classH - 30) / 9)))
+    local classPanel = Panel(y, classH)
+    local ct = NewText(classPanel, 9, 0.62, 0.55, 0.42); ct:SetPoint("TOPLEFT", 8, -7)
+    ct:SetText(L("SVR_CLASSES"))
+    svr.classRows = {}
+    for i = 1, 9 do
+        local row = CreateFrame("Frame", nil, classPanel)
+        row:SetSize(rowW, rowH); row:SetPoint("TOPLEFT", 8, -22 - (i - 1) * (rowH + 1))
+        row.label = NewText(row, 10, 0.9, 0.88, 0.8); row.label:SetPoint("LEFT")
+        row.label:SetWidth(90); row.label:SetJustifyH("LEFT")
+        local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
+        if okBar and bar and bar.SetMinMaxValues then
+            bar:SetPoint("LEFT", barLeft, 0); bar:SetSize(barW, math.max(9, rowH - 5))
+            bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
+            bar:SetMinMaxValues(0, 1); bar:SetValue(0)
+            local barBg = bar:CreateTexture(nil, "BACKGROUND"); barBg:SetAllPoints()
+            barBg:SetColorTexture(0.1, 0.08, 0.05, 1)
+            row.bar = bar
+            row.value = NewText(bar, 9, 0.95, 0.93, 0.88); row.value:SetPoint("RIGHT", -4, 0)
+            row.value:SetShadowOffset(1, -1); row.value:SetShadowColor(0, 0, 0, 0.9)
+        else
+            if bar and bar.Hide then bar:Hide() end
+            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", barLeft, 0)
+            track:SetSize(barW, 8); track:SetColorTexture(0.1, 0.08, 0.05, 1)
+            row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", barLeft, 0)
+            row.fill:SetHeight(8); row.fill:SetWidth(1)
+            row.barW = barW
+            row.value = NewText(row, 9); row.value:SetPoint("LEFT", barLeft + barW + 4, 0)
+        end
+        svr.classRows[i] = row
+    end
+
+    -- зоны — последняя полоса, прижатая к низу содержимого
+    local zoneY = -(H - 16 - zoneH)
+    local zonePanel = Panel(zoneY, zoneH)
+    local zt = NewText(zonePanel, 9, 0.62, 0.55, 0.42); zt:SetPoint("TOPLEFT", 8, -7)
+    zt:SetText(L("SVR_ZONES"))
+    svr.zones = NewText(zonePanel, 9, 0.85, 0.82, 0.75); svr.zones:SetPoint("TOPLEFT", 8, -21)
+    svr.zones:SetWidth(rowW); svr.zones:SetJustifyH("LEFT")
+
+    svr.nodata = NewText(parent, 11, 0.9, 0.85, 0.7)
+    svr.nodata:SetPoint("CENTER"); svr.nodata:SetWidth(math.max(240, W - 80))
+    svr.nodata:SetJustifyH("CENTER")
+end
+
 local function BuildServerWindow()
     local okTpl, tplWin = pcall(CreateFrame, "Frame", "NearbySpyServerWindow", UIParent, "BasicFrameTemplateWithInset")
     if okTpl and tplWin and tplWin.TitleText and tplWin.Bg and tplWin.CloseButton then
@@ -10626,80 +10755,10 @@ local function BuildServerWindow()
     serverWin.TitleText:SetTextColor(1, 0.82, 0, 1)
     serverWin.CloseButton:SetScript("OnClick", function() serverWin:Hide() end)
 
-    svr.date = NewText(serverWin, 9, 0.62, 0.55, 0.42); svr.date:SetPoint("TOPLEFT", 16, -44)
-    svr.stale = NewText(serverWin, 9, 0.9, 0.6, 0.2); svr.stale:SetPoint("TOPRIGHT", -16, -44); svr.stale:SetJustifyH("RIGHT")
-    svr.total = NewText(serverWin, 16, 0.93, 0.91, 0.87); svr.total:SetPoint("TOPLEFT", 16, -62)
-    svr.totalLbl = NewText(serverWin, 9, 0.62, 0.55, 0.42)
-    svr.totalLbl:SetPoint("LEFT", svr.total, "RIGHT", 6, -3); svr.totalLbl:SetText(L("SVR_TOTAL"))
-    svr.factions = NewText(serverWin, 10, 0.8, 0.78, 0.7); svr.factions:SetPoint("TOPLEFT", 16, -86)
-
-    local function Panel(y, h)
-        local panel = CreateFrame("Frame", nil, serverWin)
-        panel:SetPoint("TOPLEFT", 16, y); panel:SetSize(428, h)
-        local bg = panel:CreateTexture(nil, "BACKGROUND"); bg:SetAllPoints(); bg:SetColorTexture(0.07, 0.055, 0.035, 1)
-        return panel
-    end
-
-    -- heat grid: 7 days x 24 hours, amber on a log scale (same curve as the site)
-    local heatPanel = Panel(-108, 170)
-    local ht = NewText(heatPanel, 9, 0.62, 0.55, 0.42); ht:SetPoint("TOPLEFT", 8, -7); ht:SetText(L("SVR_PRIME"))
-    -- the heat title carries its scope: prime time is a per-realm number, and a
-    -- title that says "PRIME TIME" over an all-realms aggregate reads as if it
-    -- described this realm
-    svr.heatTitle = ht
-    svr.heatCells = {}
-    for d = 1, 7 do
-        local dl = NewText(heatPanel, 8, 0.55, 0.47, 0.32)
-        dl:SetPoint("TOPLEFT", 8, -27 - (d - 1) * 15); dl:SetWidth(20)
-        dl:SetText(L("SVR_D" .. d))
-        svr.heatCells[d] = {}
-        for h = 0, 23 do
-            local cell = heatPanel:CreateTexture(nil, "ARTWORK")
-            cell:SetPoint("TOPLEFT", 32 + h * 15, -24 - (d - 1) * 15)
-            cell:SetSize(13, 13)
-            cell:SetColorTexture(0.94, 0.73, 0.04, 0.04)
-            svr.heatCells[d][h] = cell
-        end
-    end
-    for h = 0, 23 do
-        local hl = NewText(heatPanel, 7, 0.4, 0.36, 0.26)
-        hl:SetPoint("TOPLEFT", 32 + h * 15 - 2, -133); hl:SetWidth(17); hl:SetJustifyH("CENTER")
-        hl:SetText(tostring(h))
-    end
-    svr.peak = NewText(heatPanel, 8, 0.55, 0.47, 0.32); svr.peak:SetPoint("BOTTOMLEFT", 8, 6)
-
-    -- class bars: StatusBar with texture fallback (same pattern as the tactical window)
-    local classPanel = Panel(-286, 207)
-    local ct = NewText(classPanel, 9, 0.62, 0.55, 0.42); ct:SetPoint("TOPLEFT", 8, -7); ct:SetText(L("SVR_CLASSES"))
-    svr.classRows = {}
-    for i = 1, 9 do
-        local row = CreateFrame("Frame", nil, classPanel)
-        row:SetSize(412, 19); row:SetPoint("TOPLEFT", 8, -22 - (i - 1) * 20)
-        row.label = NewText(row, 10, 0.9, 0.88, 0.8); row.label:SetPoint("LEFT"); row.label:SetWidth(90); row.label:SetJustifyH("LEFT")
-        local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
-        if okBar and bar and bar.SetMinMaxValues then
-            bar:SetPoint("LEFT", 96, 0); bar:SetSize(240, 13)
-            bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
-            bar:SetMinMaxValues(0, 1); bar:SetValue(0)
-            local barBg = bar:CreateTexture(nil, "BACKGROUND"); barBg:SetAllPoints(); barBg:SetColorTexture(0.1, 0.08, 0.05, 1)
-            row.bar = bar
-            row.value = NewText(bar, 9, 0.95, 0.93, 0.88); row.value:SetPoint("RIGHT", -4, 0)
-            row.value:SetShadowOffset(1, -1); row.value:SetShadowColor(0, 0, 0, 0.9)
-        else
-            if bar and bar.Hide then bar:Hide() end
-            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", 96, 0); track:SetSize(240, 8); track:SetColorTexture(0.1, 0.08, 0.05, 1)
-            row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", 96, 0); row.fill:SetHeight(8); row.fill:SetWidth(1)
-            row.value = NewText(row, 9); row.value:SetPoint("LEFT", 340, 0)
-        end
-        svr.classRows[i] = row
-    end
-
-    local zonePanel = Panel(-501, 48)
-    local zt = NewText(zonePanel, 9, 0.62, 0.55, 0.42); zt:SetPoint("TOPLEFT", 8, -7); zt:SetText(L("SVR_ZONES"))
-    svr.zones = NewText(zonePanel, 9, 0.85, 0.82, 0.75); svr.zones:SetPoint("TOPLEFT", 8, -21); svr.zones:SetWidth(412); svr.zones:SetJustifyH("LEFT")
-
-    svr.nodata = NewText(serverWin, 11, 0.9, 0.85, 0.7)
-    svr.nodata:SetPoint("CENTER"); svr.nodata:SetWidth(400); svr.nodata:SetJustifyH("CENTER")
+    -- Содержимое строится одной функцией, общей со страницей оболочки, от
+    -- реального размера окна: геометрия больше не зашита под 460x620.
+    NspBuildServerContent(serverWin, 460, 620, -44, false)
+    svr.title = serverWin.TitleText
 end
 
 local function FillServerWindow()
@@ -10729,8 +10788,9 @@ local function FillServerWindow()
         -- module rather than a missing realm
         realmNote = L("SVR_NO_REALM"):format(realm)
     end
-    if serverWin and serverWin.TitleText then
-        serverWin.TitleText:SetText(L("SVR_TITLE") .. " — " .. (scope or L("SVR_SCOPE_ALL")))
+    local titleText = svr.title or (serverWin and serverWin.TitleText)
+    if titleText and titleText.SetText then
+        titleText:SetText(L("SVR_TITLE") .. " — " .. (scope or L("SVR_SCOPE_ALL")))
     end
     if svr.heatTitle then
         svr.heatTitle:SetText(L("SVR_PRIME") .. " — " .. (scope or L("SVR_SCOPE_ALL")))
@@ -10828,7 +10888,7 @@ local function FillServerWindow()
             if row.bar then
                 row.bar:SetMinMaxValues(0, top); row.bar:SetValue(c.n); row.bar:SetStatusBarColor(r, cg, b)
             else
-                row.fill:SetWidth(math.max(1, 240 * c.n / top)); row.fill:SetColorTexture(r, cg, b, 1)
+                row.fill:SetWidth(math.max(1, (row.barW or 240) * c.n / top)); row.fill:SetColorTexture(r, cg, b, 1)
             end
             row:Show()
         else
@@ -10844,6 +10904,14 @@ local function FillServerWindow()
         end
     end
     svr.zones:SetText(table.concat(zp, " ; "))
+end
+
+-- Обновление «Сервера» живёт отдельно от окна: у содержимого два хозяина —
+-- прежнее окно (когда оболочки нет) и страница оболочки. Логика одна и та же:
+-- перечитать NearbySpyData и перекрасить виджеты.
+function NspServerRefresh()
+    local ok, err = pcall(FillServerWindow)
+    if not ok then P(L("ERR_WINDOW") .. tostring(err)) end
 end
 
 local function ShowServerWindow()
@@ -11838,6 +11906,59 @@ function NSPSHELL.BuildSettingsPage()
     }
 end
 
+-- ── Страница «Сервер» (этап 5) ───────────────────────────────────────────────
+-- Данные сервера — сетка активности, классы, зоны, тоталы — строятся той же
+-- функцией, что и в прежнем окне, но от РЕАЛЬНОГО размера страницы: окно было
+-- 460x620 с панелями 428 px, и внутри оболочки выглядело коробочкой по центру.
+-- Обновление одно на оба хозяина (`NspServerRefresh`), окно остаётся только
+-- путём отката, когда оболочки нет.
+function NSPSHELL.BuildServerPage()
+    return {
+        key = "server",
+        frame = nil,
+        root = nil,
+        build = function(self, parent)
+            local page = parent or NSPSHELL.page
+            if not page then return nil end
+            self.frame = page
+            if not self.built then
+                if type(NspBuildServerContent) ~= "function" then
+                    -- Нет построителя содержимого (обрезанный харнесс):
+                    -- вкладка пустая, ничего не ломает.
+                    self.built = true
+                    return self.frame
+                end
+                local pw = (page.GetWidth and page:GetWidth()) or 0
+                local ph = (page.GetHeight and page:GetHeight()) or 0
+                local root = CreateFrame("Frame", nil, page)
+                root:SetPoint("TOPLEFT", page, "TOPLEFT", 4, -4)
+                root:SetSize(math.max(360, pw - 8), math.max(420, ph - 8))
+                if root.SetFrameLevel and page.GetFrameLevel then
+                    pcall(root.SetFrameLevel, root, (page:GetFrameLevel() or 1) + 1)
+                end
+                self.root = root
+                NspBuildServerContent(root, root:GetWidth(), root:GetHeight(), -4, true)
+                self.built = true
+            end
+            if self.show then self:show() end
+            if self.refresh then self:refresh() end
+            return self.frame
+        end,
+        show = function(self)
+            local page = self.frame or NSPSHELL.page
+            self.frame = page
+            if page and page.Show then pcall(page.Show, page) end
+            if self.root and self.root.Show then pcall(self.root.Show, self.root) end
+        end,
+        hide = function(self)
+            if self.root and self.root.Hide then pcall(self.root.Hide, self.root) end
+        end,
+        refresh = function(self)
+            if type(NspServerRefresh) == "function" then pcall(NspServerRefresh) end
+        end,
+    }
+end
+
 function NSPSHELL.InitPages()
     if next(NSPSHELL.pages) then return NSPSHELL.pages end
     if NSPSHELL.nativePlayers then
@@ -11849,11 +11970,16 @@ function NSPSHELL.InitPages()
             open = function() pcall(ShowWindow) end,
         })
     end
-    NSPSHELL.pages.server = NSPSHELL.BuildLegacyPage({
-        key = "server",
-        name = "NearbySpyServerWindow",
-        open = function() pcall(ShowServerWindow) end,
-    })
+    if type(NSPSHELL.BuildServerPage) == "function" and type(NspBuildServerContent) == "function" then
+        -- Этап 5: данные сервера строятся в странице и тянутся по её размеру.
+        NSPSHELL.pages.server = NSPSHELL.BuildServerPage()
+    else
+        NSPSHELL.pages.server = NSPSHELL.BuildLegacyPage({
+            key = "server",
+            name = "NearbySpyServerWindow",
+            open = function() pcall(ShowServerWindow) end,
+        })
+    end
     NSPSHELL.pages.favs = NSPSHELL.BuildLegacyPage({
         key = "favs",
         name = "NearbySpyFavWindow",
