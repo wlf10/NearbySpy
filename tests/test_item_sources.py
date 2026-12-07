@@ -339,7 +339,8 @@ class SourceWiringTests(unittest.TestCase):
 
     def test_favourites_are_marked_in_the_list_and_reachable_by_command(self):
         self.assertIn('row.fav:SetText', self.src, "в строке списка нет звезды избранного")
-        self.assertIn('elseif msg == "fav" then', self.src, "нет команды /nspy fav")
+        self.assertTrue('elseif msg == "fav"' in self.src, "нет команды /nspy fav")
+        self.assertIn('AddFavName', self.src, "нет добавления в избранное по имени")
         self.assertIn("NSP_CARD.OpenFavorites", self.src, "команда не открывает окно избранного")
 
 

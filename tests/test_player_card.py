@@ -477,6 +477,69 @@ class PaperdollLayoutTests(CardHarness):
         self.assertEqual(16, len(ghosts), "силуэт остался под надетой вещью")
 
 
+class CardFavFromChatTests(CardHarness):
+    """Избранное по нику из чата: кнопка «+ из чата» и /nspy fav add."""
+
+    def test_add_by_name_without_a_record_keeps_the_name_key(self):
+        # пока игрока не встречали — ключ только имя, строка помечается «не встречался»
+        ok, why, key, stored = self.lua.eval("""function()
+            local db = { players = {} }
+            local ok, why, key = NSP_CARD.AddFavName(db, "Кира")
+            return tostring(ok), tostring(why), tostring(key), tostring(db.fav.p["Кира"] ~= nil)
+        end""")()
+        self.assertEqual("true", ok)
+        self.assertEqual("added", why)
+        self.assertEqual("Кира", key, "ключ избранного должен быть именем без мира")
+        self.assertEqual("true", stored)
+
+    def test_add_by_name_uses_the_record_key_when_known(self):
+        ok, why, key = self.lua.eval("""function()
+            local db = { players = { ["1"] = { name = "Кира", realm = "Мир" } } }
+            local ok, why, key = NSP_CARD.AddFavName(db, "Кира")
+            return tostring(ok), tostring(why), tostring(key)
+        end""")()
+        self.assertEqual(("true", "added", "Кира-Мир"), (ok, why, key))
+
+    def test_add_is_idempotent(self):
+        why = self.lua.eval("""function()
+            local db = { players = {} }
+            NSP_CARD.AddFavName(db, "Кира")
+            local _, why = NSP_CARD.AddFavName(db, "Кира")
+            return tostring(why)
+        end""")()
+        self.assertEqual("already", why, "повторное добавление должно отвечать already")
+
+    def test_favourite_added_by_name_is_seen_on_the_record(self):
+        # звезда в карточке должна знать про ключ-имя
+        res = self.lua.eval("""function()
+            local db = { players = {}, fav = { p = { ["Кира"] = 1 }, i = {} } }
+            return tostring(NSP_CARD.IsFavPlayer(db, { name = "Кира", realm = "Мир" }))
+        end""")()
+        self.assertEqual("true", res, "избранное по имени не видно у записи с миром")
+
+    def test_toggle_removes_both_keys(self):
+        left = self.lua.eval("""function()
+            local db = { players = {}, fav = { p = { ["Кира"] = 1, ["Кира-Мир"] = 1 }, i = {} } }
+            NSP_CARD.ToggleFavPlayer(db, { name = "Кира", realm = "Мир" })
+            return tostring(db.fav.p["Кира"]) .. "|" .. tostring(db.fav.p["Кира-Мир"])
+        end""")()
+        self.assertEqual("nil|nil", left, "снятие из избранного оставило второй ключ")
+
+    def test_catch_mode_turns_on_and_off(self):
+        on, off = self.lua.eval("""function()
+            local a = NSP_CARD.FavCatch(true)
+            local b = NSP_CARD.FavCatch(false)
+            return tostring(a), tostring(b)
+        end""")()
+        self.assertEqual(("true", "false"), (on, off))
+
+    def test_catch_hook_is_installed_through_a_global(self):
+        src = CARD_FILE.read_text(encoding="utf-8")
+        self.assertIn('hooksecurefunc, "SetItemRef"', src,
+                      "ловля ника должна идти через хук SetItemRef после штатного обработчика")
+        self.assertIn('^player:', src, "не разбирается ссылка player: из чата")
+
+
 class Card3DModelTests(CardHarness):
     """3D: тело по сохранённому id модели + шмот через TryOn (DressUpModel)."""
 

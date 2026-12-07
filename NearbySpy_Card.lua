@@ -138,18 +138,55 @@ function CARD.PlayerKey(rec)
     return name .. "-" .. realm
 end
 
+-- Поиск записи по имени без учёта регистра (мир из чата неизвестен).
+-- Возвращает самую свежую запись и число совпадений.
+local function FindByName(db, name)
+    local want = tostring(name or ""):lower()
+    if want == "" or type(db) ~= "table" or type(db.players) ~= "table" then return nil, 0 end
+    local found, n = nil, 0
+    for _, rec in pairs(db.players) do
+        if type(rec) == "table" and type(rec.name) == "string" and rec.name:lower() == want then
+            n = n + 1
+            if not found or (tonumber(rec.lastSeen) or 0) > (tonumber(found.lastSeen) or 0) then found = rec end
+        end
+    end
+    return found, n
+end
+
+-- Добавить в избранное ПО ИМЕНИ: из чата мир не известен, поэтому если запись
+-- уже есть — берём её ключ (имя-мир), иначе кладём ключ-имя и в списке такая
+-- строка честно помечается «не встречался».
+function CARD.AddFavName(db, name)
+    db = db or DB()
+    local fav = FavTable(db, true)
+    name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if not fav or name == "" then return false, "name" end
+    local rec = FindByName(db, name)
+    local key = rec and CARD.PlayerKey(rec) or name
+    if not key or key == "" then return false, "name" end
+    if fav.p[key] ~= nil then return true, "already", key end
+    fav.p[key] = time and time() or 0
+    return true, "added", key
+end
+
 function CARD.IsFavPlayer(db, rec)
     local fav = FavTable(db or DB(), false)
     local key = CARD.PlayerKey(rec)
-    return (fav and key and fav.p[key] ~= nil) and true or false
+    if not (fav and key) then return false end
+    if fav.p[key] ~= nil then return true end
+    -- в избранное могли добавить по имени, когда мир был неизвестен
+    local name = type(rec) == "table" and tostring(rec.name or "") or ""
+    return name ~= "" and fav.p[name] ~= nil
 end
 
 function CARD.ToggleFavPlayer(db, rec)
     local fav = FavTable(db or DB(), true)
     local key = CARD.PlayerKey(rec)
     if not fav or not key then return false end
-    if fav.p[key] then
+    local name = type(rec) == "table" and tostring(rec.name or "") or ""
+    if fav.p[key] ~= nil or (name ~= "" and fav.p[name] ~= nil) then
         fav.p[key] = nil
+        if name ~= "" then fav.p[name] = nil end
         return false
     end
     fav.p[key] = time and time() or 0
@@ -866,6 +903,8 @@ end
 -- ── Окно «Избранное» ────────────────────────────────────────────────────────
 -- Списки живут в SavedVariables и переживают перезаход; здесь только отрисовка.
 local favRows = { players = {}, items = {} }
+local favAdd                 -- кнопка «+ из чата»
+local favCatch = false       -- режим ловли: следующий клик по нику в чате = добавить
 local favHead = {}
 local favEmpty
 
@@ -933,6 +972,18 @@ local function BuildFavorites()
     favHead.items = NewLine(host, "large", 1, 0.82, 0.2)
     favHead.items:SetPoint("TOPLEFT", 12, -232)
     favHead.items:SetWidth(W - 40)
+    -- Кнопка «поймать ник из чата»: нажал — следующий клик по нику в чате
+    -- добавляет игрока, режим гаснет сам.
+    local addBtn = CreateFrame("Button", nil, host)
+    addBtn:SetSize(150, 20)
+    addBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -14, -6)
+    addBtn.label = NewLine(addBtn, "small", 1, 0.82, 0.2)
+    addBtn.label:SetPoint("RIGHT", -4, 0)
+    addBtn:SetScript("OnClick", function()
+        if type(CARD.FavCatch) == "function" then CARD.FavCatch(not favCatch) end
+    end)
+    favAdd = addBtn
+
     favEmpty = NewLine(host, "small", 0.72, 0.68, 0.56)
     favEmpty:SetPoint("TOPLEFT", 12, -262)
     favEmpty:SetWidth(W - 40)
@@ -978,6 +1029,14 @@ local function BuildFavorites()
         favRows.items[i] = btn
     end
 
+    -- Режим ловли ника гаснет, когда окно закрывают: иначе следующий клик по
+    -- нику в чате добавил бы игрока «неожиданно для себя».
+    if w.HookScript then
+        w:HookScript("OnHide", function()
+            if favCatch then pcall(CARD.FavCatch, false) end
+        end)
+    end
+
     favWin = w
     return w
 end
@@ -1002,6 +1061,7 @@ local function FillFavorites()
             row.rec = rec
             local name = rec and tostring(rec.name or entry.key) or tostring(entry.key)
             local tail = ""
+            if not rec then tail = "  -  " .. L("FAV_UNSEEN") end
             if rec then
                 local bits = {}
                 if rec.class and rec.class ~= "" then
@@ -1054,6 +1114,49 @@ local function FillFavorites()
     else
         favEmpty:Hide()
     end
+end
+
+-- Режим ловли ника: включаем подсказку, ждём клик по нику в чате.
+-- Клик по нику в чате клиент отдаёт через SetItemRef("player:Имя-Мир"); хук
+-- стоит ПОСЛЕ штатного обработчика (hooksecurefunc), поэтому меню клиента и
+-- переходы работают как обычно — мы только добавляем игрока в избранное.
+local catchHooked = false
+local function InstallCatchHook()
+    if catchHooked then return end
+    if type(hooksecurefunc) ~= "function" then return end
+    local ok = pcall(hooksecurefunc, "SetItemRef", function(link)
+        if not favCatch or type(link) ~= "string" then return end
+        local name = link:match("^player:([^:%s%-]+)")
+        if not name or name == "" then return end
+        local okAdd, why = CARD.AddFavName(DB(), name)
+        CARD.FavCatch(false)
+        if okAdd and why == "added" then
+            print("|cff33ff99NearbySpy|r " .. L("FAV_ADDED"):format(name))
+        elseif okAdd then
+            print("|cff33ff99NearbySpy|r " .. L("FAV_ALREADY"):format(name))
+        end
+        pcall(CARD.Refresh)
+    end)
+    catchHooked = ok and true or false
+end
+
+function CARD.FavCatch(on)
+    favCatch = on and true or false
+    if favCatch then pcall(InstallCatchHook) end
+    if favAdd and favAdd.label then
+        favAdd.label:SetText(favCatch and L("FAV_CATCH_ON") or L("FAV_ADD_CHAT"))
+        if favAdd.label.SetTextColor then
+            if favCatch then
+                favAdd.label:SetTextColor(1, 0.96, 0.45)
+            else
+                favAdd.label:SetTextColor(1, 0.82, 0.2)
+            end
+        end
+    end
+    if favCatch then
+        print("|cff33ff99NearbySpy|r " .. L("FAV_CATCH_HINT"))
+    end
+    return favCatch
 end
 
 function CARD.OpenFavorites()

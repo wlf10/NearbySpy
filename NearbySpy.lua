@@ -10810,12 +10810,27 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         --   /nspy whotest              three send paths, 15 s each
         --   /nspy whotest gap 150 4    four button clicks, 150 s apart
         StartWhoTest(msg:match("^whotest%s+(.*)$"))
-    elseif msg == "fav" then
+    elseif msg == "fav" or msg:match("^fav%s+") then
         if type(NSP_CARD) ~= "table" or type(NSP_CARD.OpenFavorites) ~= "function" then
             P("fav: module is missing (NearbySpy_Card.lua not loaded)")
         else
-            local okF = pcall(NSP_CARD.OpenFavorites)
-            P("fav: " .. (okF and "opened" or "failed"))
+            -- /nspy fav add <ник> — резервный путь, когда щёлкать по нику в чате
+            -- неудобно. Основной способ — кнопка «+ из чата» в окне избранного.
+            local name = msg:match("^fav%s+add%s+(.+)$")
+            if name then
+                local okAdd, why = pcall(NSP_CARD.AddFavName, GetDB(), name)
+                if okAdd and why == "added" then
+                    P("fav: added " .. name)
+                    pcall(NSP_CARD.Refresh)
+                elseif okAdd and why == "already" then
+                    P("fav: already " .. name)
+                else
+                    P("fav: /nspy fav add <name>")
+                end
+            else
+                local okF = pcall(NSP_CARD.OpenFavorites)
+                P("fav: " .. (okF and "opened" or "failed"))
+            end
         end
     elseif msg == "card" or msg:match("^card%s+") then
         -- Карточка игрока из базы: /nspy card <имя>. Поиск — точное имя, затем
