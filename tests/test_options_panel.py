@@ -157,7 +157,10 @@ end
         start = src.index("function NspSetRows()")
         end = src.index("function MinimapButton_Update()", start)
         lua.execute(PRELUDE + "\n" + src[start:end]
-                    + "\nTestBuildWindow = BuildSettingsWindow\n")
+                    + "\nTestBuildPage = function()\n"
+                      "    NSP_SET_PAGE = NSP_SET_PAGE or {}\n"
+                      "    NspLayRows(NewText(), -30, NSP_SET_PAGE, \"Page\")\n"
+                      "end\n")
         return lua, g
 
     def rows(self, table):
@@ -235,13 +238,12 @@ end
         _, g = self.build(modern=False, old=False)
         self.assertFalse(g["NspRegisterOptions"]())
 
-    def test_without_any_api_the_command_opens_the_addon_window(self):
-        # срез переопределяет ShowSettingsWindow настоящей функцией, поэтому
-        # проверяем её следствие: собственное окно аддона построено (иначе
-        # игрок нажал бы «настройки» и не увидел ничего).
+    def test_without_any_api_the_command_reports_failure(self):
+        # Своего окна настроек больше нет (этап 7): без обеих API открывать
+        # нечего, и команда обязана сказать это явно, а не делать вид.
         _, g = self.build(modern=False, old=False)
         self.assertFalse(g["NspOpenOptions"]())
-        self.assertIsNotNone(g["optWin"], "должно открыться собственное окно аддона")
+        self.assertIsNone(g["NearbySpySettings"], "окно настроек не должно создаваться")
 
     def test_registration_is_idempotent(self):
         _, g = self.build(modern=True, old=True)
@@ -264,18 +266,20 @@ end
         self.assertEqual(checks_expected, len(from_panel))
         self.assertEqual(selects_expected, len(selects_panel))
 
-    def test_panel_widgets_are_stored_separately_from_the_window(self):
+    def test_panel_widgets_are_stored_separately_from_the_page(self):
         # общая таблица означала бы, что последний построенный хозяин затирает
-        # виджеты другого: перестают обновляться либо окно, либо панель
+        # виджеты другого: перестают обновляться либо страница, либо панель
         _, g = self.build()
+        g["TestBuildPage"]()
         g["NspRegisterOptions"]()
         self.assertIsNotNone(g["optRows"]["peer"])
-        self.assertIsNone(g["opt"]["peer"])
+        self.assertIsNotNone(g["NSP_SET_PAGE"]["peer"])
+        self.assertTrue(bool(g["optRows"] != g["NSP_SET_PAGE"]))
 
-    def test_panel_dropdowns_do_not_reuse_window_names(self):
+    def test_panel_dropdowns_do_not_reuse_the_page_names(self):
         _, g = self.build()
-        # окно первым: его дропдауны занимают имена NearbySpyLangDD/NearbySpyTzDD
-        g["TestBuildWindow"]()
+        # страница первым: её дропдауны занимают имена NearbySpyLangDD...Page
+        g["TestBuildPage"]()
         g["NspRegisterOptions"]()      # не должно упасть на duplicate name
         names = [str(r["dd"]) for r in self.rows(g["SELECT_ROWS"])]
         self.assertEqual(len(names), len(set(names)), names)
@@ -286,14 +290,14 @@ end
         # переписать только окно, вкладка в меню клиента останется на старом
         # языке до /reload — и наоборот.
         lua, g = self.build()
-        g["TestBuildWindow"]()
+        g["TestBuildPage"]()
         g["NspRegisterOptions"]()
         lua.execute("function L(k) return 'NEW:' .. k end")
         g["NspRelabelRows"](g["optRows"])
-        g["NspRelabelRows"](g["opt"])
+        g["NspRelabelRows"](g["NSP_SET_PAGE"])
         self.assertEqual("NEW:SET_PEER", str(g["optRows"]["peerLabel"]["text"]))
         self.assertEqual("NEW:SET_PEER_D", str(g["optRows"]["peerDesc"]["text"]))
-        self.assertEqual("NEW:SET_PEER", str(g["opt"]["peerLabel"]["text"]))
+        self.assertEqual("NEW:SET_PEER", str(g["NSP_SET_PAGE"]["peerLabel"]["text"]))
         self.assertEqual("NEW:SET_LANG", str(g["optRows"]["lang"]["label"]["text"]))
 
     def test_panel_values_follow_the_saved_settings(self):

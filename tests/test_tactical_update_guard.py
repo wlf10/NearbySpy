@@ -18,7 +18,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "NearbySpy.lua"
 def block() -> str:
     src = SOURCE.read_text(encoding="utf-8")
     start = src.index("TacticalUpdate = function()")
-    end = src.index("local function BuildWindow()", start)
+    end = src.index("-- ============ server census window", start)
     return src[start:end]
 
 

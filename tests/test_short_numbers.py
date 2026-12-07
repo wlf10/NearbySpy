@@ -80,7 +80,7 @@ class RenderedNumbersTests(unittest.TestCase):
         # Только тело TacticalUpdate: в файле есть ещё отладочные строки чата
         # (D(...) с «%d»), они к числам окна отношения не имеют.
         start = full.index("TacticalUpdate = function()")
-        self.src = full[start:full.index("local function BuildWindow()", start)]
+        self.src = full[start:full.index("-- ============ server census window", start)]
 
     def test_no_raw_counters_in_the_window(self):
         offenders = []

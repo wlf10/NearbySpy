@@ -266,29 +266,6 @@ CARD.ShowItemTooltip = function() end
                          "пустое состояние не нарисовано при отсутствии окна")
         self.assertTrue(bool(g.favEmpty.shown), "текст пустого состояния скрыт")
 
-    def test_fill_uses_the_window_title_when_present(self):
-        lua = LuaRuntime(unpack_returned_tuples=True)
-        lua.execute(PRELUDE + r"""
-CARD = {}
-favHead = { players = framePool("FontString"), items = framePool("FontString") }
-favRows = { players = {}, items = {} }
-favEmpty = framePool("FontString")
-FAV_LIST_MAX = 999
-function DB() return {} end
-function FavTable(db, includeItems) return { p = {}, i = {} } end
-function SortedFavKeys(t, db) return {} end
-function FindPlayerByKey(db, key) return nil end
-function When(ts) return "when" end
-function ItemTexture(id) return nil end
-function ItemName(db, id) return "item" end
-favWin = { TitleText = framePool("FontString"),
-           IsShown = function() return true end }
-""")
-        lua.execute(fill_block() + "\nFILL = FillFavorites\nFILL()\n")
-        g = lua.globals()
-        self.assertEqual(str(g.favWin.TitleText.text), "L:FAV_TITLE",
-                         "заголовок окна не обновился")
-
 
 class FavWiringTests(unittest.TestCase):
     def test_init_pages_builds_pages_only(self):
@@ -305,8 +282,8 @@ class FavWiringTests(unittest.TestCase):
         block = CARD_SRC[start:start + 500]
         self.assertIn('NSPSHELL.Select, "favs"', block,
                       "открытие избранного не переключает вкладку оболочки")
-        self.assertIn("OpenFavWindow", block,
-                      "без оболочки нет пути к прежнему окну")
+        self.assertNotIn("OpenFavWindow", block,
+                         "вкладка не должна открывать отдельное окно избранного")
 
     def test_refresh_covers_the_shell_page(self):
         start = CARD_SRC.index("function CARD.Refresh()")
@@ -314,9 +291,12 @@ class FavWiringTests(unittest.TestCase):
         self.assertIn("FavPageShown", block,
                       "перерисовка избранного не видит страницу оболочки")
 
-    def test_legacy_window_is_still_buildable(self):
-        self.assertIn("function CARD.OpenFavWindow()", CARD_SRC)
-        self.assertIn("CARD.BuildFavContent(w.Inset or w, W, H, -8, FAV_LIST_MAX)", CARD_SRC)
+    def test_favourites_window_code_is_gone(self):
+        """Этап 7: своего окна избранного в коде больше нет."""
+        for gone in ("NearbySpyFavWindow", "function CARD.OpenFavWindow",
+                     "local function BuildFavorites", "favWin"):
+            self.assertNotIn(gone, CARD_SRC, f"остался код окна избранного: {gone}")
+        self.assertIn("function CARD.BuildFavContent", CARD_SRC)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,8 @@ local TACTICAL_ROW_H = 16
 local tactical = {rows = {}}
 local winList = {height = -1}
 function winList:SetHeight(h) self.height = h end
+-- Список живёт в канвасе страницы оболочки (своего окна у него больше нет)
+tactical.listHost = winList
 local function Round4(x) return x end
 local function L(k) return k end
 local function ClassColorRGB() return 1, 1, 1 end

@@ -6,6 +6,19 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
 
     Дельта к выпущенной 1.6.7.
 
+    1.6.17 (2026-12-07) — прежние окна удалены из кода (финал этапа 7). Оболочка
+    перестала быть надстройкой над старыми окнами, поэтому удалены сами окна:
+    список игроков (`NearbySpyWindow`), «Сервер» (`NearbySpyServerWindow`),
+    «Настройки» (`NearbySpySettings`) и «Избранное» (`NearbySpyFavWindow`), вместе
+    с их открывалками (`ShowWindow`/`ShowServerWindow`/`ShowSettingsWindow`/
+    `OpenFavWindow`). Все точки входа — `/nspy`, `/nspy server`, `/nspy find`,
+    `/nspy settings`, плитки хаба, ПКМ по миникарте, открытие избранного — ведут
+    на вкладки оболочки. `NspOpenOptions` остался открывать штатную вкладку в меню
+    модификаций клиента (это не окно аддона), а без обеих API честно возвращает
+    false. Снятие нативной хромы (`StripChrome` и помощники) сохранено: оно
+    применяется к СВОЕМУ окну оболочки из `NSPSHELL.Skin`. Файл стал короче на
+    ~450 строк; сторож `tests/test_no_legacy_windows.py` не даёт окнам вернуться.
+
     1.6.17 (2026-12-07) — снят legacy-мост оболочки (этап 7). Удалены
     `NSPSHELL.Embed`, `NSPSHELL.Place`, `NSPSHELL.BuildLegacyPage`, реестр
     `NSPSHELL.embedded`, перехват `OnShow` у встраиваемых окон и диагностика

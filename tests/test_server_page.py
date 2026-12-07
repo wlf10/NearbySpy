@@ -35,14 +35,14 @@ SRC = SOURCE.read_text(encoding="utf-8")
 
 def shell_block() -> str:
     start = SRC.index("-- ============ оболочка: одно окно с сайдбаром ============")
-    end = SRC.index("-- ============ settings window ============", start)
+    end = SRC.index("-- ============ settings rows ============", start)
     return SRC[start:end]
 
 
 def server_block() -> str:
-    """Секция сервера: от объявлений до ShowServerWindow (его не берём)."""
-    start = SRC.index("local serverWin\nlocal svr = {}")
-    end = SRC.index("local function ShowServerWindow()", start)
+    """Секция сервера: объявления, раскладка контента и заливка данными."""
+    start = SRC.index("local svr = {}")
+    end = SRC.index("-- ============ hub window + minimap button", start)
     return SRC[start:end]
 
 

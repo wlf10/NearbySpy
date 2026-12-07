@@ -90,7 +90,9 @@ class RepaintCoalescingTests(unittest.TestCase):
         C_Timer = {After = function(delay, fn) SCHEDULED[#SCHEDULED + 1] = {delay = delay, fn = fn} end}
         PAINTS = 0
         function TacticalUpdate() PAINTS = PAINTS + 1 end
-        NearbySpyWindow = {IsShown = function() return """ + ("true" if shown else "false") + """ end}
+        -- Видимость списка определяется вкладкой оболочки (своего окна нет).
+        LIST_SHOWN = """ + ("true" if shown else "false") + """
+        function NspPlayersShown() return LIST_SHOWN == true end
         """ + repaint_block() + "\nTestRequest = NspRequestRepaint\n")
         return lua, lua.globals()
 
@@ -128,7 +130,7 @@ class RepaintCoalescingTests(unittest.TestCase):
     def test_paint_is_skipped_if_window_hid_meanwhile(self):
         self.lua, g = self.build()
         g["TestRequest"]()
-        self.lua.execute("NearbySpyWindow.IsShown = function() return false end")
+        self.lua.execute("LIST_SHOWN = false")
         self.run_scheduled(g)
         self.assertEqual(0, g["PAINTS"], "перерисовали окно, которое уже закрыто")
 

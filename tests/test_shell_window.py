@@ -37,7 +37,7 @@ SRC = SOURCE.read_text(encoding="utf-8")
 
 def shell_block() -> str:
     start = SRC.index("-- ============ оболочка: одно окно с сайдбаром ============")
-    end = SRC.index("-- ============ settings window ============", start)
+    end = SRC.index("-- ============ settings rows ============", start)
     return SRC[start:end]
 
 

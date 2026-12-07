@@ -9153,23 +9153,18 @@ local function ShowHelpWindow()
 end
 
 -- Main window state.
-local win, winList
-
 local function NspPlayersShown()
-    if type(NSPSHELL) == "table" and NSPSHELL.win and NSPSHELL.current == "players" then
-        local page = NSPSHELL.pages and NSPSHELL.pages.players
-        if page and page.frame and page.frame.IsShown and page.frame:IsShown() then return true end
-        if NSPSHELL.page and NSPSHELL.page.IsShown and NSPSHELL.page:IsShown() then return true end
+    -- Список живёт только на вкладке оболочки: своего окна у него больше нет.
+    if type(NSPSHELL) ~= "table" or not NSPSHELL.win or NSPSHELL.current ~= "players" then
+        return false
     end
-    return win and win.IsShown and win:IsShown() or false
+    local page = NSPSHELL.pages and NSPSHELL.pages.players
+    if page and page.frame and page.frame.IsShown and page.frame:IsShown() then return true end
+    return (NSPSHELL.page and NSPSHELL.page.IsShown and NSPSHELL.page:IsShown()) and true or false
 end
 
 local function NspPlayersRefresh()
     return pcall(TacticalUpdate)
-end
-
-local function HideWindow()
-    if win then win:Hide() end
 end
 
 -- Scout / Tactical window. It intentionally uses only basic textures and
@@ -9715,7 +9710,7 @@ local function TacticalRows()
     -- UIParent, и весь пул строк оказывается в ЛЕВОМ ВЕРХНЕМ УГЛУ экрана без
     -- рамки (живой дефект 08.12.2026: «список вне окна, а окно пустое»).
     -- Строки живут в канвасе страницы, поэтому нет канваса — нет и списка.
-    local host = tactical.listHost or winList
+    local host = tactical.listHost
     if not host then return 0 end
     for slot = 1, viewRows do
         local idx = first + slot - 1
@@ -9728,8 +9723,8 @@ local function TacticalRows()
         else
         -- Строку создаём СРАЗУ на хосте: родителем не может быть nil (иначе
         -- UIParent и угол экрана). Регистрация в пуле безусловная — иначе на
-        -- legacy-пути (host == winList) пул не заполнялся и каждый перепрос
-        -- плодил новые фреймы.
+        -- поэтому регистрация в пуле безусловная: иначе каждый перепрос плодил
+        -- новые фреймы.
         local row = tactical.rows[slot]
         if not row then
             row = TacticalRow(host, slot)
@@ -10247,13 +10242,7 @@ end
 -- остальные в окне ожидания ничего не делают. Задержка — REPAINT_DELAY.
 function NspRequestRepaint()
     local shown = NspPlayersShown
-    if type(shown) ~= "function" then
-        shown = function()
-            local legacyWin = _G and _G.NearbySpyWindow
-            return legacyWin and type(legacyWin.IsShown) == "function" and legacyWin:IsShown() or false
-        end
-    end
-    if not shown() then return end
+    if type(shown) ~= "function" or not shown() then return end
     if tactical.repaintDue then return end
     if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
         local refresh = NspPlayersRefresh or function() return pcall(TacticalUpdate) end
@@ -10486,82 +10475,6 @@ local function NspBuildPlayersContent(parent)
     hint:SetText(L("WIN_HINT"))
 end
 
-local function BuildWindow()
-    -- Blizzard-native chrome first: the Forever build ships the modern panel
-    -- template (Blizzard_UIPanelTemplates/Mainline/UIPanelTemplates.xml).
-    -- Template text uses GameFont objects, which are empty in this client, so
-    -- the bundled font is applied onto TitleText explicitly. If the template
-    -- is missing, fall back to hand-drawn gold chrome in the same palette.
-    local okTpl, tplWin = pcall(CreateFrame, "Frame", "NearbySpyWindow", UIParent, "BasicFrameTemplateWithInset")
-    if okTpl and tplWin and tplWin.TitleText and tplWin.Bg and tplWin.CloseButton then
-        win = tplWin
-    else
-        if tplWin and tplWin.Hide then tplWin:Hide() end
-        win = CreateFrame("Frame", "NearbySpyWindow", UIParent)
-        local bg = win:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints(); bg:SetColorTexture(0.03, 0.025, 0.02, 0.97)
-        local header = win:CreateTexture(nil, "BORDER")
-        header:SetPoint("TOPLEFT", 1, -1); header:SetPoint("TOPRIGHT", -1, -1); header:SetHeight(42)
-        header:SetColorTexture(0.18, 0.13, 0.06, 1)
-        for _, edge in ipairs({
-            {"TOPLEFT", "TOPRIGHT", true}, {"BOTTOMLEFT", "BOTTOMRIGHT", true},
-            {"TOPLEFT", "BOTTOMLEFT", false}, {"TOPRIGHT", "BOTTOMRIGHT", false},
-        }) do
-            local texture = win:CreateTexture(nil, "OVERLAY")
-            texture:SetPoint(edge[1]); texture:SetPoint(edge[2])
-            if edge[3] then texture:SetHeight(1) else texture:SetWidth(1) end
-            texture:SetColorTexture(0.55, 0.42, 0.18, 1)
-        end
-        win.TitleText = NewText(win, 14, 1, 0.82, 0)
-        ApplyFont(win.TitleText, 14, "OUTLINE")
-        win.TitleText:SetPoint("TOPLEFT", 15, -14)
-        win.CloseButton = CreateFrame("Button", nil, win)
-        win.CloseButton:SetSize(26, 26); win.CloseButton:SetPoint("TOPRIGHT", -8, -8)
-        local text = NewText(win.CloseButton, 15, 0.85, 0.65, 0.25); text:SetPoint("CENTER"); text:SetText("x")
-    end
-    win:SetSize(NSP_CONST.WIN_W, NSP_CONST.WIN_H)
-    win:SetPoint("CENTER")
-    SolidUnderlay(win)
-    win:SetFrameStrata("DIALOG")
-    StackWindow(win, 100)
-    win:SetMovable(true)
-    win:EnableMouse(true)
-    win:RegisterForDrag("LeftButton")
-    win:SetScript("OnDragStart", win.StartMoving)
-    win:SetScript("OnDragStop", win.StopMovingOrSizing)
-    win:EnableKeyboard(true)
-    win:SetScript("OnKeyDown", function(_, key)
-        if key == "ESCAPE" then NspKeyboardPropagate(win, false); HideWindow()
-        else NspKeyboardPropagate(win, true) end
-    end)
-
-    -- Blizzard panel title: NORMAL_FONT gold
-    ApplyFont(win.TitleText, 14, "OUTLINE")
-    win.TitleText:SetText("NearbySpy")
-    win.TitleText:SetTextColor(1, 0.82, 0, 1)
-    local subtitle = NewText(win, 8, 0.55, 0.47, 0.32)
-    subtitle:SetPoint("LEFT", win.TitleText, "RIGHT", 10, -2)
-    subtitle:SetWidth(400)
-    subtitle:SetText(L("UI_SUBTITLE"))
-    win.CloseButton:SetScript("OnClick", HideWindow)
-
-    NspBuildPlayersContent(win)
-    win:SetScript("OnShow", TacticalUpdate)
-end
-
-local function ShowWindow()
-    local ok, err = pcall(function()
-        if not win then
-            BuildWindow()
-        end
-        win:Show()
-        TacticalUpdate()  -- the custom beta may skip OnShow on programmatic Show()
-    end)
-    if not ok then
-        P(L("ERR_WINDOW") .. tostring(err))
-    end
-end
-
 -- ============ server census window (NearbySpy_Data companion) ============
 -- The data module ships a weekly aggregated snapshot as the global
 -- NearbySpyData (rendered by the site /api/datapack.lua — the addon itself
@@ -10569,12 +10482,8 @@ end
 -- tactical window stays lean, statistics get their own). Widgets are built
 -- once; every Show re-reads the global, so a data-module update between
 -- sessions is picked up without a rebuild.
-local serverWin
 local svr = {}
 
--- Display offset for the UTC heatmap, in hours: explicit user choice
--- (settings, db.tzOffset) beats the system clock; falls back to UTC if the
--- client lacks the os table functions.
 local function HeatOffsetHours()
     local okDb, db = pcall(GetDB)
     if okDb and type(db) == "table"
@@ -10719,48 +10628,6 @@ function NspBuildServerContent(parent, W, H, top, heading)
     svr.nodata:SetJustifyH("CENTER")
 end
 
-local function BuildServerWindow()
-    local okTpl, tplWin = pcall(CreateFrame, "Frame", "NearbySpyServerWindow", UIParent, "BasicFrameTemplateWithInset")
-    if okTpl and tplWin and tplWin.TitleText and tplWin.Bg and tplWin.CloseButton then
-        serverWin = tplWin
-    else
-        if tplWin and tplWin.Hide then tplWin:Hide() end
-        serverWin = CreateFrame("Frame", "NearbySpyServerWindow", UIParent)
-        local bg = serverWin:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints(); bg:SetColorTexture(0.03, 0.025, 0.02, 0.97)
-        serverWin.TitleText = NewText(serverWin, 14, 1, 0.82, 0)
-        serverWin.TitleText:SetPoint("TOPLEFT", 15, -14)
-        local btn = CreateFrame("Button", nil, serverWin)
-        btn:SetSize(26, 26); btn:SetPoint("TOPRIGHT", -8, -8)
-        local label = NewText(btn, 15, 0.85, 0.65, 0.25); label:SetPoint("CENTER"); label:SetText("x")
-        serverWin.CloseButton = btn
-    end
-    serverWin:SetSize(460, 620)
-    serverWin:SetPoint("CENTER")
-    SolidUnderlay(serverWin)
-    serverWin:SetFrameStrata("DIALOG")
-    StackWindow(serverWin, 300)
-    serverWin:SetMovable(true)
-    serverWin:EnableMouse(true)
-    serverWin:RegisterForDrag("LeftButton")
-    serverWin:SetScript("OnDragStart", serverWin.StartMoving)
-    serverWin:SetScript("OnDragStop", serverWin.StopMovingOrSizing)
-    serverWin:EnableKeyboard(true)
-    serverWin:SetScript("OnKeyDown", function(_, key)
-        if key == "ESCAPE" then NspKeyboardPropagate(serverWin, false); serverWin:Hide()
-        else NspKeyboardPropagate(serverWin, true) end
-    end)
-    ApplyFont(serverWin.TitleText, 14, "OUTLINE")
-    serverWin.TitleText:SetText(L("SVR_TITLE"))
-    serverWin.TitleText:SetTextColor(1, 0.82, 0, 1)
-    serverWin.CloseButton:SetScript("OnClick", function() serverWin:Hide() end)
-
-    -- Содержимое строится одной функцией, общей со страницей оболочки, от
-    -- реального размера окна: геометрия больше не зашита под 460x620.
-    NspBuildServerContent(serverWin, 460, 620, -44, false)
-    svr.title = serverWin.TitleText
-end
-
 local function FillServerWindow()
     local fmt = BreakUpLargeNumbers or tostring
     local data = NearbySpyData
@@ -10788,7 +10655,7 @@ local function FillServerWindow()
         -- module rather than a missing realm
         realmNote = L("SVR_NO_REALM"):format(realm)
     end
-    local titleText = svr.title or (serverWin and serverWin.TitleText)
+    local titleText = svr.title
     if titleText and titleText.SetText then
         titleText:SetText(L("SVR_TITLE") .. " — " .. (scope or L("SVR_SCOPE_ALL")))
     end
@@ -10914,19 +10781,6 @@ function NspServerRefresh()
     if not ok then P(L("ERR_WINDOW") .. tostring(err)) end
 end
 
-local function ShowServerWindow()
-    local ok, err = pcall(function()
-        if not serverWin then
-            BuildServerWindow()
-        end
-        FillServerWindow()
-        serverWin:Show()
-    end)
-    if not ok then
-        P(L("ERR_WINDOW") .. tostring(err))
-    end
-end
-
 -- ============ hub window + minimap button (18.10.2026) ============
 -- One menu window (grid of sections) opened from the minimap button or
 -- /nspy menu. The minimap button is a standalone frame (no LibDBIcon
@@ -10937,7 +10791,6 @@ end
 local hubWin
 local hub = {}
 local miniBtn
-local ShowSettingsWindow -- forward: hub tile 4 opens the settings window (defined below)
 local MinimapButton_Update   -- forward: the settings checkbox toggles the icon (defined below)
 local BuildMinimapButton     -- forward: showing the icon builds it if it never existed
 local Atan2 = math.atan2 or function(y, x) return math.atan(y, x) end
@@ -11068,15 +10921,14 @@ local function BuildHubWindow()
         function()
             -- «Игроки» живут в оболочке с 1.6.15: старая плитка открывала
             -- отдельное окно списка мимо неё (живой дефект 08.12.2026).
-            if type(NSPSHELL) == "table" then
-                NSPSHELL.Select("players")
-                if hubWin and hubWin.Hide then hubWin:Hide() end
-            else
-                ShowWindow()
-            end
+            NSPSHELL.Select("players")
+            if hubWin and hubWin.Hide then hubWin:Hide() end
         end)
     HubCell(hubWin, 1, 0, "HUB_SERVER", "HUB_SERVER_D", 1.0, 0.82, 0.0,
-        function() ShowServerWindow() end)
+        function()
+            NSPSHELL.Select("server")
+            if hubWin and hubWin.Hide then hubWin:Hide() end
+        end)
     HubCell(hubWin, 0, 1, "HUB_HELP", "HUB_HELP_D", 1.0, 0.5, 0.5,
         function()
             local ok, err = pcall(ShowHelpWindow)
@@ -11084,7 +10936,9 @@ local function BuildHubWindow()
         end)
     HubCell(hubWin, 1, 1, "HUB_SETTINGS", "HUB_SETTINGS_D", 0.75, 0.75, 0.78,
         function()
-            -- вкладка в меню модификаций клиента, а если её нет — окно аддона
+            -- вкладка оболочки + штатная вкладка в меню модификаций клиента
+            NSPSHELL.Select("settings")
+            if hubWin and hubWin.Hide then hubWin:Hide() end
             local ok, err = pcall(NspOpenOptions)
             if not ok then P(L("ERR_WINDOW") .. tostring(err)) end
         end)
@@ -11607,7 +11461,6 @@ function NSPSHELL.Geom()
         "host=" .. rect(win and win.Inset),
         "page=" .. rect(NSPSHELL.page) .. " " .. size(NSPSHELL.page),
         "side=" .. rect(NSPSHELL.side),
-        "oldWindow=" .. tostring(_G and _G.NearbySpyWindow ~= nil),
     }
     if type(tactical) == "table" then
         parts[#parts + 1] = "metric=" .. rect(tactical.total)
@@ -11840,8 +11693,8 @@ function NSPSHELL.BuildServerPage()
 end
 
 -- Реестр страниц: каждая вкладка — настоящая страница оболочки (этапы 3–6).
--- Мост «встроить старое окно и снять ему рамку» (Embed/Place/BuildLegacyPage)
--- снят на этапе 7 — оболочка больше не знает про старые окна.
+-- Мост «встроить старое окно и снять ему рамку» снят на этапе 7 — оболочка
+-- больше не знает про старые окна.
 function NSPSHELL.InitPages()
     if next(NSPSHELL.pages) then return NSPSHELL.pages end
     NSPSHELL.pages.players = NSPSHELL.BuildPlayersPage()
@@ -11914,12 +11767,10 @@ function NSPSHELL.Toggle(key)
     NSPSHELL.Select(key or "players")
 end
 
--- ============ settings window ============
--- Opened from hub tile 4 (and /nspy settings). Checkboxes write straight to
--- SV fields; future options land here. Blizzard checkbutton template with a
--- manual ASCII fallback for clients where the template is gutted.
-local optWin
-local opt = {}
+-- ============ settings rows ============
+-- Одна таблица строк (`NspSetRows`) раскладывается в ДВА места: страницу
+-- «Настройки» оболочки и вкладку в меню модификаций клиента. Своё окно настроек
+-- удалено на этапе 7 — его заменила вкладка оболочки.
 -- Виджеты второго хозяина — вкладки в меню модификаций. Отдельная таблица, иначе
 -- оба места писали бы в одну и перезатирали друг друга: после этого перестают
 -- обновляться либо галочки окна, либо панели.
@@ -12206,12 +12057,7 @@ function NspSetRows()
               -- `parent` here is whichever window hosts the row, so it tells us
               -- nothing about the PLAYER window — ask that window directly.
               local shown = NspPlayersShown
-              if type(shown) == "function" then
-                  if shown() then NspPlayersRefresh() end
-              else
-                  local mainWin = _G and _G.NearbySpyWindow
-                  if mainWin and mainWin.IsShown and mainWin:IsShown() then pcall(TacticalUpdate) end
-              end
+              if type(shown) == "function" and shown() then NspPlayersRefresh() end
               if hub and hub.Refresh then pcall(hub.Refresh) end
           end },
 
@@ -12279,77 +12125,6 @@ function NspLayRows(parent, startY, store, nameSuffix)
     return y
 end
 
-local function BuildSettingsWindow()
-    local okTpl, tplWin = pcall(CreateFrame, "Frame", "NearbySpySettings", UIParent,
-        "BasicFrameTemplateWithInset")
-    local win
-    if okTpl and tplWin and tplWin.TitleText and tplWin.Bg and tplWin.CloseButton then
-        win = tplWin
-        win.TitleText:SetText(L("HUB_SETTINGS"))
-    else
-        if tplWin and tplWin.Hide then tplWin:Hide() end
-        win = CreateFrame("Frame", "NearbySpySettings", UIParent)
-        win:SetFrameStrata("DIALOG")
-        local bg = win:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        bg:SetColorTexture(0.05, 0.05, 0.08, 0.97)
-        local title = NewText(win, 13, 1, 0.82, 0)
-        title:SetPoint("TOP", 0, -12)
-        title:SetText(L("HUB_SETTINGS"))
-        opt.title = title
-        -- the only template call without a guard: fall back to a manual X
-        local okClose, closeBtn = pcall(CreateFrame, "Button", nil, win, "UIPanelCloseButton")
-        if okClose and closeBtn then
-            closeBtn:SetPoint("TOPRIGHT", -4, -4)
-        else
-            closeBtn = CreateFrame("Button", nil, win)
-            closeBtn:SetSize(26, 26)
-            closeBtn:SetPoint("TOPRIGHT", -6, -6)
-            local x = NewText(closeBtn, 16, 1, 0.4, 0.4)
-            x:SetPoint("CENTER")
-            x:SetText("X")
-            closeBtn:SetScript("OnClick", function() win:Hide() end)
-        end
-    end
-    win:SetSize(380, 412)
-    win:SetPoint("CENTER")
-    SolidUnderlay(win)
-    win:SetFrameStrata("DIALOG")
-    StackWindow(win, 500)
-    win:SetMovable(true)
-    win:EnableMouse(true)
-    win:RegisterForDrag("LeftButton")
-    win:SetScript("OnDragStart", win.StartMoving)
-    win:SetScript("OnDragStop", win.StopMovingOrSizing)
-    win:EnableKeyboard(true)
-    NspKeyboardPropagate(win, true)
-    win:SetScript("OnKeyDown", function(_, key)
-        if key == "ESCAPE" then
-            NspKeyboardPropagate(win, false)
-            win:Hide()
-        else
-            NspKeyboardPropagate(win, true)
-        end
-    end)
-    optWin = win
-
-    -- Rows are stacked by their MEASURED height, not by fixed offsets: a
-    -- description wraps to two, three or four lines depending on the client
-    -- font and the language, so hard-coded step of 52px made the longer rows
-    -- overlap the next one (seen with the new "Accept other realms" checkbox).
-    -- Сами строки берутся из общего списка NspSetRows — того же, из которого
-    -- строится вкладка в меню модификаций.
-    local rowY = NspLayRows(win, -52, opt)
-
-    -- The window grows with its content: a fixed height clipped the last
-    -- selector once a longer description was added.
-    local needH = -rowY + 18
-    if needH < 360 then needH = 360 end
-    if win.SetHeight then win:SetHeight(needH) elseif win.SetSize then win:SetSize(380, needH) end
-
-    win:Hide()
-end
-
 -- Live relabel after a language switch: only the settings surfaces rebuild their
 -- text; windows built earlier keep their labels until /reload (hint is shown).
 -- Text is relabelled in BOTH hosts — the custom window and the client's AddOns
@@ -12376,11 +12151,6 @@ function NspRelabelRows(store)
 end
 
 RefreshSettingsText = function()
-    if optWin then
-        local tt = optWin.TitleText or opt.title
-        if tt and tt.SetText then tt:SetText(L("HUB_SETTINGS")) end
-    end
-    NspRelabelRows(opt)
     NspRelabelRows(optRows)
     -- Третий хозяин строк — страница «Настройки» в оболочке (этап 4). Без него
     -- смена языка обновляла бы окно и панель клиента, а страницу нет.
@@ -12407,15 +12177,6 @@ function NspSyncRowValues(store)
             w:SetChecked(row.getter() and true or false)
         end
     end
-end
-
-ShowSettingsWindow = function()
-    local ok, err = pcall(function()
-        if not optWin then BuildSettingsWindow() end
-        NspSyncRowValues(opt)
-        optWin:Show()
-    end)
-    if not ok then P(L("ERR_WINDOW") .. tostring(err)) end
 end
 
 -- ── Вкладка в меню модификаций клиента (Settings → AddOns → NearbySpy) ─────
@@ -12510,7 +12271,8 @@ function NspOpenOptions()
             return true
         end
     end
-    ShowSettingsWindow()
+    -- Своего окна больше нет: если в клиенте нет ни Settings, ни старого
+    -- InterfaceOptions — открывать нечего (вкладка оболочки доступна всегда).
     return false
 end
 
@@ -12656,7 +12418,7 @@ function BuildMinimapButton()
             return
         end
         if button == "RightButton" then
-            if win and win.IsShown and win:IsShown() then win:Hide() else ShowWindow() end
+            NSPSHELL.Toggle("players")
         else
             ToggleHubWindow()
         end
@@ -12775,13 +12537,12 @@ SlashCmdList["NEARBYSPY"] = function(msg)
     local db = GetDB()
     if msg == "" or msg == "show" then
         -- Одно окно с сайдбаром (этап 1, 08.12.2026): вкладка «Игроки»
-        if type(NSPSHELL) == "table" then NSPSHELL.Select("players") else ShowWindow() end
+        NSPSHELL.Select("players")
     elseif msg == "help" then
         local ok, err = pcall(ShowHelpWindow)
         if not ok then P(L("ERR_WINDOW") .. tostring(err)) end
     elseif msg == "server" then
-        -- та же оболочка, вкладка «Сервер» (пока открывает прежнее окно)
-        if type(NSPSHELL) == "table" then NSPSHELL.Select("server") else ShowServerWindow() end
+        NSPSHELL.Select("server")
     elseif msg == "shellprobe" then
         if type(NSPSHELL) == "table" and type(NSPSHELL.Probe) == "function" then
             NSPSHELL.Probe()
@@ -12855,11 +12616,7 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         end
         tactical.search = NspFoldCase(q):gsub("^%s+", ""):gsub("%s+$", "")
         tactical.listCache = nil
-        if type(NSPSHELL) == "table" then
-            pcall(function() NSPSHELL.Select("players") end)
-        else
-            pcall(ShowWindow)
-        end
+        pcall(function() NSPSHELL.Select("players") end)
         if tactical.searchBox then
             pcall(function()
                 tactical.searchBox:SetText(q)

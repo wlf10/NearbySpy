@@ -257,13 +257,21 @@ B = { name = "Волк" }
         self.assertIsNotNone(self.lua.eval("TestDB.fav.p"), "игроки не легли в db.fav.p")
         self.assertIsNotNone(self.lua.eval("TestDB.fav.i"), "предметы не легли в db.fav.i")
 
-    def test_favourites_window_opens_and_lists_items(self):
+    def test_favourites_open_switches_the_shell_tab(self):
+        # Своего окна у избранного больше нет (этап 7): открытие переключает
+        # вкладку оболочки и больше ничего не делает.
         self.lua.eval("NSP_CARD.ToggleFavItem(TestDB, 12345)")
-        self.assertTrue(self.lua.eval("NSP_CARD.OpenFavorites()"), "окно избранного не открылось")
+        self.lua.execute("""
+SELECTED = ""
+NSPSHELL = { Select = function(key) SELECTED = key; return true end }
+""")
+        self.assertTrue(self.lua.eval("NSP_CARD.OpenFavorites()"), "вкладка не открылась")
+        self.assertEqual("favs", str(self.lua.eval("SELECTED")))
 
-    def test_empty_favourites_window_still_opens(self):
-        self.assertTrue(self.lua.eval("NSP_CARD.OpenFavorites()"),
-                        "пустое избранное обязано открываться с подсказкой")
+    def test_favourites_without_the_shell_report_failure(self):
+        self.lua.execute("NSPSHELL = nil")
+        self.assertFalse(self.lua.eval("NSP_CARD.OpenFavorites()"),
+                         "без оболочки открывать нечего — обязан вернуться false")
 
 
 class LootCollectorTests(unittest.TestCase):

@@ -63,10 +63,11 @@ function OptTextHeight(fs, fallback)
     return lines * ((fallback == 14) and 14 or 11)
 end
 
--- The player window is a separate frame, built lazily; the checkbox may only
--- repaint it when it is actually on screen.
-NearbySpyWindow = { __shown = false }
-function NearbySpyWindow:IsShown() return self.__shown end
+-- Список игроков живёт на вкладке оболочки; перерисовывать его можно только
+-- когда вкладка видна (проверка живёт в NspPlayersShown).
+PLAYERS_SHOWN = false
+function NspPlayersShown() return PLAYERS_SHOWN == true end
+function NspPlayersRefresh() REPAINTS.tactical = REPAINTS.tactical + 1 end
 
 DB = { peerEnabled = true, peerAllRealms = true }
 function GetDB() return DB end
@@ -116,7 +117,11 @@ function OptCheck(parent, x, y, labelKey, descKey, getter, setter)
     local cb, label, desc = Widget(), Widget(), Widget()
     cb.GetChecked = function(self) return self.checked end
     cb.SetChecked = function(self, v) self.checked = v and true or false end
-    cb.__click = function() setter(not cb:GetChecked()) end
+    cb.__click = function()
+        local v = not cb:GetChecked()
+        cb:SetChecked(v)      -- шаблон CheckButton переключается сам
+        setter(v)
+    end
     CHECKS[labelKey] = cb
     label.text, desc.text = L(labelKey), L(descKey)
     CHECK_ROWS[#CHECK_ROWS + 1] = { key = labelKey, y = y, label = label, desc = desc }
@@ -144,14 +149,15 @@ class SettingsRealmFlagTests(unittest.TestCase):
         block = source[start:end]
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         prelude = PRELUDE.replace("DESC_TEXT_JSON", DESC_TEXT_JSON)
-        self.lua.execute(prelude + "\n" + block + "\nBuildSettingsWindow()\n"
-                         "WIN = optWin\n"
-                         "TestBuild = BuildSettingsWindow\n")
+        # Окна настроек больше нет: строки раскладываются в страницу той же
+        # функцией NspLayRows, что и в оболочке (суффикс имени обязателен).
+        self.lua.execute(prelude + "\n" + block + "\n"
+                         "PAGE = NewText()\n"
+                         "PAGE_BOTTOM = NspLayRows(PAGE, -30, opt, \"Page\")\n"
+                         "NSP_SET_PAGE = opt\n")
 
     def click(self):
-        g = self.lua.globals()
-        g["ShowSettingsWindow"]()
-        g["CHECKS"]["SET_PEER_ALL"]["__click"]()
+        self.lua.globals()["CHECKS"]["SET_PEER_ALL"]["__click"]()
 
     def rows(self, table=None):
         t = table if table is not None else self.lua.globals()["CHECK_ROWS"]
@@ -164,18 +170,17 @@ class SettingsRealmFlagTests(unittest.TestCase):
         self.assertEqual(True, cb["checked"])
 
     def test_unchecking_writes_false_and_repaints_the_list(self):
-        # the player window is open: its list must drop the foreign rows at once
-        self.lua.globals()["NearbySpyWindow"]["__shown"] = True
+        # вкладка «Игроки» открыта: список обязан сразу убрать чужие строки
+        self.lua.globals()["PLAYERS_SHOWN"] = True
         self.click()
         self.assertEqual(False, self.lua.globals()["DB"]["peerAllRealms"])
         repaints = self.lua.globals()["REPAINTS"]
         self.assertEqual(1, repaints["tactical"])
         self.assertEqual(1, repaints["hub"])
 
-    def test_unchecking_with_a_closed_player_window_does_not_repaint(self):
-        # a closed (or never built) player window has nothing to repaint; it
-        # refreshes on its own OnShow. Repainting anyway crashed the list update.
-        self.lua.globals()["NearbySpyWindow"]["__shown"] = False
+    def test_unchecking_with_a_hidden_players_tab_does_not_repaint(self):
+        # вкладка закрыта — перерисовывать нечего: она обновится при показе
+        self.lua.globals()["PLAYERS_SHOWN"] = False
         self.click()
         self.assertEqual(False, self.lua.globals()["DB"]["peerAllRealms"])
         self.assertEqual(0, self.lua.globals()["REPAINTS"]["tactical"])
@@ -222,11 +227,14 @@ class SettingsRealmFlagTests(unittest.TestCase):
                 delta, needed + 20,
                 f"gap after {prev['key']} is {delta}px, row needs only {needed}px")
 
-    def test_window_height_follows_content(self):
-        win = self.lua.globals()["WIN"]
-        self.assertIsNotNone(win["height"], "the window must size itself")
+    def test_layout_reports_the_bottom_of_the_content(self):
+        # NspLayRows возвращает Y, на котором кончилось содержимое: по нему
+        # страница/окно считают высоту. Значение обязано быть ниже последней строки.
+        bottom = self.lua.globals()["PAGE_BOTTOM"]
         last = self.rows()[-1]
-        self.assertGreater(win["height"], -last["y"], "content is taller than the window")
+        self.assertIsNotNone(last["y"])
+        self.assertLess(float(bottom), float(last["y"]),
+                        "раскладка вернула Y выше последней строки")
 
 
 if __name__ == "__main__":

@@ -85,7 +85,6 @@ local rowIcon, rowBtn = {}, {}   -- ячейки слотов: иконка и �
 local model3d                    -- DressUpModel: TryOn есть только у него
 local line                       -- FontString'ы карточки по ключам
 local shownRec
-local favWin, favLine = nil, {}
 local favItemRows                -- строки предметов в окне избранного (пул)
 local lastCloseAt = 0            -- время последнего закрытия (дебаунс)
 
@@ -1102,65 +1101,9 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
     return w, h
 end
 
-local function BuildFavorites()
-    local okTpl, w = pcall(CreateFrame, "Frame", "NearbySpyFavWindow", UIParent, "BasicFrameTemplateWithInset")
-    if not (okTpl and w and w.TitleText and w.Bg) then
-        if w and w.Hide then w:Hide() end
-        w = CreateFrame("Frame", "NearbySpyFavWindow", UIParent)
-        local bg = w:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        bg:SetColorTexture(0.03, 0.025, 0.02, 0.97)
-        w.TitleText = NewLine(w, "large", 1, 0.82, 0)
-        w.TitleText:SetPoint("TOPLEFT", 14, -12)
-        local btn = CreateFrame("Button", nil, w)
-        btn:SetSize(24, 24)
-        btn:SetPoint("TOPRIGHT", -6, -6)
-        local x = NewLine(btn, "large", 0.85, 0.65, 0.25)
-        x:SetPoint("CENTER")
-        x:SetText("x")
-        btn:SetScript("OnClick", function() w:Hide() end)
-        w.CloseButton = btn
-    end
-    w:SetSize(W, H)
-    w:SetPoint("CENTER", 24, -16)
-    w:SetFrameStrata("DIALOG")
-    w:EnableMouse(true)
-    w:SetMovable(true)
-    w:RegisterForDrag("LeftButton")
-    w:SetScript("OnDragStart", w.StartMoving)
-    w:SetScript("OnDragStop", w.StopMovingOrSizing)
-    if type(UISpecialFrames) == "table" then
-        local present = false
-        for _, name in ipairs(UISpecialFrames) do
-            if name == "NearbySpyFavWindow" then present = true; break end
-        end
-        if not present then table.insert(UISpecialFrames, "NearbySpyFavWindow") end
-    end
-    -- Содержимое строится одной функцией, общей со страницей оболочки, от
-    -- реального размера окна: геометрия больше не зашита под 780x450.
-    CARD.BuildFavContent(w.Inset or w, W, H, -8, FAV_LIST_MAX)
-
-    -- Режим ловли ника гаснет, когда окно закрывают: иначе следующий клик по
-    -- нику в чате добавил бы игрока «неожиданно для себя».
-    if w.HookScript then
-        w:HookScript("OnHide", function()
-            if favCatch then pcall(CARD.FavCatch, false) end
-        end)
-    end
-
-    favWin = w
-    return w
-end
-
 local function FillFavorites()
     local db = DB()
     local fav = FavTable(db, false) or { p = {}, i = {} }
-    -- ⚠️ Заголовок принадлежит ОКНУ, а в оболочке «Избранное» — вкладка, окна нет:
-    -- `favWin` там nil, и безусловное `favWin.TitleText` роняет весь FillFavorites
-    -- (pcall в странице это молча съедал — живой дефект 08.12.2026: «избранное
-    -- ничего не показывает»).
-    if favWin and favWin.TitleText then favWin.TitleText:SetText(L("FAV_TITLE")) end
-
     local pkeys = SortedFavKeys(fav.p, db)
     local ilist = SortedFavKeys(fav.i, db)
     -- Сколько строк реально построено (зависит от размера хозяина) и какая
@@ -1358,43 +1301,20 @@ function CARD.BuildFavPage()
     }
 end
 
--- Открыть именно ОКНО избранного: путь отката, когда оболочки нет. Отдельная
--- функция, потому что вкладка оболочки НЕ должна звать OpenFavorites: тот
--- маршрутизирует обратно в оболочку, и получилась бы рекурсия
--- «вкладка → LegacyPage.open → OpenFavorites → Select → вкладка».
-function CARD.OpenFavWindow()
-    if not favWin then
-        local ok, err = pcall(BuildFavorites)
-        if not ok then
-            if type(CARD.Dbg) == "function" then pcall(CARD.Dbg, "fav build: " .. tostring(err)) end
-            return false
-        end
-    end
-    local ok, err = pcall(FillFavorites)
-    if not ok then
-        if type(CARD.Dbg) == "function" then pcall(CARD.Dbg, "fav fill: " .. tostring(err)) end
-        return false
-    end
-    favWin:Show()
-    return true
-end
-
 function CARD.OpenFavorites()
-    -- Оболочка есть — «Избранное» это её вкладка, а не отдельное окно.
+    -- «Избранное» — вкладка оболочки; своего окна с этапа 7 больше нет.
     if type(NSPSHELL) == "table" and type(NSPSHELL.Select) == "function" then
         local ok, res = pcall(NSPSHELL.Select, "favs")
-        if ok and res then return true end
+        return (ok and res) and true or false
     end
-    return CARD.OpenFavWindow()
+    return false
 end
 
 -- Перерисовка того, что сейчас на экране (после смены избранного).
 function CARD.Refresh()
     if win and win:IsShown() and shownRec then pcall(Fill, shownRec) end
-    -- Избранное живёт в двух хозяевах: окно (когда оболочки нет) и её вкладка.
-    local favShown = (favWin and favWin:IsShown()) and true or false
-    if not favShown and type(FavPageShown) == "function" then favShown = FavPageShown() end
-    if favShown then pcall(FillFavorites) end
+    -- Избранное живёт на вкладке оболочки; перерисовываем, только когда она видна.
+    if type(FavPageShown) == "function" and FavPageShown() then pcall(FillFavorites) end
 end
 
 function CARD.Open(rec)

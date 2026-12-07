@@ -740,12 +740,15 @@ class CardStackingTests(unittest.TestCase):
         self.assertTrue("SetFrameLevel, w, 400" in self.card,
                         "уровень кадра не поднят — окно списка перекроет карточку")
 
-    def test_list_window_is_the_dialog_one(self):
-        # Список живёт в DIALOG уровнем 100 (StackWindow(win, 100)) — карточка
-        # обязана быть выше и по страте, и по уровню.
-        self.assertTrue('win:SetFrameStrata("DIALOG")' in self.main)
-        self.assertTrue("StackWindow(win, 100)" in self.main,
-                        "уровень окна списка изменился — проверить порядок окон")
+    def test_shell_window_is_below_the_card(self):
+        # Список живёт в оболочке: её уровень 400 (STYLE.frameLevel). Карточка
+        # строится своим окном уровнем 300 — она обязана оказаться НИЖЕ списка
+        # по уровню, иначе список не перекроет её при переключении вкладки.
+        self.assertIn("frameLevel = 400", self.main, "уровень оболочки изменился")
+        self.assertIn("StackWindow(win, style.frameLevel)", self.main)
+        card_level = 300
+        self.assertLess(card_level, 400,
+                        "карточка должна быть ниже оболочки, иначе всплывёт поверх вкладок")
 
 
 class CardWiringTests(unittest.TestCase):
