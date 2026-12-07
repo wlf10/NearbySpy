@@ -179,6 +179,20 @@ function CARD.IsFavPlayer(db, rec)
     return name ~= "" and fav.p[name] ~= nil
 end
 
+-- CARD.RemoveFavKey(db, key, kind) — убрать запись избранного по её ключу.
+-- Нужен для крестика в окне избранного (08.12.2026): там клик по строке больше
+-- не удаляет, удаление стало явным действием. kind: "p" (игроки) или "i" (вещи).
+function CARD.RemoveFavKey(db, key, kind)
+    if key == nil then return false end
+    local fav = FavTable(db or DB(), false)
+    if not fav then return false end
+    local bucket = (kind == "i") and fav.i or fav.p
+    if type(bucket) ~= "table" then return false end
+    if bucket[key] == nil then return false end
+    bucket[key] = nil
+    return true
+end
+
 function CARD.ToggleFavPlayer(db, rec)
     local fav = FavTable(db or DB(), true)
     local key = CARD.PlayerKey(rec)
@@ -992,13 +1006,46 @@ local function BuildFavorites()
         local btn = CreateFrame("Button", nil, host)
         btn:SetSize(W - 46, 20)
         btn:SetPoint("TOPLEFT", 12, -32 - (i - 1) * 22)
-        btn.label = NewLine(btn, "small", 0.88, 0.84, 0.74)
+        btn.label = NewLine(btn, "normal", 0.92, 0.88, 0.78)
         btn.label:SetPoint("LEFT", 0, 0)
-        btn.label:SetWidth(W - 60)
+        btn.label:SetWidth(W - 86)   -- −26 px под крестик удаления
         btn:SetScript("OnClick", function(self)
             if not self.rec then return end
             CARD.Open(self.rec)
         end)
+        -- Явное удаление (08.12.2026): крестик справа, а не «клик по строке
+        -- удаляет» — клик по строке открывает карточку, и удаление по нему легко
+        -- сделать случайно. Символ ASCII «x»: у типографских знаков в шрифте
+        -- этого клиента нет гарантии.
+        local del = CreateFrame("Button", nil, btn)
+        del:SetSize(22, 20)
+        del:SetPoint("RIGHT", btn, "RIGHT", -2, 0)
+        -- Свой уровень и подложка: без них «x» терялся — владелец его просто не
+        -- заметил (08.12.2026: «нашёл, они прямо справа, и мелкое всё»).
+        if del.SetFrameLevel and btn.GetFrameLevel then
+            pcall(del.SetFrameLevel, del, (btn:GetFrameLevel() or 1) + 6)
+        end
+        del.bg = del:CreateTexture(nil, "BACKGROUND")
+        del.bg:SetAllPoints()
+        del.bg:SetColorTexture(0.22, 0.10, 0.08, 0.85)
+        del.label = NewLine(del, "normal", 1, 0.72, 0.6)
+        del.label:SetPoint("CENTER", 0, 0)
+        del.label:SetText("x")
+        del:SetScript("OnEnter", function(self)
+            self.label:SetTextColor(1, 0.35, 0.25)
+            if self.bg then self.bg:SetColorTexture(0.42, 0.10, 0.08, 0.95) end
+        end)
+        del:SetScript("OnLeave", function(self)
+            self.label:SetTextColor(1, 0.72, 0.6)
+            if self.bg then self.bg:SetColorTexture(0.22, 0.10, 0.08, 0.85) end
+        end)
+        del:SetScript("OnClick", function()
+            local key = btn.favKey
+            if not key then return end
+            local ok, why = pcall(CARD.RemoveFavKey, DB(), key, "p")
+            if ok and why then pcall(CARD.Refresh) end
+        end)
+        btn.del = del
         btn:Hide()
         favRows.players[i] = btn
     end
@@ -1011,20 +1058,49 @@ local function BuildFavorites()
         icon:SetSize(16, 16)
         icon:SetPoint("LEFT", 0, 0)
         btn.icon = icon
-        btn.label = NewLine(btn, "small", 0.88, 0.84, 0.74)
+        btn.label = NewLine(btn, "normal", 0.92, 0.88, 0.78)
         btn.label:SetPoint("LEFT", icon, "RIGHT", 5, 0)
-        btn.label:SetWidth(W - 80)
+        btn.label:SetWidth(W - 106)   -- −26 px под крестик удаления
         btn:SetScript("OnEnter", function(self)
             if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID) end
         end)
         btn:SetScript("OnLeave", function()
             if GameTooltip then GameTooltip:Hide() end
         end)
+        -- Клик по строке раньше удалял предмет — случайное удаление из-за одного
+        -- промаха мышью. Теперь строка только показывает тултип, а удаляет
+        -- крестик справа (08.12.2026).
         btn:SetScript("OnClick", function(self)
-            if not self.itemID then return end
-            CARD.ToggleFavItem(DB(), self.itemID)
-            CARD.Refresh()
+            if self.itemID and CARD.ShowItemTooltip then
+                CARD.ShowItemTooltip(self, DB(), self.itemID)
+            end
         end)
+        local del = CreateFrame("Button", nil, btn)
+        del:SetSize(22, 20)
+        del:SetPoint("RIGHT", btn, "RIGHT", -2, 0)
+        if del.SetFrameLevel and btn.GetFrameLevel then
+            pcall(del.SetFrameLevel, del, (btn:GetFrameLevel() or 1) + 6)
+        end
+        del.bg = del:CreateTexture(nil, "BACKGROUND")
+        del.bg:SetAllPoints()
+        del.bg:SetColorTexture(0.22, 0.10, 0.08, 0.85)
+        del.label = NewLine(del, "normal", 1, 0.72, 0.6)
+        del.label:SetPoint("CENTER", 0, 0)
+        del.label:SetText("x")
+        del:SetScript("OnEnter", function(self)
+            self.label:SetTextColor(1, 0.35, 0.25)
+            if self.bg then self.bg:SetColorTexture(0.42, 0.10, 0.08, 0.95) end
+        end)
+        del:SetScript("OnLeave", function(self)
+            self.label:SetTextColor(1, 0.72, 0.6)
+            if self.bg then self.bg:SetColorTexture(0.22, 0.10, 0.08, 0.85) end
+        end)
+        del:SetScript("OnClick", function()
+            if not btn.itemID then return end
+            local ok = pcall(CARD.ToggleFavItem, DB(), btn.itemID)
+            if ok then pcall(CARD.Refresh) end
+        end)
+        btn.del = del
         btn:Hide()
         favRows.items[i] = btn
     end
@@ -1059,6 +1135,8 @@ local function FillFavorites()
         if entry then
             local rec = FindPlayerByKey(db, entry.key)
             row.rec = rec
+            -- ключ избранного: по нему крестик удаляет именно эту запись
+            row.favKey = entry.key
             local name = rec and tostring(rec.name or entry.key) or tostring(entry.key)
             local tail = ""
             if not rec then tail = "  -  " .. L("FAV_UNSEEN") end
@@ -1080,6 +1158,7 @@ local function FillFavorites()
             row:Show()
         else
             row.rec = nil
+            row.favKey = nil
             row:Hide()
         end
     end

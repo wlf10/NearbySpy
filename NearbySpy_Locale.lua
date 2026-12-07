@@ -17,6 +17,11 @@
 -- Shared constants (09.11.2026): the main chunk sits at the Lua 5.1 limit
 -- of 200 top-level locals, so plain constants live in a table here.
 NSP_CONST = {
+    -- версия раскладки плана скана: сменилась — сохранённый план не продолжаем
+    SCAN_PLAN_VER = 3,
+    -- уровневый скан начинается с 3-го уровня: 1-2 — это в основном брошенные
+    -- и мёртвые персонажи, запросы по ним тратят канал впустую (07.12.2026)
+    SCAN_MIN_LEVEL = 3,
     PREFIX = "|cff33ff99NearbySpy|r: ",
     REAP_SECONDS = 600,
     TICK_SECONDS = 2,
@@ -27,6 +32,10 @@ NSP_CONST = {
     -- ВРЕМЕНЕМ (сессия / пять минут / вся база), а рисуется пулом строк, поэтому
     -- длина списка больше не связана с числом фреймов в клиенте.
     LIST_MAX = 20000,
+    -- Сколько строк СПИСКА вообще материализуем (08.12.2026): в видимой области
+    -- ~26 строк, остальное — прокрутка; полная сортировка базы на каждую
+    -- перерисовку стоила 85 мс и давала фризы окна. Поиск по имени — отдельно.
+    LIST_TOP = 800,
     -- Сколько дней запись игрока живёт в SavedVariables по умолчанию.
     -- Память в клиенте держится ЧИСЛОМ записей, а не их полями (Lua не отдаёт
     -- hash-часть таблицы при удалении полей), поэтому единственный способ
@@ -38,17 +47,19 @@ NSP_CONST = {
     -- а аддон, не увидев таблицу, поднял пустую и записал её поверх старой —
     -- 59 375 записей превратились в 0 без единого слова в чат.
     -- SavedVariables грузится как ОДИН Lua-чанк, а в Lua 5.1 пул констант на
-    -- функцию ограничен 262 143. Замер loadstring на файлах этого формата:
-    --   40 000 / 60 000 / 64 000 / 66 000 записей — OK
-    --   68 000 и выше — constant table overflow
-    -- то есть потолок ~65 тыс. записей, и база 23.11 (81 347) стояла в 96 %
-    -- предела. 10 000 записей — это ~2.4 МБ и ~15 % предела: запас вчетверо.
+    -- функцию ограничен 262 143. Замер пробником (scripts/sv_limit_probe.py),
+    -- 16-слотовая раскладка: порог загрузки ~52 890 записей.
+    -- 25 000 записей — это ~125 000 констант (48 % предела) и ~8.7 МБ файла:
+    -- вчетверо ниже потолка по константам, вдвое — по количеству записей.
+    -- ИСТОРИЯ: 29.11.2026 база 59 375 записей перестала грузиться
+    -- (`constant table overflow`) и аддон записал поверх файла ПУСТУЮ базу —
+    -- молча. Поэтому запас обязан быть кратным, а не «до потолка».
     -- Статистику базы держит не этот список, а снимок сайта (NearbySpy_Data),
     -- поэтому локально нужны только свежие записи, которые видны в таблице.
-    REC_CAP = 10000,
+    REC_CAP = 25000,
     -- Вытеснение амортизированное: раз в столько НОВЫХ записей, а не на каждую.
     -- Сортировка 10 тыс. записей на каждое вписывание съела бы весь выигрыш.
-    REC_EVICT_SLACK = 500,
+    REC_EVICT_SLACK = 1000,
     GROUP_TROTTLE = 10,
     GUILD_REFRESH = 600,
     LEVEL_CHART_H = 56,
@@ -89,6 +100,13 @@ NSP_CONST = {
     -- пакеты отбивались «rate limit» — данные терялись молча, а виноватым
     -- выглядел канал. Теперь у ответов свой счётчик.
     PEER_IN_MAX = 120,
+    -- Адаптивный тормоз канала (07.12.2026): канал широковещательный, поэтому
+    -- при N клиентах каждый получает N×50 сообщений в минуту. Пороги включают
+    -- приглушение СВОЕЙ отправки: quiet — не чаще одного сообщения в GAP секунд,
+    -- mute — обычные записи не отправляем вовсе (читаем и отвечаем на ask).
+    PEER_BRAKE_QUIET = 40,    -- входящих сообщений в минуту
+    PEER_BRAKE_MUTE = 120,
+    PEER_BRAKE_GAP = 60,      -- с между отправками в режиме quiet
     PEER_IN_ANSWER_MAX = 240,
     -- Предохранитель на всё вместе: без него флуд просто делится на два
     -- счётчика и проходит вдвое охотнее, чем раньше. Считается по СУММЕ двух
@@ -162,7 +180,9 @@ NSP_CONST = {
     -- Задержка отложенной перерисовки окна (29.11.2026). Вызовы из приёма
     -- склеиваются по ней: одна перерисовка на пачку записей, а не на запись.
     -- 2 с — заметно как «обновляется само», и при этом не мельтешит.
-    REPAINT_DELAY = 2,
+    -- 2 → 3 с (08.12.2026): владелец видел фризы через равный интервал — это
+    -- была перерисовка на каждый приход данных; реже и дешевле
+    REPAINT_DELAY = 3,
     ASK_TARGET_GAP = 20,
     -- Раскладка окна игроков. Одно место на всё окно: шапка таблицы и строки
     -- обязаны брать КОЛОНКИ из одних чисел, иначе при любой правке ширины
@@ -532,6 +552,8 @@ NSP_LOCALE = {
         UI_EVICT = "oldest records dropped: %d (kept %d of %d)",
         UI_DETECTED = "DETECTED", UI_ACTIVE5 = "ACTIVE < 5 MIN", UI_FACTIONS = "FACTIONS",
         UI_CLASSES = "CLASSES", UI_ALL = "All", UI_FRESH = "Fresh", UI_NEW = "New", UI_NEW_SHORT = "new",
+        UI_SEARCH = "Search by name...",
+        SHELL_PLAYERS = "Players", SHELL_SERVER = "Server", SHELL_FAVS = "Favourites", SHELL_SETTINGS = "Settings",
         UI_PEER = "Peer",
         UI_PEER_NEW = "Peer new",
         PEER_LIST_HEAD = "Peer channel: %d records, %d of them new. Latest %d:",
@@ -589,7 +611,7 @@ NSP_LOCALE = {
         PEER_ON = "Peer sharing enabled (channel: %s). Sends only new, detailed encounters.",
         PEER_OFF = "Peer sharing disabled.",
         PEER_STATUS = "Peer %s: channel=%s, queued=%d, sent=%d, received=%d, dropped=%d%s",
-        MINIMAP_TIP_L = "Left-click: menu", MINIMAP_TIP_R = "Right-click: player list",
+        MINIMAP_TIP_L = "Left-click: NearbySpy window", MINIMAP_TIP_R = "Right-click: settings",
         MM_ON = "minimap button shown", MM_OFF = "minimap button hidden",
     },
     zhCN = {
@@ -650,6 +672,8 @@ NSP_LOCALE = {
         UI_EVICT = "已丢弃最旧记录：%d 条（保留 %d / %d）",
         UI_DETECTED = "已发现", UI_ACTIVE5 = "5分钟内活跃", UI_FACTIONS = "阵营",
         UI_CLASSES = "职业", UI_ALL = "全部", UI_FRESH = "最近", UI_NEW = "新增", UI_NEW_SHORT = "新增",
+        UI_SEARCH = "按名字搜索…",
+        SHELL_PLAYERS = "玩家", SHELL_SERVER = "服务器", SHELL_FAVS = "收藏", SHELL_SETTINGS = "设置",
         UI_PEER = "共享",
         UI_PEER_NEW = "共享新增",
         PEER_LIST_HEAD = "共享频道：共 %d 条，其中新增 %d 条。最近 %d 条：",
@@ -707,7 +731,7 @@ NSP_LOCALE = {
         PEER_ON = "已开启共享数据（频道：%s）。只发送新的详细遭遇。",
         PEER_OFF = "已关闭共享数据。",
         PEER_STATUS = "共享 %s：频道=%s，队列=%d，已发=%d，已收=%d，丢弃=%d%s",
-        MINIMAP_TIP_L = "左键: 菜单", MINIMAP_TIP_R = "右键: 玩家列表",
+        MINIMAP_TIP_L = "左键: NearbySpy 窗口", MINIMAP_TIP_R = "右键: 设置",
         MM_ON = "小地图按钮已显示", MM_OFF = "小地图按钮已隐藏",
     },
     ruRU = {
@@ -769,6 +793,8 @@ NSP_LOCALE = {
         UI_EVICT = "вытеснено старых записей: %d (оставлено %d из %d)",
         UI_DETECTED = "ОБНАРУЖЕНО", UI_ACTIVE5 = "АКТИВНЫ < 5 МИН", UI_FACTIONS = "ФРАКЦИИ",
         UI_CLASSES = "КЛАССЫ", UI_ALL = "Все", UI_FRESH = "Свежие", UI_NEW = "Новые", UI_NEW_SHORT = "новых",
+        UI_SEARCH = "Поиск по имени…",
+        SHELL_PLAYERS = "Игроки", SHELL_SERVER = "Сервер", SHELL_FAVS = "Избранное", SHELL_SETTINGS = "Настройки",
         UI_PEER = "Обмен",
         UI_PEER_NEW = "Обмен новые",
         PEER_LIST_HEAD = "Канал обмена: %d записей, из них новых %d. Последние %d:",
@@ -826,7 +852,7 @@ NSP_LOCALE = {
         PEER_ON = "Обмен включён (канал: %s). Отправляются только новые подробные встречи.",
         PEER_OFF = "Обмен выключен.",
         PEER_STATUS = "Обмен %s: канал=%s, в очереди=%d, отправлено=%d, получено=%d, потеряно=%d%s",
-        MINIMAP_TIP_L = "ЛКМ: меню", MINIMAP_TIP_R = "ПКМ: список игроков",
+        MINIMAP_TIP_L = "ЛКМ: окно NearbySpy", MINIMAP_TIP_R = "ПКМ: настройки",
         MM_ON = "кнопка миникарты показана", MM_OFF = "кнопка миникарты скрыта",
     },
     deDE = {
@@ -887,6 +913,8 @@ NSP_LOCALE = {
         UI_EVICT = "älteste Einträge verdrängt: %d (behalten %d von %d)",
         UI_DETECTED = "ENTDECKT", UI_ACTIVE5 = "AKTIV < 5 MIN", UI_FACTIONS = "FRAKTIONEN",
         UI_CLASSES = "KLASSEN", UI_ALL = "Alle", UI_FRESH = "Aktuell", UI_NEW = "Neu", UI_NEW_SHORT = "neu",
+        UI_SEARCH = "Nach Namen suchen…",
+        SHELL_PLAYERS = "Spieler", SHELL_SERVER = "Server", SHELL_FAVS = "Favoriten", SHELL_SETTINGS = "Einstellungen",
         UI_PEER = "Austausch",
         UI_PEER_NEW = "Austausch neu",
         PEER_LIST_HEAD = "Austauschkanal: %d Einträge, davon %d neu. Letzte %d:",
@@ -944,7 +972,7 @@ NSP_LOCALE = {
         PEER_ON = "Peer-Austausch aktiviert (Kanal: %s). Sendet nur neue, detaillierte Begegnungen.",
         PEER_OFF = "Peer-Austausch deaktiviert.",
         PEER_STATUS = "Peer %s: Kanal=%s, Warteschlange=%d, gesendet=%d, empfangen=%d, verworfen=%d%s",
-        MINIMAP_TIP_L = "Linksklick: Menü", MINIMAP_TIP_R = "Rechtsklick: Spielerliste",
+        MINIMAP_TIP_L = "Linksklick: NearbySpy-Fenster", MINIMAP_TIP_R = "Rechtsklick: Einstellungen",
         MM_ON = "Minimap-Button eingeblendet", MM_OFF = "Minimap-Button ausgeblendet",
     },
     frFR = {
@@ -1005,6 +1033,8 @@ NSP_LOCALE = {
         UI_EVICT = "entrées les plus anciennes évincées : %d (gardé %d sur %d)",
         UI_DETECTED = "DÉTECTÉS", UI_ACTIVE5 = "ACTIFS < 5 MIN", UI_FACTIONS = "FACTIONS",
         UI_CLASSES = "CLASSES", UI_ALL = "Tous", UI_FRESH = "Récents", UI_NEW = "Nouveaux", UI_NEW_SHORT = "nouveaux",
+        UI_SEARCH = "Rechercher un nom…",
+        SHELL_PLAYERS = "Joueurs", SHELL_SERVER = "Serveur", SHELL_FAVS = "Favoris", SHELL_SETTINGS = "Paramètres",
         UI_PEER = "Partage",
         UI_PEER_NEW = "Partage neufs",
         PEER_LIST_HEAD = "Canal de partage : %d entrées, dont %d nouvelles. Les %d dernières :",
@@ -1062,7 +1092,7 @@ NSP_LOCALE = {
         PEER_ON = "Partage peer activé (canal : %s). Envoie uniquement les nouvelles rencontres détaillées.",
         PEER_OFF = "Partage peer désactivé.",
         PEER_STATUS = "Partage %s : canal=%s, file=%d, envoyés=%d, reçus=%d, perdus=%d%s",
-        MINIMAP_TIP_L = "Clic gauche : menu", MINIMAP_TIP_R = "Clic droit : liste des joueurs",
+        MINIMAP_TIP_L = "Clic gauche : fenêtre NearbySpy", MINIMAP_TIP_R = "Clic droit : paramètres",
         MM_ON = "bouton minicarte affiché", MM_OFF = "bouton minicarte masqué",
     },
     koKR = {
@@ -1123,6 +1153,8 @@ NSP_LOCALE = {
         UI_EVICT = "가장 오래된 기록 삭제: %d개 (유지 %d/%d)",
         UI_DETECTED = "발견", UI_ACTIVE5 = "5분 내 활동", UI_FACTIONS = "진영",
         UI_CLASSES = "직업", UI_ALL = "전체", UI_FRESH = "최근", UI_NEW = "신규", UI_NEW_SHORT = "신규",
+        UI_SEARCH = "이름으로 검색…",
+        SHELL_PLAYERS = "플레이어", SHELL_SERVER = "서버", SHELL_FAVS = "즐겨찾기", SHELL_SETTINGS = "설정",
         UI_PEER = "공유",
         UI_PEER_NEW = "공유 신규",
         PEER_LIST_HEAD = "공유 채널: 총 %d개, 그중 신규 %d개. 최근 %d개:",
@@ -1180,7 +1212,7 @@ NSP_LOCALE = {
         PEER_ON = "피어 공유 켜짐 (채널: %s). 새로운 상세 만남만 전송합니다.",
         PEER_OFF = "피어 공유 꺼짐.",
         PEER_STATUS = "피어 %s: 채널=%s, 대기=%d, 전송=%d, 수신=%d, 손실=%d%s",
-        MINIMAP_TIP_L = "좌클릭: 메뉴", MINIMAP_TIP_R = "우클릭: 플레이어 목록",
+        MINIMAP_TIP_L = "왼쪽 클릭: NearbySpy 창", MINIMAP_TIP_R = "오른쪽 클릭: 설정",
         MM_ON = "미니맵 버튼 표시", MM_OFF = "미니맵 버튼 숨김",
     },
 }

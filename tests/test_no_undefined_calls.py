@@ -74,6 +74,7 @@ UnitLevel UnitExists UnitIsUnit UnitGUID UnitFactionGroup UnitRace UnitPosition
 UnitIsPlayer UnitIsFriend UnitCanAttack UnitIsDead UnitIsConnected UnitHealth
 UnitHealthMax UnitPower UnitPowerMax GetRealmName GetChannelName GetChannelList
 JoinChannelByName LeaveChannelByName SendChatMessage ChatFrame_AddMessageEventFilter
+ChatFrame_OpenChat ChatEdit_SendText
 ChatFrame_RemoveChannel DEFAULT_CHAT_FRAME GetCVar SetCVar GetCVarBool
 GetPlayerMapPosition C_Map C_Timer C_ChatInfo C_TooltipInfo C_Traits C_Item
 C_Container C_Spell C_QuestLog C_AddOns C_System InCombatLockdown IsInInstance
@@ -104,7 +105,7 @@ C_PvP C_AutoComplete GetInstanceInfo UnitFactionGroup
 # Имена, которые приходят ПАРАМЕТРАМИ функции (колбэки): вызываются, но
 # объявлять их в файле не нужно — они часть сигнатуры.
 CALLBACK_PARAMS = set("""
-accept onPick getCurrent entriesFn format
+accept onPick getCurrent entriesFn format onDone
 """.split())
 
 

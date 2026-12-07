@@ -28,6 +28,12 @@ from lupa.lua51 import LuaRuntime
 
 INSPECT_FILE = Path(__file__).resolve().parents[1] / "NearbySpy_Inspect.lua"
 
+# Реальные строки талантов из живых SavedVariables: спеки разные, на них и
+# проверяем разбор заголовка и распознавание смены.
+IMP_PALADIN_RET = "C4cBGcV93ZFuZit9ndAatAMOTDwDAAAzMzYmxYGAGnA"   # спек 1486
+IMP_PALADIN_HOLY = "C0cBZcHs6hiHBl7Csp3hvR"                        # спек 1485
+IMP_OTHER = "CMdBLekOoVOj3Zcu3A55irmVtDAAAAAAAAA"                  # спек 1491
+
 PRELUDE = """
 NOW = 1000
 time = function() return NOW end
@@ -96,7 +102,17 @@ GetInventoryItemID = function(u, slot) if not GEAR_LOADED then return nil end re
 C_PaperDollInfo = { GetInspectItemLevel = function(u) return ILVL end }
 C_Traits = { GenerateInspectImportString = function(u) return IMPORT end }
 
+PEER_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+NSP_B64_INDEX = {}
+for i = 1, #PEER_B64 do NSP_B64_INDEX[PEER_B64:sub(i, i)] = i - 1 end
+
 DB = { players = {} }
+
+-- Реальные строки талантов из живых SavedVariables: спеки у них разные,
+-- на них и проверяем разбор заголовка.
+IMP_PALADIN_RET = "C4cBGcV93ZFuZit9ndAatAMOTDwDAAAzMzYmxYGAGnA"   -- 1486
+IMP_PALADIN_HOLY = "C0cBZcHs6hiHBl7Csp3hvR"                        -- 1485
+IMP_OTHER = "CMdBLekOoVOj3Zcu3A55irmVtDAAAAAAAAA"                  -- 1491
 """
 
 
@@ -654,6 +670,88 @@ class PassiveInspectTests(unittest.TestCase):
         self.J["Start"]()
         self.assertIsNotNone(self.gear())                      # data not touched
 
+
+    # ── смена билда талантов ───────────────────────────────────────────────
+    def _chg(self, key="Ann-Realm"):
+        """buildChg из базы глазами Lua (lupa не даёт индексировать вложенные
+        таблицы напрямую, а через eval видно ровно то, что лежит в SV)."""
+        self.g["KEY"] = key
+        return self.lua.eval("(function() local e = DB.players[KEY]; return e and e.buildChg or nil end)()")
+
+    def test_build_spec_reads_specid_from_header(self):
+        """Спек читается из заголовка строки: 8 бит версия, 16 бит specID."""
+        self.assertEqual(self.J["BuildSpec"](IMP_PALADIN_RET)[0], 1486)
+        self.assertEqual(self.J["BuildSpec"](IMP_PALADIN_HOLY)[0], 1485)
+        self.assertEqual(self.J["BuildSpec"](IMP_OTHER)[0], 1491)
+
+    def test_build_spec_rejects_garbage(self):
+        """Пустое и не-base64 не должно давать выдуманный спек."""
+        self.assertIsNone(self.J["BuildSpec"](""))
+        self.assertIsNone(self.J["BuildSpec"]("!!!не base64!!!"))
+        self.assertIsNone(self.J["BuildSpec"](None))
+
+    def _store_build(self, key, imp, at=1000, ilvl=30):
+        """Снимок собираем в Lua: python-dict приходит в Lua как userdata,
+        и проверка type(prev) == "table" справедливо его отбрасывает."""
+        self.g["JOBJ"] = self.J
+        self.g["SKEY"], self.g["SIMP"] = key, imp
+        self.g["SAT"], self.g["SILVL"] = at, ilvl
+        return self.lua.eval(
+            "JOBJ.Store(SKEY, { at = SAT, ilvl = SILVL, ids = '5:3283', slots = 1, imp = SIMP })"
+        )
+
+    def _make_player(self, key="Ann-Realm"):
+        self.g["KEY"] = key
+        self.lua.execute("DB.players[KEY] = { 'Ann', 594, 45 }")
+
+    def test_build_change_detects_other_spec(self):
+        """Новая строка с другим спеком — это смена спеки."""
+        self._make_player()
+        self._store_build("Ann-Realm", IMP_PALADIN_HOLY, at=1000)
+        self._store_build("Ann-Realm", IMP_PALADIN_RET, at=2000)
+        chg = self._chg()
+        self.assertIsNotNone(chg)
+        self.assertEqual(chg["n"], 1)
+        self.assertEqual(chg["kind"], "spec")
+        self.assertEqual(chg["specPrev"], 1485)
+        self.assertEqual(chg["spec"], 1486)
+        self.assertEqual(chg["prevAt"], 1000)
+        self.assertEqual(chg["at"], 2000)
+
+    def test_build_change_same_string_is_not_a_change(self):
+        """Тот же билд при новой встрече — не смена."""
+        self._make_player()
+        self._store_build("Ann-Realm", IMP_PALADIN_RET, at=1000)
+        self._store_build("Ann-Realm", IMP_PALADIN_RET, at=2000)
+        self.assertIsNone(self._chg())
+
+    def test_build_change_same_spec_means_talents(self):
+        """Та же специализация, другой набор — «таланты», не «спека»."""
+        self._make_player()
+        self._store_build("Ann-Realm", IMP_PALADIN_RET, at=1000)
+        self._store_build("Ann-Realm", IMP_PALADIN_RET + "A", at=2000)
+        chg = self._chg()
+        self.assertIsNotNone(chg)
+        self.assertEqual(chg["kind"], "talents")
+        self.assertEqual(chg["spec"], chg["specPrev"])
+
+    def test_build_change_counter_accumulates(self):
+        """Счётчик считает смены, а хранится только последняя."""
+        self._make_player()
+        self._store_build("Ann-Realm", IMP_PALADIN_HOLY, at=1000)
+        self._store_build("Ann-Realm", IMP_PALADIN_RET, at=2000)
+        self._store_build("Ann-Realm", IMP_PALADIN_HOLY, at=3000)
+        self._store_build("Ann-Realm", IMP_OTHER, at=4000)
+        chg = self._chg()
+        self.assertEqual(chg["n"], 3)
+        self.assertEqual(chg["spec"], 1491)
+        self.assertEqual(chg["at"], 4000)
+
+    def test_build_change_without_previous_snapshot(self):
+        """Первый снимок — не смена: сравнивать не с чем."""
+        self._make_player()
+        self._store_build("Ann-Realm", IMP_PALADIN_RET, at=1000)
+        self.assertIsNone(self._chg())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -342,6 +342,82 @@ local function BackfillRing(db)
     return #missing
 end
 
+-- BuildSpec: спек из заголовка import-строки талантов.
+-- Формат (сверено с декодером сайта на 79 снимках): 6 бит на символ base64,
+-- биты читаются МЛАДШИЕ ПЕРВЫМИ; 8 бит версия сериализации, 16 бит specID,
+-- дальше 16 байт хэша.
+-- Внимание: PeerBitsGet для этого не годится — в нашем peer-протоколе биты
+-- идут старшими вперёд, и на строке талантов он выдаёт мусор (проверено:
+-- вместо 1486 получалось 34561).
+local function ImpValues(imp)
+    local idxOf = rawget(_G, "NSP_B64_INDEX")
+    if type(idxOf) ~= "table" then return nil end
+    local vals = {}
+    for i = 1, #imp do
+        local v = idxOf[imp:sub(i, i)]
+        if v == nil then return nil end
+        vals[i] = v
+    end
+    return vals
+end
+
+local function ImpExtract(vals, pos, width)
+    local out, got, left = 0, 0, width
+    while left > 0 do
+        local idx = math.floor(pos / 6) + 1
+        local v = vals[idx]
+        if v == nil then return nil end
+        local off = pos % 6
+        local take = 6 - off
+        if take > left then take = left end
+        local chunk = math.floor(v / (2 ^ off)) % (2 ^ take)
+        out = out + chunk * (2 ^ got)
+        got = got + take
+        pos = pos + take
+        left = left - take
+    end
+    return out, pos
+end
+
+local function BuildSpec(imp)
+    if type(imp) ~= "string" or imp == "" then return nil end
+    local vals = ImpValues(imp)
+    if vals == nil or #vals < 4 then return nil end
+    local ver, pos = ImpExtract(vals, 0, 8)
+    if ver == nil then return nil end
+    local spec = ImpExtract(vals, pos, 16)
+    if spec == nil or spec <= 0 then return nil end
+    return spec, ver
+end
+
+-- BuildChanged: сравнить свежий снимок с предыдущим и запомнить факт смены.
+-- Храним только последнюю смену и счётчик: история целиком живёт на сайте
+-- (player_builds), а в файле игрока она стоила бы памяти ни за что.
+local function BuildChanged(entry, snapshot)
+    local prev = entry.gear
+    if type(prev) ~= "table" then return end
+    local oldImp, newImp = prev.imp, snapshot.imp
+    if type(oldImp) ~= "string" or type(newImp) ~= "string" then return end
+    if oldImp == "" or newImp == "" or oldImp == newImp then return end
+
+    local specNew = BuildSpec(newImp)
+    local specOld = BuildSpec(oldImp)
+    local chg = entry.buildChg
+    if type(chg) ~= "table" then chg = {} end
+    chg.n = (tonumber(chg.n) or 0) + 1
+    chg.at = tonumber(snapshot.at) or 0
+    chg.prevAt = tonumber(prev.at) or 0
+    chg.spec = specNew
+    chg.specPrev = specOld
+    -- kind: "spec" — другая специализация, "talents" — та же ветка, другой набор
+    if specNew and specOld then
+        chg.kind = (specNew ~= specOld) and "spec" or "talents"
+    else
+        chg.kind = "unknown"
+    end
+    entry.buildChg = chg
+end
+
 -- ── id модели для 3D-карточки ───────────────────────────────────────────────
 -- Пробой на живом клиенте (NspModelProbe v3, Кира/гномка) доказано:
 --   PlayerModel:  GetModelFileID() = 940356 (номер файла модели юнита);
@@ -400,6 +476,7 @@ local function Store(key, snapshot)
     if not db or type(key) ~= "string" or key == "" then return false end
     local entry = db.players and db.players[key]
     if type(entry) ~= "table" then return false end
+    BuildChanged(entry, snapshot)
     entry.gear = snapshot
     db.gearRing = db.gearRing or {}
     local seen = false
@@ -416,6 +493,7 @@ end
 -- Объявление стоит ПОСЛЕ local function Store: ссылка выше него разрешилась бы
 -- в nil-глобал (Lua 5.1 видит только уже объявленные локалы).
 J.Store = function(key, snapshot) return Store(key, snapshot) end
+J.BuildSpec = function(imp) return BuildSpec(imp) end
 -- Карточке нужен живой юнит по GUID: по нему 3D-модель берётся как SetUnit
 -- (с текстурами персонажа), а не SetModel по номеру файла (без скина).
 J.FindUnit = function(guid) return FindUnit(guid) end
@@ -838,7 +916,6 @@ function J.OnInspectReady(guid)
             -- Модель снимаем ПОСЛЕ записи: snapshot — тот же объект, что уже в
             -- записи, поэтому поздний ответ попадает в сохранённые данные.
             pcall(CaptureModelID, unit, snapshot)
-
             -- Отдать снапшот в peer-канал (экипировка + билд). Функция приходит
             -- из NearbySpy.lua инъекцией: этот файл не знает ни очередей, ни
             -- протокола, и при выключенном обмене её просто нет.

@@ -281,10 +281,11 @@ function NspRecentInvalidate() INVALIDATED = INVALIDATED + 1 end
         lua = LuaRuntime(unpack_returned_tuples=True)
         lua.execute(CONST_PRELUDE)
         cap = int(lua.globals()["NSP_CONST"]["REC_CAP"])
-        # 10 тыс. записей — это ~15 % предела констант Lua 5.1 (262 143):
-        # замер loadstring — 66 000 записей ещё грузятся, 68 000 уже нет.
-        self.assertEqual(10000, cap)
-        self.assertLess(cap, 60000 // 4 + 10000)
+        # Замер пробником sv_limit_probe.py: порог загрузки ~52 890 записей
+        # (262 143 константы, 16-слотовая раскладка). 25 000 = 48 % предела.
+        self.assertEqual(25000, cap)
+        self.assertLess(cap, 40000, "кап обязан быть кратно ниже порога загрузки")
+        self.assertGreaterEqual(cap, 20000, "ниже 20k терять смысл: история есть на сайте")
 
 
 class WiringTests(unittest.TestCase):

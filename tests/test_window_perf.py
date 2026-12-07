@@ -58,7 +58,7 @@ def schema_block() -> str:
 
 
 STUBS = r"""
-NSP_CONST = { MAX_ROWS = 500 }
+NSP_CONST = { MAX_ROWS = 500, LIST_TOP = 800 }
 NOW = 1795705537
 time = function() return NOW end
 nspDataVer = 0
@@ -118,6 +118,25 @@ class TopPlayersTests(unittest.TestCase):
 
     def values(self, list_, n, field="lastSeen"):
         return [list_[i][field] or 0 for i in range(1, n + 1)]
+
+    def test_list_is_bounded_but_the_count_stays_full(self):
+        """Список материализуется до LIST_TOP, а счётчик остаётся полным.
+
+        Замер 08.12.2026: полная сортировка подходящих (10 917) стоила 85 мс на
+        каждую перерисовку окна. Теперь держим только верхушку (мин-куча), но
+        вторым возвратом отдаём ЧЕСТНОЕ число подходящих — по нему считаются
+        табы и строка «показано / всего».
+        """
+        total = 3000
+        for i in range(total):
+            self.add(f"P{i}", last_seen=1000 + i)
+        out, n = self.g["TestTop"](self.g["DB"], "lastSeen", None)
+        self.assertEqual(total, n, "счётчик обязан видеть всю базу")
+        cap = int(self.lua.globals()["NSP_CONST"]["LIST_TOP"])
+        self.assertLessEqual(len(out), cap, "список не должен превышать LIST_TOP")
+        vals = self.values(out, len(out))
+        self.assertEqual(vals, sorted(vals, reverse=True), "порядок обязан остаться по убыванию")
+        self.assertEqual(1000 + total - 1, vals[0], "первой идёт самая свежая запись")
 
     def test_matches_the_old_full_sort(self):
         """Тот же набор и тот же порядок, что у старого алгоритма."""
@@ -254,7 +273,10 @@ class CacheTests(unittest.TestCase):
         body = self.block("local function TacticalRows()", "local total = #list")
         self.assertIn("tactical.filter", body)
         self.assertIn("peerAllRealms", body)
-        self.assertIn("math.floor(now / 3)", body, "нужен TTL: режим «свежие» зависит от времени")
+        # TTL задан окном времени (8.12.2026: 3 → 5 с, чтобы реже перебирать
+        # базу — перебор 25k на каждом промахе и был источником фризов окна)
+        self.assertRegex(body, r"math\.floor\(now / \d+\)",
+                         "нужен TTL: режим «свежие» зависит от времени")
         self.assertNotIn("nspDataVer", body,
                          "ключ не должен зависеть от счётчика записей — он растёт постоянно")
         for gone in ("classFilter", "realmFilter", "levelFilter", "levelExact"):
@@ -315,12 +337,58 @@ class RepaintCostTests(unittest.TestCase):
         """
         self.assertIn("for slot = 1, viewRows do", self.body)
         self.assertNotIn("for i = 1, #list do", self.body)
-        self.assertIn("tactical.rows[slot] or TacticalRow(winList, slot)", self.body)
+        # Строка создаётся на РЕАЛЬНОМ хосте: `TacticalRow(winList, slot)` при
+        # пустом winList (shell-путь) вешал пул на UIParent — список уезжал в
+        # левый верхний угол экрана, окно оставалось пустым (дефект 08.12.2026).
+        self.assertIn("TacticalRow(host, slot)", self.body)
+        self.assertNotIn("TacticalRow(winList", self.body)
+        # Регистрация в пуле безусловная: на legacy-пути (host == winList) пул
+        # не заполнялся, и каждый перепрос плодил новые фреймы.
+        self.assertIn("tactical.rows[slot] = row", self.body)
+        self.assertNotIn("host ~= winList and not tactical.rows[slot]", self.body)
+        # Нет хоста — нет строк вовсе, а не «строки на UIParent».
+        self.assertIn("if not host then return 0 end", self.body)
+        self.assertLess(self.body.index("if not host then return 0 end"),
+                        self.body.index("TacticalRow(host, slot)"))
+        # Высота холста ставится тому же хосту, на котором живут строки.
+        self.assertIn("host:SetHeight(math.max(1, total * TACTICAL_ROW_H))", self.body)
         self.assertIn("tactical.shownCount", self.body)
         # Скрытие осталось в ветке «записи под слотом нет», а не на весь список.
         guard = self.body.index("if not p then")
         self.assertLess(guard, self.body.index("old:Hide()"))
         self.assertEqual(1, self.body.count("old:Hide()"))
+
+    def test_hidden_row_is_shown_again_on_repaint(self):
+        """Погашенная снаружи строка возвращается по факту `IsShown`.
+
+        Мемо `_nspShown` одно не годится: страница вкладки гасит строки при
+        уходе, и если флаг остался взведённым, список возвращался пустым
+        (живой дефект 08.12.2026 «список пропал после переключения таба»).
+        """
+        self.assertIn("if not row._nspShown or (row.IsShown and not row:IsShown()) then",
+                      self.body)
+        self.assertNotIn("if not row._nspShown then", self.body)
+        # Мемо обновляется до Show(): иначе при исключении в Show() флаг
+        # останется false и строка будет показана повторно — не ошибка, но
+        # порядок обязан быть таким, как проверено здесь.
+        show_at = self.body.index("row._nspShown = true")
+        self.assertLess(show_at, self.body.index("row:Show()", show_at))
+
+
+class PlayersPageHideTests(unittest.TestCase):
+    """`hide()` страницы «Игроки» обязан гасить мемо видимости вместе со строкой."""
+
+    def setUp(self):
+        self.src = SOURCE.read_text(encoding="utf-8")
+        start = self.src.index("function NSPSHELL.BuildPlayersPage()")
+        end = self.src.index("function NSPSHELL.InitPages()", start)
+        self.block = self.src[start:end]
+
+    def test_hide_resets_the_shown_memo(self):
+        hide = self.block[self.block.index("hide = function(self)"):]
+        hide = hide[:hide.index("end,")]
+        self.assertIn("row._nspShown = false", hide)
+        self.assertLess(hide.index("row._nspShown = false"), hide.index("pcall(row.Hide, row)"))
 
 
 class RealmBucketCacheTests(unittest.TestCase):

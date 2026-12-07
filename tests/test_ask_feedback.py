@@ -53,7 +53,20 @@ def receive_block() -> str:
 
 
 HARNESS = f"""
-time = function() return {NOW} end
+NOWV = {NOW}
+time = function() return NOWV end
+DEFERRED = {{}}
+C_Timer = {{ After = function(delay, fn) DEFERRED[#DEFERRED + 1] = fn end }}
+function Pump(n)
+    n = n or 1
+    local done = 0
+    while done < n and #DEFERRED > 0 do
+        local fn = table.remove(DEFERRED, 1)
+        fn()
+        done = done + 1
+    end
+    return done
+end
 UnitName = function() return 'Me', nil end
 function PlayerRealm() return '{REALM}' end
 function PeerChannelName() return 'nearbyspyh' end
@@ -105,12 +118,19 @@ class AnswerFeedbackTests(unittest.TestCase):
         # тело записи N7: имя;класс;уровень;раса;фракция;zoneId;x;y;время
         return ";".join([name, "a", "60", "a", "a", "12", "-", "-", "lfky"])
 
+    def settle(self, seconds=4, pumps=3):
+        """Дать пачкам стихнуть: сдвинуть время и прокрутить отложенный отчёт."""
+        self.lua.execute(f"NOWV = NOWV + {seconds}")
+        for _ in range(pumps):
+            self.g.Pump(1)
+
     def answer(self, names, sender="Budmin Txv", nonce="mine"):
         inner = "N7;f;" + REALM + ";" + ",".join(self.record(n) for n in names)
         self.g["TestReceive"]("A1;" + nonce + ";" + inner, sender)
 
     def test_answer_is_reported_in_chat(self):
         self.answer(["First Hero", "Second Hero"])
+        self.settle()
         lines = chat_lines(self.g)
         self.assertEqual(1, len(lines), "ожидалась ровно одна строка, пришло: %s" % lines)
         self.assertIn("peer ask: answer from Budmin Txv", lines[0])
@@ -121,8 +141,11 @@ class AnswerFeedbackTests(unittest.TestCase):
         """Ответ идёт пачками: 12 пакетов не должны дать 12 строк."""
         for _ in range(3):
             self.answer(["Repeated Hero"])
+        self.settle()
         lines = chat_lines(self.g)
         self.assertEqual(1, len(lines), "отчёт повторился: %s" % lines)
+        # И в строке ИТОГ по пиру, а не размер первой пачки
+        self.assertIn("3 rows", lines[0], "в отчёте не итог по пиру: %s" % lines)
         # Но строки в базу пришли все три: счётчик пира их копит.
         stats = self.g["TestStats"]["askOpen"]["mine"]["answers"]["Budmin Txv"]
         self.assertEqual(3, stats["rows"])
@@ -130,6 +153,7 @@ class AnswerFeedbackTests(unittest.TestCase):
     def test_two_peers_are_reported_separately(self):
         self.answer(["First Hero"], sender="Budmin Txv")
         self.answer(["Second Hero"], sender="Baba Vooz")
+        self.settle()
         lines = chat_lines(self.g)
         self.assertEqual(2, len(lines), "ожидались две строки по пира: %s" % lines)
         self.assertIn("Budmin Txv", lines[0])
@@ -143,6 +167,7 @@ class AnswerFeedbackTests(unittest.TestCase):
             "A1;mine;G7;f;" + REALM + ";Gear Hero;1794300000;g;AAHngADIABkAAlgAMg", "Budmin Txv")
         self.assertEqual([], chat_lines(self.g), "снапшот выдал отчёт о строках")
         self.answer(["First Hero"])
+        self.settle()
         lines = chat_lines(self.g)
         self.assertEqual(1, len(lines), "после снапшота отчёт не напечатался: %s" % lines)
         self.assertIn("1 rows", lines[0])
@@ -282,6 +307,12 @@ class ReloadSurvivalTests(unittest.TestCase):
     def record(self, name):
         return ";".join([name, "a", "60", "a", "a", "12", "-", "-", "lfky"])
 
+    def settle(self, seconds=4, pumps=3):
+        """Дать пачкам стихнуть: сдвинуть время и прокрутить отложенный отчёт."""
+        self.lua.execute(f"NOWV = NOWV + {seconds}")
+        for _ in range(pumps):
+            self.g.Pump(1)
+
     def answer(self, names, sender="Budmin Txv", nonce="mine"):
         inner = "N7;f;" + REALM + ";" + ",".join(self.record(n) for n in names)
         self.g["TestReceive"]("A1;" + nonce + ";" + inner, sender)
@@ -289,6 +320,7 @@ class ReloadSurvivalTests(unittest.TestCase):
     def test_answer_after_reload_is_applied(self):
         self.save_request("mine")
         self.answer(["Late Hero"])
+        self.settle()
         lines = chat_lines(self.g)
         self.assertEqual(1, len(lines), "ответ после релога не принят: %s" % lines)
         self.assertIn("peer ask: answer from Budmin Txv", lines[0])

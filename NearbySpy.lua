@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.6.7
+    NearbySpy 1.6.17
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -15,7 +15,11 @@
       - /who — ASSISTED manual mode /nspy suggest: since build 1.60.1.70291 the
         server answers only a hardware click (hardware gate in C++, programmatic
         who is dead), so the addon types the query into the box and the user
-        clicks the search button.
+        clicks the search button;
+      - /who via chat (/nspy whochat) — MEASURED DEAD: the chat-typed query is
+        blocked by the client (ADDON_ACTION_BLOCKED on SendWho) even with the who
+        window closed, so the key stays "the user clicks the magnifier". The
+        probe is kept for re-measuring after a client build change.
     Commands: /nearbyspy (or /nspy) — window with the list; suggest/who/
               whoclass/whorace — assisted /who (you click the search button),
               who speed — surface layer: level bands of 10 from the top, a band
@@ -1519,11 +1523,12 @@ end
 -- потолок констант Lua при загрузке SavedVariables (30.11.2026).
 --
 -- Зачем: 29.11.2026 файл перестал читаться (`constant table overflow`), и аддон
--- записал поверх него пустую базу — 59 375 записей в ноль, молча. Предел чанка
--- ~65 тыс. записей; держим 10 000 (NSP_CONST.REC_CAP).
+-- записал поверх него пустую базу — 59 375 записей в ноль, молча. Замер
+-- пробником: порог загрузки ~52 890 записей; держим 25 000 (NSP_CONST.REC_CAP)
+-- = 48 % предела констант и вдвое ниже порога (07.12.2026, было 10 000).
 --
 -- Амортизация: зовётся из UpsertPlayer только когда записей стало больше
--- cap + REC_EVICT_SLACK, и режет сразу до cap. Сортировать 10 тыс. записей на
+-- cap + REC_EVICT_SLACK, и режет сразу до cap. Сортировать 25 тыс. записей на
 -- каждое вписывание бессмысленно — встреча одна, а работа на пол-базы.
 --
 -- Возраст — по ЭФФЕКТИВНОМУ времени (своя встреча ИЛИ время пакета канала):
@@ -2138,6 +2143,11 @@ PeerSync = function()
         -- отправить» не имел ответа. timerTicks отвечает прямо: тики идут —
         -- таймер жив; тиков 0 — не запустился.
         timerTicks = peerStats.timerTicks or 0,
+        -- адаптивный тормоз: режим, входящий поток и сколько тиков отправка
+        -- была придержана — по этим числам видно, сработала ли защита (07.12.2026)
+        brakeMode = peerStats.brakeMode or "normal",
+        brakeRate = peerStats.inRate or 0,
+        brakeHeld = peerStats.brakeHeld or 0,
         timerOn = peerStats.timerOn and 1 or 0,
         -- Адресные запросы (24.11.2026): сколько запросов отправлено и сколько
         -- сейчас открыто. При обходе пиров по очереди это главные числа —
@@ -3046,13 +3056,44 @@ function PeerStartTimer()
     local function Step()
         peerStats.timerTicks = (peerStats.timerTicks or 0) + 1
         local okDb, db = pcall(GetDB)
+        -- ── адаптивный тормоз канала (07.12.2026) ──────────────────────────
+        -- peerStats.inCount — входящих сообщений за текущую минуту (окно уже
+        -- ведётся в приёме). При потоке выше порога клиент приглушает СВОЮ
+        -- отправку: на масштабе канал физически не тянет (при 1000 клиентах
+        -- каждый получал бы ~50 тыс. сообщений в минуту), данные должны идти
+        -- через сайт, а канал остаётся для малых групп и адресных ask.
+        local nowT = time()
+        local inRate = tonumber(peerStats.inCount) or 0
+        local mode = "normal"
+        if inRate >= (NSP_CONST.PEER_BRAKE_MUTE or 120) then
+            mode = "mute"
+        elseif inRate >= (NSP_CONST.PEER_BRAKE_QUIET or 40) then
+            mode = "quiet"
+        end
+        if peerStats.brakeMode ~= mode then
+            peerStats.brakeMode = mode
+            D(("Peer brake: %s (in %d msg/min)"):format(mode, inRate))
+        end
+        peerStats.inRate = inRate
+        local allowed = true
+        if mode == "mute" then
+            allowed = false
+        elseif mode == "quiet" then
+            allowed = nowT >= (tonumber(peerStats.brakeNext) or 0)
+        end
         if okDb and type(db) == "table" and db.peerEnabled then
             -- Только когда есть что отправлять: пустой тик не тратит канал.
             local gearQ = peerStats.gearQueue
             local hasGear = type(gearQ) == "table" and #gearQ > 0
-            if #peerQueue > 0 or hasGear then
+            local pending = (#peerQueue > 0) or hasGear
+            if pending and allowed then
+                if mode == "quiet" then
+                    peerStats.brakeNext = nowT + (NSP_CONST.PEER_BRAKE_GAP or 60)
+                end
                 local ok, err = pcall(DrainPeerTimer)
                 if not ok then DbgErr("peerTimerDrain", err) end
+            elseif pending and not allowed then
+                peerStats.brakeHeld = (peerStats.brakeHeld or 0) + 1
             end
         end
         -- Свип открытых запросов идёт СВОИМ тиком, независимо от отправки:
@@ -4451,10 +4492,38 @@ function ReceivePeerAnswer(message, sender)
         st.rows = st.rows + rows
         st.new = st.new + dNew
         st.merged = st.merged + dMerged
-        if not st.announced then
-            st.announced = true
-            P(("peer ask: answer from %s - %d rows (%d new, %d updated)")
-                :format(PeerEsc(who, 40), rows, dNew, dMerged))
+        st.at = time()
+        -- Отчёт — один на пира И НА ИТОГ, а не на первую пачку (07.12.2026).
+        -- Ответ идёт пачками по PEER_BATCH_MAX (5) записей, поэтому прежний
+        -- «отчёт с первой пачки» показывал в чате «5 строк (5 новых)» для
+        -- КАЖДОГО пира, хотя от него приходили десятки. Ждём, пока пачки этого
+        -- пира стихнут (3 с без новых), и печатаем сумму. Потолок ожидания —
+        -- 20 проверок (~минута): при очень длинном ответе лучше промежуточный
+        -- итог, чем тишина до конца.
+        if not st.flushOn then
+            st.flushOn = true
+            local tries = 0
+            local function Flush()
+                if not st.at then return end
+                tries = tries + 1
+                if tries < 20 and (time() - st.at) < 3 then
+                    C_Timer.After(3, Flush)
+                    return
+                end
+                st.at = nil
+                st.flushOn = false
+                P(("peer ask: answer from %s - %d rows (%d new, %d updated)")
+                    :format(PeerEsc(who, 40), tonumber(st.rows) or 0,
+                        tonumber(st.new) or 0, tonumber(st.merged) or 0))
+            end
+            if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+                C_Timer.After(3, Flush)
+            else
+                st.at = nil
+                st.flushOn = false
+                P(("peer ask: answer from %s - %d rows (%d new, %d updated)")
+                    :format(PeerEsc(who, 40), st.rows, st.new, st.merged))
+            end
         end
     else
         -- Снапшот экипировки (G7) идёт под тем же тегом A1, но строк не несёт.
@@ -5907,6 +5976,24 @@ function NspPruneDebug(db)
         -- /who: scan, throttle, gate probe
         whoResults = true, whoAdded = true, whoSoft = true, whoSample = true,
         whoSampleNoRace = true, whoThrottled = true, whoTest = true,
+        -- /who текстом в чате: серия пробы, её вердикт и кольцо строк
+        whoChat = true, whoChatLog = true, whoChatVerdict = true,
+        -- /who по клику в мире (hardware-событие): серия и вердикт
+        whoHw = true, whoHwVerdict = true,
+        -- показывать ли окно поиска при маршруте hw ("off"/"on"/"failed")
+        whoToUi = true,
+        -- сколько раз перехвачен показ окна поиска и когда последний раз
+        whoShown = true, whoShownAt = true,
+        -- какие hardware-события доходят до аддона (left/right/wheel_up/…)
+        hwTrig = true,
+        -- замеры перерисовки окна: сколько стоит одно обновление и его части
+        winMs = true, winMsMax = true, winN = true, winSum = true, winSlow = true,
+        winSkip = true,
+        -- геометрия оболочки (страница/сайдбар/контент) — для разбора «контент
+        -- вне рамки» без скриншота и без копирования вывода из чата
+        shellGeom = true, shellGeomAt = true,
+        winListMs = true, winListN = true,
+        winTabMs = true, winFilter = true, winShown = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
         -- обратная миграция кольца вытеснения (25.11.2026): сколько снимков
@@ -5921,8 +6008,7 @@ function NspPruneDebug(db)
         -- world data (vendors, fish, guild roster) and zone dictionary
         vendorsDropped = true, fishDropped = true, guildAdded = true,
         dropsDropped = true, craftsScanned = true,
-        cardOpens = true, cardCloses = true,
-        cardDress = true,
+        cardOpens = true, cardCloses = true, cardDress = true,
         guildOnline = true, guildSeen = true, zoneMap = true,
         itemNamesRun = true, itemStatsKeys = true, scanErr = true,
         -- one-time migrations and their counters
@@ -6291,6 +6377,16 @@ local function HideWhoFrame()
     end)
     whoHiddenPanels = {}
     if WhoFrame and WhoFrame:IsShown() then WhoFrame:Hide() end
+    -- ⚠️ SetWhoToUi(false) этот клиент ИГНОРИРУЕТ (замер 07.12.2026: whoToUi="off",
+    -- а окно всё равно открывается), и показывает он не WhoFrame, а окно поиска
+    -- внутри LFG-родителя. Поэтому гасим всю известную цепочку по именам.
+    for _, name in ipairs({ "WhoFrame", "LFGWhoListFrame", "LFGParentFrame" }) do
+        local f = _G[name]
+        if f and f.Hide and f.IsShown then
+            local ok, shown = pcall(f.IsShown, f)
+            if ok and shown then pcall(f.Hide, f) end
+        end
+    end
 end
 
 -- ============ /nspy whotest — is programmatic /who still possible? ============
@@ -6862,6 +6958,582 @@ local function FinishZoneScan(reason)
             and ("; level filter ignored on " .. s.deadFilter .. " slice(s)") or ""))
 end
 
+-- ============ /who через ЧАТ: команду набирает сам аддон ============
+-- Программная отправка /who (кнопка лупы, её OnClick, C_FriendList.SendWho)
+-- заперта клиентским гейтом с билда 70291. Четвёртый маршрут: положить текст
+-- "/who <фильтр>" в строку чата и отправить его как обычную команду —
+-- ChatFrame_OpenChat + ChatEdit_SendText. SetFocus не трогаем: он ронял этот
+-- клиент (CSimpleEditBox code=11).
+--
+-- Два потребителя: проба /nspy whochat (серия разных запросов, вердикт по
+-- серии) и сам скан с маршрутом route="chat" (/nspy who chat). Всё измеренное
+-- пишется в SV (db.debug.whoChat, db.debug.whoChatLog) — чат-лога в клиенте
+-- нет, поэтому читать результат надо после /reload, а не перепечатывать из чата.
+local WHOC = {}
+
+WHOC.GAP = 22          -- интервал между запросами, с
+WHOC.JITTER = 8        -- разброс, с: ровный метроном — бот-паттерн
+WHOC.TIMEOUT = 20      -- сколько ждём ответа, прежде чем считать шаг пустым
+WHOC.RETRY = 2         -- повторов на один запрос в скане
+-- без аргумента: по одному уровню, разброс по всей шкале (разные запросы
+-- обязательны — повтор одного и того же может вернуть перерисованный кэш)
+WHOC.DEFAULT = { "1-1", "5-5", "10-10", "20-20", "30-30", "40-40", "50-50", "60-60" }
+
+function WHOC.Say(line)
+    P("whochat: " .. line)
+    local db = GetDB()
+    db.debug.whoChatLog = db.debug.whoChatLog or {}
+    local log = db.debug.whoChatLog
+    log[#log + 1] = line
+    while #log > 80 do table.remove(log, 1) end
+end
+
+function WHOC.Box()
+    local eb = _G.ChatFrame1EditBox
+    if not eb and type(ChatFrame1) == "table" and ChatFrame1.editBox then eb = ChatFrame1.editBox end
+    return eb
+end
+
+-- Состояние окна /who: гейт клиента принимает отправку только СРАЗУ ПОСЛЕ
+-- показа окна, поэтому шаг обязан его записывать — иначе «ответа нет» не отличить
+-- от «окно было открыто, и отправку заперли».
+function WHOC.WinShown()
+    local f = _G.WhoFrame or (_G.WhoFrameEditBox and WhoFrameEditBox.GetParent and WhoFrameEditBox:GetParent())
+    if not f then return "none" end
+    local ok, shown = pcall(function() return f:IsShown() end)
+    if not ok then return "?" end
+    return shown and "open" or "closed"
+end
+
+function WHOC.Blocked()
+    local db = GetDB()
+    local blocked = type(db.debug) == "table" and db.debug.blocked
+    return (type(blocked) == "table" and tonumber(blocked["SendWho()"])) or 0
+end
+
+-- Отправка одного запроса. onDone(ok, info) зовётся, когда шаг завершён.
+--
+-- Две фазы, потому что клиент применяет текст в строке чата НЕ мгновенно: живой
+-- SV (07.12.2026) показал, что шаг читал текст ПРЕДЫДУЩЕЙ команды ("/nspy whochat"
+-- вместо "/who 1-1"), а на следующем шаге — предыдущий запрос. Поэтому текст
+-- ставится, читается обратно через кадр и при расхождении ставится снова.
+-- Отправка — ChatEdit_SendText: это ТОТ ЖЕ вызов, что делает Enter в строке чата,
+-- физическая клавиша не нужна. Если текст так и не лёг — шаг считается неудачей,
+-- иначе уйдёт чужая строка, а «ответ» окажется перерисованным старым списком.
+WHOC.PUT_DELAY = 0.25    -- с: сколько ждать применения текста в строке
+WHOC.PUT_TRIES = 3       -- попыток положить текст (SetText → ChatFrame_OpenChat)
+
+function WHOC.Send(query, onDone)
+    onDone = onDone or function() end
+    local eb = WHOC.Box()
+    if not eb then return onDone(false, "нет строки чата (ChatFrame1EditBox)") end
+    if type(ChatEdit_SendText) ~= "function" then
+        return onDone(false, "ChatEdit_SendText отсутствует")
+    end
+    local cmd = "/who " .. query
+    local tries = 0
+
+    local function readBox()
+        if type(eb.GetText) ~= "function" then return nil end
+        local text = nil
+        local okGet = pcall(function() text = eb:GetText() end)
+        if not okGet then return nil end
+        return text
+    end
+
+    local function put(round)
+        local okPut
+        if round == 1 then
+            -- прямой SetText: штатная строка чата после команды ещё «занята»
+            -- предыдущим текстом, а SetText ставит новый сразу
+            okPut = pcall(function() eb:SetText(cmd); if eb.Show then eb:Show() end end)
+        else
+            -- второй заход — штатное открытие чата (у него своя логика показа)
+            okPut = pcall(function()
+                if type(ChatFrame_OpenChat) == "function" then
+                    ChatFrame_OpenChat(cmd)
+                else
+                    eb:SetText(cmd)
+                    if eb.Show then eb:Show() end
+                end
+            end)
+        end
+        return okPut
+    end
+
+    local attempt
+    attempt = function()
+        tries = tries + 1
+        local text = readBox()
+        if text ~= cmd then
+            if tries >= WHOC.PUT_TRIES then
+                return onDone(false, ("в строке \"%s\" вместо \"%s\"")
+                    :format(tostring(text or "<нет>"), cmd))
+            end
+            local okPut = put(tries)
+            if not okPut then return onDone(false, "текст не лёг в строку чата") end
+            return C_Timer.After(WHOC.PUT_DELAY, attempt)
+        end
+        -- второй аргумент false: не копить наши запросы в истории чата
+        local okSend, errSend = pcall(ChatEdit_SendText, eb, false)
+        if not okSend then return onDone(false, "ChatEdit_SendText: " .. tostring(errSend)) end
+        onDone(true, cmd)
+    end
+
+    if not put(1) then return onDone(false, "текст не лёг в строку чата") end
+    C_Timer.After(WHOC.PUT_DELAY, attempt)
+end
+
+-- Аргументы пробы: /nspy whochat [диапазон] [запросов] [пауза]
+--   /nspy whochat            5 разных уровней, 22 с
+--   /nspy whochat 10-15 5 25 диапазон 10-15, 5 запросов, 25 с
+function WHOC.Queries(arg)
+    local range, nums, reopen = nil, {}, false
+    for w in tostring(arg or ""):gmatch("%S+") do
+        local lo, hi = w:match("^(%d+)%-(%d+)$")
+        lo, hi = tonumber(lo), tonumber(hi)
+        if lo and hi and lo >= 1 and hi >= lo and hi <= 100 then
+            range = w
+        elseif w == "reopen" then
+            -- закрывать окно /who перед каждым запросом: команда из чата сама его
+            -- покажет, и отправка попадёт в «первую после показа»
+            reopen = true
+        elseif tonumber(w) then
+            nums[#nums + 1] = tonumber(w)
+        end
+    end
+    local count = math.min(math.max(nums[1] or 5, 2), 8)
+    local gap = math.min(math.max(nums[2] or WHOC.GAP, 5), 120)
+    local queries = {}
+    if range then
+        queries = WhoTestDistinctQueries(range, count)
+    else
+        for i = 1, count do
+            queries[i] = WHOC.DEFAULT[((i - 1) % #WHOC.DEFAULT) + 1]
+        end
+    end
+    return queries, gap, reopen
+end
+
+function WHOC.Start(arg)
+    if WHOC.probe then
+        WHOC.probe = nil
+        WHOC.Say("проба отменена")
+        return
+    end
+    if whoScan then
+        P("whochat: сначала останови скан (/nspy whostop)")
+        return
+    end
+    local queries, gap, reopen = WHOC.Queries(arg)
+    if #queries < 2 then
+        P("whochat: нужно минимум два разных запроса (/nspy whochat 1-6 5 25)")
+        return
+    end
+    WHOC.Say(("%d запрос(ов), пауза %d с, всего ~%d мин"):format(
+        #queries, gap, math.floor((#queries * gap) / 60 + 0.5)))
+    WHOC.Say("запросы: " .. table.concat(queries, ", "))
+    local eb = WHOC.Box()
+    if not eb then
+        WHOC.Say("строки чата нет (ChatFrame1EditBox) — маршрут недоступен")
+        return
+    end
+    if reopen then
+        WHOC.Say("перед каждым запросом окно /who закрывается (reopen)")
+    end
+    WHOC.probe = { i = 0, queries = queries, gap = gap, reopen = reopen,
+        log = {}, replies = 0, repliesBefore = 0 }
+    WHOC.Next()
+end
+
+function WHOC.Finish()
+    local t = WHOC.probe
+    WHOC.probe = nil
+    if not t then return end
+    local hits, sent = 0, 0
+    for _, r in ipairs(t.log) do
+        if r.reply ~= nil then sent = sent + 1 end
+        if r.reply then hits = hits + 1 end
+    end
+    local verdict
+    if sent == 0 then
+        verdict = "ни один запрос не ушёл — маршрут недоступен"
+    elseif hits == 0 then
+        verdict = "МЁРТВ: ответов нет, остаётся assisted-режим"
+    elseif hits == sent then
+        verdict = "РАБОТАЕТ: ответили все — автоскан через чат возможен"
+    else
+        verdict = "НЕСТАБИЛЕН: автоскан не запускать"
+    end
+    WHOC.Say(("итог: ответов %d из %d — %s"):format(hits, sent, verdict))
+    local db = GetDB()
+    db.debug.whoChat = t.log
+    db.debug.whoChatVerdict = { hits = hits, sent = sent, at = time(), text = verdict }
+    pcall(function()
+        local eb = WHOC.Box()
+        if eb then eb:Hide() end
+    end)
+end
+
+-- один шаг серии: закрыть предыдущий шаг, отправить следующий
+function WHOC.Next()
+    local t = WHOC.probe
+    if not t then return end
+    local prev = t.log[#t.log]
+    if prev and prev.reply == nil and not prev.pending then
+        prev.num = t.lastNum
+        prev.sig = t.lastSig
+        prev.reply = (t.replies > prev.repliesBefore)
+        prev.blocked = WHOC.Blocked() - (prev.blockedBefore or 0)
+        prev.soft = (GetDB().debug.whoSoft or 0) - (prev.softBefore or 0)
+        prev.winAfter = WHOC.WinShown()
+        if prev.reply then
+            local cached = false
+            if prev.sig and prev.sig ~= "" then
+                for i = #t.log - 1, 1, -1 do
+                    if t.log[i].sig == prev.sig then cached = true break end
+                end
+            end
+            prev.cached = cached
+            local extra = ""
+            if cached then
+                extra = extra .. ", набор имён как у прошлого шага — перерисован кэш"
+            end
+            if (prev.blocked or 0) > 0 then
+                extra = extra .. (", блокировок клиента " .. prev.blocked)
+            end
+            WHOC.Say(("[%d/%d] /who %s → ОТВЕТ %d строк%s"):format(
+                prev.idx, #t.queries, prev.query, prev.num or 0, extra))
+        else
+            WHOC.Say(("[%d/%d] /who %s → ответа нет (блокировок %d, троттлинг %d)"):format(
+                prev.idx, #t.queries, prev.query, prev.blocked or 0, prev.soft or 0))
+        end
+    end
+    t.i = t.i + 1
+    local query = t.queries[t.i]
+    if not query then return WHOC.Finish() end
+    t.repliesBefore = t.replies
+    t.lastSig, t.lastNum = nil, nil
+    local entry = { idx = t.i, query = query, reply = nil, pending = true,
+        repliesBefore = t.replies, blockedBefore = WHOC.Blocked(),
+        softBefore = GetDB().debug.whoSoft or 0, at = time() }
+    if t.reopen then
+        local hid, shown = WhoTestForceReopen()
+        entry.reopen = ("hid %d, showed %d"):format(hid or 0, shown or 0)
+    end
+    entry.win = WHOC.WinShown()
+    t.log[#t.log + 1] = entry
+    WHOC.Send(query, function(ok, info)
+        if WHOC.probe ~= t then return end   -- серию отменили, пока слали
+        entry.pending = nil
+        entry.box = info
+        if ok then
+            WHOC.Say(("[%d/%d] набрал в чате \"/who %s\" (окно %s%s), жду %d с"):format(
+                t.i, #t.queries, query, tostring(entry.win or "?"),
+                entry.reopen and ("; " .. entry.reopen) or "", t.gap))
+        else
+            -- шаг не ушёл: ответа на него уже не будет
+            entry.reply = false
+            WHOC.Say(("[%d/%d] /who %s → отправить не смог: %s"):format(
+                t.i, #t.queries, query, tostring(info)))
+        end
+        C_Timer.After(t.gap, function() WHOC.Next() end)
+    end)
+end
+
+-- ============ /who по клику в мире (настоящее hardware-событие) ============
+-- Гейт требует НАСТОЯЩЕГО ввода, но не обязательно по лупе: клик по миру — уже
+-- проверенное hardware-событие (по нему уходит peer-канал: db.debug.peerDrain.world
+-- ~40 тыс. кликов при 0 отказов гейта). Если SendWho звать прямо из этого
+-- обработчика, шанс, что гейт его пропустит, есть — и тогда скан идёт без окна и
+-- без прицеливания в маленькую кнопку: игрок просто играет, каждый клик
+-- отправляет один запрос.
+--
+-- Три маршрута, каждый проверяется СВОЕЙ серией (не в одном шаге):
+--   api    — C_FriendList.SendWho(q)
+--   parse  — "/who q" в строку чата + ChatEdit_ParseText(box, 1) (второй вход в
+--            ту же команду, отличный от ChatEdit_SendText)
+--   button — Click() по лупе (окно открывает EnsureWhoVisible)
+WHOC.HW_TIMEOUT = 6     -- с: ждём ответ, прежде чем считать клик неудачным
+WHOC.HW_BURST_DELAY = 2 -- с: шаг внутри пачки (первый запрос уходит сразу в клике)
+WHOC.HW_RETRY = 2       -- повторов (кликов) на один запрос
+
+function WHOC.HWSend(q, route)
+    if route == "parse" then
+        local eb = WHOC.Box()
+        if not eb then return false, "нет строки чата" end
+        local cmd = "/who " .. q
+        local ok = pcall(function() eb:SetText(cmd) end)
+        if not ok then return false, "текст не лёг в строку чата" end
+        if type(ChatEdit_ParseText) ~= "function" then return false, "ChatEdit_ParseText отсутствует" end
+        local okP, errP = pcall(ChatEdit_ParseText, eb, 1)
+        if not okP then return false, "ChatEdit_ParseText: " .. tostring(errP) end
+        return true, cmd
+    elseif route == "button" then
+        local btn = _G.LFGWhoListFrame and LFGWhoListFrame.WhoSearch
+        if not (btn and btn.Click) then return false, "кнопка лупы не найдена" end
+        EnsureWhoVisible()
+        pcall(function()
+            if C_FriendList and C_FriendList.SetWhoToUi then C_FriendList.SetWhoToUi(true) end
+        end)
+        pcall(function() if WhoFrameEditBox then WhoFrameEditBox:SetText(q) end end)
+        local ok, err = pcall(btn.Click, btn, "LeftButton")
+        if not ok then return false, "Click упал: " .. tostring(err) end
+        return true, "/who " .. q
+    end
+    if not (C_FriendList and C_FriendList.SendWho) then return false, "C_FriendList.SendWho отсутствует" end
+    local ok, err = pcall(C_FriendList.SendWho, q)
+    if not ok then return false, "SendWho: " .. tostring(err) end
+    return true, "/who " .. q
+end
+
+-- ============ перехват показа окна поиска ============
+-- Клиент открывает окно /who сам и SetWhoToUi(false) игнорирует (замер
+-- 07.12.2026: whoToUi="off", окно всё равно появляется). Поэтому вешаем OnShow
+-- на окно и гасим его ТОЛЬКО внутри короткого окна после нашей отправки
+-- (suppressUntil). Вне этого интервала хук ничего не делает — обычный поиск
+-- игрока и окно LFG не трогаются.
+WHOC.suppressUntil = 0
+WHOC.WINDOWS = { "WhoFrame", "LFGWhoListFrame", "LFGParentFrame" }
+
+-- закрыть окно поиска, ТОЛЬКО если его показал наш запрос; окно, открытое
+-- игроком (вне suppressUntil), не трогаем — иначе скан воюет с игроком
+function WHOC.HideIfOurs()
+    if WHOC.winByUs then HideWhoFrame() end
+end
+
+function WHOC.GuardAll()
+    if WHOC.guarded then return end
+    WHOC.guarded = true
+    for _, name in ipairs(WHOC.WINDOWS) do
+        local f = _G[name]
+        if f and f.HookScript then
+            pcall(function()
+                f:HookScript("OnShow", function()
+                    local nowT = time()
+                    -- чьё окно: наше (показано сразу после отправки) или игрока.
+                    -- По этой метке таймерное скрытие решает, можно ли гасить:
+                    -- окно, открытое игроком, скан не трогает.
+                    local ours = nowT <= (WHOC.suppressUntil or 0)
+                    WHOC.winByUs = ours
+                    WHOC.winAt = nowT
+                    if not ours then return end
+                    local db = GetDB()
+                    -- считаем ОДИН перехват на отправку: за один запрос клиент
+                    -- показывает несколько фреймов (WhoFrame + LFG-цепочка)
+                    if WHOC.countedFor ~= WHOC.suppressUntil then
+                        WHOC.countedFor = WHOC.suppressUntil
+                        db.debug.whoShown = (db.debug.whoShown or 0) + 1
+                        db.debug.whoShownAt = time()
+                    end
+                    if f.Hide then pcall(f.Hide, f) end
+                end)
+            end)
+        end
+    end
+end
+
+-- ============ скан /who по клику в мире (маршрут "hw") ============
+-- Замер 07.12.2026: C_FriendList.SendWho, вызванный из обработчика клика по миру
+-- (WorldFrame OnMouseDown — настоящее hardware-событие), НЕ блокируется: серия
+-- api дала 4 ответа из 4 с первой попытки, blocked = 0. Поэтому скан больше не
+-- требует ни окна /who, ни прицеливания в лупу: каждый клик игрока отправляет
+-- один запрос. Интервал выдерживается от кликов (не чаще HW_GAP+джиттер), чтобы
+-- не ловить серверный троттл.
+WHOC.HW_GAP = 8          -- с: минимальный интервал между запросами
+WHOC.HW_JITTER = 6
+WHOC.HW_REPLY_WAIT = 20  -- с: сколько ждём ответ, прежде чем просить клик заново
+WHOC.HW_STALL = 45       -- с: столько молчания кликов — и напоминаем в чат
+
+function WHOC.ScanArm(q, query)
+    local s = whoScan
+    if not s then return end
+    s.hwPending = { q = q, query = query }
+    s.hwReadyAt = time() + WHOC.HW_GAP + math.random() * WHOC.HW_JITTER
+    local myStep = s.step or 0
+    C_Timer.After(WHOC.HW_STALL, function()
+        local cur = whoScan
+        if not cur or cur ~= s or (cur.step or 0) ~= myStep then return end
+        if not cur.hwPending then return end
+        P(("who hw: жду клик в мире — готов /who %s"):format(query))
+    end)
+end
+
+-- вызывается из обработчика клика по миру
+function WHOC.ScanClick()
+    local s = whoScan
+    if not s or s.route ~= "hw" then return end
+    local p = s.hwPending
+    if not p then return end
+    if time() < (s.hwReadyAt or 0) then return end
+    s.hwPending = nil
+    -- результаты — аддону, а не в окно: SetWhoToUi(false) снимает показ окна
+    -- поиска (иначе аддон закрывал его через 1.5–4.5 с, и оно мигало).
+    -- whoToUi пишем в SV: геттера у этого API нет, поэтому храним, что выставили.
+    if C_FriendList and C_FriendList.SetWhoToUi then
+        local okSet = pcall(C_FriendList.SetWhoToUi, false)
+        GetDB().debug.whoToUi = okSet and "off" or "failed"
+    end
+    -- окно, которое клиент сейчас покажет, гасим сразу на входе (OnShow-хук),
+    -- а не через полсекунды: интервал — 3 с от отправки
+    WHOC.GuardAll()
+    WHOC.suppressUntil = time() + 3
+    s.step = (s.step or 0) + 1
+    local myStep = s.step
+    local q = p.q
+    q.answered = nil
+    s.current = q
+    s.sent = (s.sent or 0) + 1
+    local ok, why = WHOC.HWSend(p.query, "api")
+    SaveScanState()
+    if ok then
+        D(("/who hw: sent %s"):format(p.query))
+        -- окно поиска клиент открывает сам и флаг SetWhoToUi не соблюдает: гасим
+        -- его сразу после отправки, чтобы не мигало на весь экран. Данные всё
+        -- равно приходят событием WHO_LIST_UPDATE, окно для сбора не нужно.
+        C_Timer.After(0.4 + math.random() * 0.6, WHOC.HideIfOurs)
+    else
+        P(("who hw: %s отправить не смог: %s"):format(p.query, tostring(why)))
+    end
+    if s.sent % 20 == 0 then
+        P(("who hw: %d запросов, найдено %d, новых %d, осталось %d")
+            :format(s.sent, s.results or 0, s.added or 0, #whoQueue))
+    end
+    C_Timer.After(WHOC.HW_REPLY_WAIT, function()
+        local cur = whoScan
+        if not cur or cur ~= s or (cur.step or 0) ~= myStep then return end
+        if q.answered then return end
+        q.hwTries = (q.hwTries or 0) + 1
+        cur.hwNoReply = (cur.hwNoReply or 0) + 1
+        if q.hwTries > WHOC.RETRY then
+            cur.hwDead = (cur.hwDead or 0) + 1
+            P(("who hw: на %s нет ответа после %d кликов — скан остановлен")
+                :format(p.query, q.hwTries))
+            FinishZoneScan("stopped: no replies to world-click /who")
+        else
+            cur.hwPending = { q = q, query = p.query }
+            cur.hwReadyAt = 0
+            P(("who hw: /who %s без ответа — щёлкни в мире ещё раз"):format(p.query))
+        end
+    end)
+end
+
+function WHOC.HWStart(arg)
+    if WHOC.hw then
+        WHOC.hw = nil
+        WHOC.Say("проба по клику отменена")
+        return
+    end
+    if whoScan then
+        P("whohw: сначала останови скан (/nspy whostop)")
+        return
+    end
+    if WHOC.probe then
+        P("whohw: сначала останови серию в чате (/nspy whochat)")
+        return
+    end
+    local text = tostring(arg or "")
+    -- "burst N": сколько запросов пробовать за ОДИН клик: 1 — только сразу в
+    -- клике; >1 — проверяем, проходит ли и тик через HW_BURST_DELAY после него
+    local burst = tonumber(text:match("burst%s*(%d+)")) or 1
+    local route = "api"
+    if text:find("parse", 1, true) then route = "parse"
+    elseif text:find("button", 1, true) then route = "button" end
+    local queries = WHOC.Queries(text)
+    if #queries < 2 then
+        P("whohw: нужно минимум два разных запроса (/nspy whohw 1-6 5 api)")
+        return
+    end
+    WHOC.Say(("%d запрос(ов) по клику в мире, маршрут %s, пачка %d"):format(#queries, route, burst))
+    WHOC.Say(("щелкни ЛКМ в мире — уйдёт первый запрос, ответ жду %d с"):format(WHOC.HW_TIMEOUT))
+    WHOC.hw = { i = 0, queries = queries, route = route, log = {}, replies = 0,
+        tries = 0, busy = false, burst = burst, awaiting = {} }
+end
+
+function WHOC.HWFinish()
+    local t = WHOC.hw
+    WHOC.hw = nil
+    if not t then return end
+    local hits, total = 0, #t.log
+    local byPos, posTotal = {}, {}
+    for _, r in ipairs(t.log) do
+        local pos = r.burst or 1
+        posTotal[pos] = (posTotal[pos] or 0) + 1
+        if r.reply then
+            hits = hits + 1
+            byPos[pos] = (byPos[pos] or 0) + 1
+        end
+    end
+    local verdict
+    if total == 0 then
+        verdict = "ни одного клика не поймано"
+    elseif hits == 0 then
+        verdict = "МЁРТВ: клик в мире не открывает /who (маршрут " .. t.route .. ")"
+    elseif hits == total then
+        verdict = "РАБОТАЕТ: каждый клик даёт ответ (маршрут " .. t.route .. ")"
+    else
+        verdict = ("ЧАСТИЧНО: ответили %d из %d"):format(hits, total)
+    end
+    if (t.burst or 1) > 1 then
+        local parts = {}
+        for pos = 1, t.burst do
+            parts[#parts + 1] = ("%d-й: %d/%d"):format(pos, byPos[pos] or 0, posTotal[pos] or 0)
+        end
+        verdict = verdict .. "; по позициям в пачке — " .. table.concat(parts, ", ")
+    end
+    WHOC.Say(("итог: ответов %d из %d — %s"):format(hits, total, verdict))
+    local db = GetDB()
+    db.debug.whoHw = t.log
+    db.debug.whoHwVerdict = { hits = hits, sent = total, route = t.route,
+        burst = t.burst or 1, byPos = byPos, posTotal = posTotal, at = time(), text = verdict }
+end
+
+-- вызывается из обработчика клика по миру (WorldFrame OnMouseDown).
+-- Пачка: первый запрос уходит СИНХРОННО в обработчике клика (hardware-контекст),
+-- остальные — таймером через HW_BURST_DELAY. Это ответ на вопрос «работает ли тик
+-- после клика»: если отвечают и 2-й/3-й запрос пачки, кликать надо раз в N
+-- запросов, а не на каждый.
+function WHOC.HWClick()
+    local t = WHOC.hw
+    if not t or t.busy then return end
+    if t.i >= #t.queries then return WHOC.HWFinish() end
+    t.busy = true
+    local burst = math.max(1, math.min(t.burst or 1, 5))
+    local fired = 0
+    local fire
+    fire = function()
+        if WHOC.hw ~= t then return end
+        if fired >= burst or t.i >= #t.queries then
+            t.busy = false
+            WHOC.Say("нажми ЛКМ в мире — следующая пачка")
+            return
+        end
+        fired = fired + 1
+        t.i = t.i + 1
+        local q = t.queries[t.i]
+        local entry = { idx = t.i, query = q, at = time(), burst = fired,
+            blockedBefore = WHOC.Blocked() }
+        t.log[#t.log + 1] = entry
+        local ok, info = WHOC.HWSend(q, t.route)
+        entry.box = info
+        if ok then
+            WHOC.Say(("[%d/%d] клик → /who %s (в пачке %d)"):format(t.i, #t.queries, q, fired))
+            t.awaiting[#t.awaiting + 1] = entry
+        else
+            entry.reply = false
+            WHOC.Say(("[%d/%d] /who %s → отправить не смог: %s"):format(
+                t.i, #t.queries, q, tostring(info)))
+        end
+        if fired < burst and t.i < #t.queries then
+            C_Timer.After(fired * WHOC.HW_BURST_DELAY, fire)
+        else
+            t.busy = false
+            WHOC.Say("нажми ЛКМ в мире — следующая пачка")
+        end
+    end
+    fire()
+end
+
 -- catch the server's anti-bot message ("Интересная операция, связанная с модификацией"):
 -- the delivery channel is unpredictable — UI_ERROR_MESSAGE or system chat.
 -- The pause is stored in db (survives /reload).
@@ -6950,11 +7622,22 @@ local function PumpWhoQueue()
         end
         if filter ~= "" then filter = filter .. " " end
         local query = filter .. ("%d-%d"):format(q.lo, q.hi)
+        if whoScan.route == "hw" then
+            -- маршрут «клик в мире»: запрос уйдёт со следующим кликом игрока
+            WHOC.ScanArm(q, query)
+            return
+        end
         if whoScan.suggest then
             -- assisted mode (70291: programmatic who is dead): the addon types
             -- the query into the box, the user clicks the magnifier — a hardware
             -- click is the only thing the server answers. Retries are pointless:
             -- the reply comes from the click.
+            --
+            -- ⚠️ Программное переоткрытие окна ПЕРЕД кликом пробовали 07.12.2026
+            -- (hide→show из кода, чтобы клик всегда был «первым после показа») —
+            -- стало ХУЖЕ: клик заблокировали (blocked["SendWho()"] +1, ответов 0).
+            -- Значит код-показ не засчитывается гейтом как «показ», и окно должен
+            -- открывать сам игрок. Не повторять без новой серии замеров.
             EnsureWhoVisible()
             pcall(function()
                 if C_FriendList and C_FriendList.SetWhoToUi then C_FriendList.SetWhoToUi(true) end
@@ -6994,10 +7677,15 @@ end
 local SCAN = {}
 
 function SCAN.Level(db, ml)
+    -- Нижняя граница: уровни 1-2 не сканируем — там в основном брошенные и
+    -- мёртвые персонажи, запросы по ним тратят канал впустую (07.12.2026).
+    local minLvl = tonumber(NSP_CONST.SCAN_MIN_LEVEL) or 1
+    if minLvl < 1 then minLvl = 1 end
+    if minLvl > ml then minLvl = ml end
     local counts, loc = {}, {}
     for _, pl in pairs((db and db.players) or {}) do
         local cls, lvl = pl.class, pl.level
-        if cls and lvl and lvl >= 1 and lvl <= ml then
+        if cls and lvl and lvl >= minLvl and lvl <= ml then
             local byLevel = counts[cls]
             if not byLevel then byLevel = {} counts[cls] = byLevel end
             byLevel[lvl] = (byLevel[lvl] or 0) + 1
@@ -7016,11 +7704,11 @@ function SCAN.Level(db, ml)
         return t
     end
 
-    -- top-down: the highest levels are scanned first, so an interrupted run
-    -- still covers the endgame part of the server (that is where the players
-    -- people actually look for are). Ranges therefore grow DOWNWARD: a level
-    -- joins the open range when it sits directly below its current bottom.
-    for lvl = ml, 1, -1 do
+    -- Упаковка диапазонов считается СВЕРХУ ВНИЗ (уровень приклеивается к
+    -- диапазону, который кончается прямо над ним), а ПОРЯДОК ОБХОДА задаётся
+    -- сортировкой в конце: владелец попросил начинать с 1-го уровня
+    -- (07.12.2026); раньше скан шёл с потолка вниз.
+    for lvl = ml, minLvl, -1 do
         local total = levelTotal(lvl)
         if total <= NSP_CONST.WHO_CAP then
             local idx = wholeIdx
@@ -7054,6 +7742,15 @@ function SCAN.Level(db, ml)
             end
         end
     end
+    -- Обход СНИЗУ ВВЕРХ (просьба владельца 07.12.2026): сначала 1-й уровень.
+    -- Сортировка по (lo, base, hi) детерминирована — план совпадает между
+    -- запусками, иначе продолжение после /reload шло бы другим порядком.
+    table.sort(queue, function(a, b)
+        if a.lo ~= b.lo then return a.lo < b.lo end
+        local ab, bb = a.base or "", b.base or ""
+        if ab ~= bb then return ab < bb end
+        return a.hi < b.hi
+    end)
     return queue
 end
 
@@ -7281,6 +7978,7 @@ function SaveScanState()
         zone = whoScan.zone,
         mode = whoScan.mode,
         suggest = whoScan.suggest or nil,
+        route = whoScan.route or nil,
         sent = whoScan.sent or 0,
         results = whoScan.results or 0,
         added = whoScan.added or 0,
@@ -7288,6 +7986,7 @@ function SaveScanState()
         raceSplits = whoScan.raceSplits or 0,
         speedSlices = whoScan.speedSlices or 0,
         started = whoScan.started,
+        planVer = NSP_CONST.SCAN_PLAN_VER,
         total = whoScan.total or #whoQueue,
         queue = CompactQueue(whoQueue),
         updated = time(),
@@ -7301,6 +8000,12 @@ local function LoadScanState()
     if type(s) ~= "table" or type(s.queue) ~= "table" or #s.queue == 0 then
         return nil
     end
+    if tonumber(s.planVer) ~= (NSP_CONST.SCAN_PLAN_VER or 1) then
+        -- план другой версии (например, до смены порядка обхода) не продолжаем:
+        -- собранное остаётся в базе, но очередь строится заново
+        db.scan = nil
+        return nil
+    end
     local age = time() - (tonumber(s.updated) or 0)
     if age > SCAN_RESUME_MAX_AGE or age < 0 then
         db.scan = nil
@@ -7309,7 +8014,7 @@ local function LoadScanState()
     return s
 end
 
-local function StartZoneScan(zone, manual, mode, suggest, forceNew)
+local function StartZoneScan(zone, manual, mode, suggest, forceNew, route)
     local db = GetDB()
     mode = mode or "level"
     if whoScan then
@@ -7341,7 +8046,8 @@ local function StartZoneScan(zone, manual, mode, suggest, forceNew)
                 speedSlices = saved.speedSlices or 0,
                 started = saved.started,
                 total = saved.total or #whoQueue,
-                suggest = saved.suggest or suggest or nil,
+                suggest = (route ~= "hw") and (suggest or saved.suggest or nil) or nil,
+                route = route or saved.route,
                 resumed = true,
             }
             P(L("SCAN_RESUMED"):format(#whoQueue, whoScan.total))
@@ -7379,7 +8085,18 @@ local function StartZoneScan(zone, manual, mode, suggest, forceNew)
         return false, L("ERR_QUEUE_EMPTY")
     end
     whoScan = { zone = zone, mode = mode, sent = 0, results = 0, added = 0, started = time(),
-        suggest = suggest or nil, total = #whoQueue }
+        suggest = (route ~= "hw") and (suggest or nil) or nil, route = route or nil,
+        total = #whoQueue }
+    if route == "hw" then WHOC.GuardAll() end
+    if route == "hw" and C_FriendList and C_FriendList.SetWhoToUi then
+        -- окно поиска не нужно вовсе: результаты забирает аддон
+        pcall(C_FriendList.SetWhoToUi, false)
+        db.debug.whoToUi = "off"
+    elseif route ~= "hw" and suggest and C_FriendList and C_FriendList.SetWhoToUi then
+        -- assisted-режиму окно нужно: там игрок жмёт лупу
+        pcall(C_FriendList.SetWhoToUi, true)
+        db.debug.whoToUi = "on"
+    end
     SaveScanState()
     local fac = PlayerFaction()
     if fac then
@@ -7410,6 +8127,17 @@ local function HandleWhoList()
     local okN, num = pcall(C_FriendList.GetNumWhoResults)
     if not okN or not num then return end
     db.debug.whoResults = num
+    -- ⚠️ SetWhoToUi(false) может отдавать аддону пустые ответы: тогда скан «идёт»,
+    -- но не собирает ничего. Ловим это по двум пустым ответам подряд в начале
+    -- прогона и возвращаем окно — лучше мигающее окно, чем тихий ноль данных.
+    if whoScan and whoScan.route == "hw" and (tonumber(num) or 0) == 0
+        and (whoScan.sent or 0) >= 2 and (whoScan.results or 0) == 0
+        and GetDB().debug.whoToUi == "off"
+        and C_FriendList and C_FriendList.SetWhoToUi then
+        pcall(C_FriendList.SetWhoToUi, true)
+        GetDB().debug.whoToUi = "fallback"
+        P("who hw: клиент отдавал пустые ответы — окно поиска снова включено")
+    end
     if whoTest then
         -- a reply arrived while the probe waits — this is what the probe measures
         whoTest.replies = whoTest.replies + 1
@@ -7531,11 +8259,46 @@ local function HandleWhoList()
         whoTest.lastSig = (#copy > 0) and table.concat(copy, ",") or ""
         whoTest.lastCount = num
     end
+    if WHOC.hw then
+        -- ответ на серию по клику в мире. В пачке ответы приходят по порядку,
+        -- поэтому атрибуция FIFO: первый неотвеченный запрос забирает ответ.
+        -- Записи старше 8 с выбрасываем — иначе поздний ответ закроет чужой шаг.
+        local ht = WHOC.hw
+        ht.replies = ht.replies + 1
+        ht.lastNum = num
+        local nowT = time()
+        while #ht.awaiting > 0 and (nowT - (tonumber(ht.awaiting[1].at) or nowT)) > 8 do
+            table.remove(ht.awaiting, 1)
+        end
+        local he = table.remove(ht.awaiting, 1)
+        if he and he.reply == nil then
+            he.reply = true
+            he.num = num
+        end
+        ht.lastSig = nil
+        local hcopy = {}
+        for i = 1, #names do hcopy[i] = names[i] end
+        table.sort(hcopy)
+        ht.lastSig = (#hcopy > 0) and table.concat(hcopy, ",") or ""
+    end
+    if WHOC.probe then
+        -- ответ на текущий шаг пробы через чат: считаем его и снимаем отпечаток
+        -- набора имён (одинаковый набор на двух шагах = перерисованный кэш)
+        WHOC.probe.replies = WHOC.probe.replies + 1
+        WHOC.probe.lastNum = num
+        local pcopy = {}
+        for i = 1, #names do pcopy[i] = names[i] end
+        table.sort(pcopy)
+        WHOC.probe.lastSig = (#pcopy > 0) and table.concat(pcopy, ",") or ""
+    end
     -- hide the Who window only after our own scan, with a human-like delay
     -- (instant hiding after every reply is a bot pattern for the anti-cheat);
     -- in suggest mode we don't touch the window — the user clicks the magnifier on it
     if whoScan and whoScan.suggest then
         -- keep the window open
+    elseif whoScan and whoScan.route == "hw" then
+        -- маршруту hw окно не нужно, но чужое (открытое игроком) не закрываем
+        C_Timer.After(1.5 + math.random() * 3, WHOC.HideIfOurs)
     elseif whoScan then
         C_Timer.After(1.5 + math.random() * 3, HideWhoFrame)
     end
@@ -7899,29 +8662,73 @@ function NspTopPlayers(db, key, limit, accept)
     -- Предохранитель LIST_MAX остаётся ТОЛЬКО от абсурда (сотни тысяч строк),
     -- это не продуктовое ограничение.
     if not limit then
+        local t0 = (type(NspNow) == "function" and NspNow()) or 0
         local players = (db and db.players) or {}
         local byPeer = (key == "peerAt")
-        -- Сортируем ПАРЫ {время, запись}, как в NspRecentBuild: сравнивать числа
-        -- дешевле, чем звать NspEffectiveTime на каждое из ~n·log n сравнений
-        -- (замер на 10 тыс.: 50 мс против 18 мс в lupa).
-        local rows, n = {}, 0
+        -- ── Ограниченный отбор вместо полной сортировки (08.12.2026) ───────────
+        -- Замер: перебор+сортировка всех подходящих (10 917) стоил 85 мс на
+        -- КАЖДУЮ перерисовку окна. А показывать больше LIST_TOP строк бессмысленно:
+        -- в видимой области ~26 строк, остальное — прокрутка, а для поиска по
+        -- имени теперь есть поле и /nspy find. Поэтому держим мин-кучу на K
+        -- лучших: один проход, K записей в памяти, сортируется только верхушка.
+        local K = tonumber(NSP_CONST.LIST_TOP) or 800
+        if K < 30 then K = 30 end
+        local hv, hp, hn = {}, {}, 0   -- мин-куча по времени: hv[1] — самая старая из отобранных
+        local function heapLess(i, j) return hv[i] < hv[j] end
+        local function heapSwap(i, j)
+            hv[i], hv[j] = hv[j], hv[i]
+            hp[i], hp[j] = hp[j], hp[i]
+        end
+        local function heapUp(i)
+            while i > 1 do
+                local par = math.floor(i / 2)
+                if heapLess(i, par) then heapSwap(i, par); i = par else break end
+            end
+        end
+        local function heapDown(i)
+            while true do
+                local l, r, m = i * 2, i * 2 + 1, i
+                if l <= hn and heapLess(l, m) then m = l end
+                if r <= hn and heapLess(r, m) then m = r end
+                if m == i then break end
+                heapSwap(i, m)
+                i = m
+            end
+        end
+        local n = 0
         for _, p in pairs(players) do
             if not accept or accept(p) then
                 n = n + 1
-                rows[n] = {
-                    v = byPeer and (tonumber(p.peerAt) or 0) or NspEffectiveTime(p),
-                    p = p,
-                }
+                local v = byPeer and (tonumber(p.peerAt) or 0) or NspEffectiveTime(p)
+                if hn < K then
+                    hn = hn + 1
+                    hv[hn] = v
+                    hp[hn] = p
+                    heapUp(hn)
+                elseif v > hv[1] then
+                    hv[1] = v
+                    hp[1] = p
+                    heapDown(1)
+                end
             end
         end
+        local rows = {}
+        for i = 1, hn do rows[i] = { v = hv[i], p = hp[i] } end
         table.sort(rows, function(a, b)
             if a.v == b.v then return (a.p.name or "") < (b.p.name or "") end
             return a.v > b.v
         end)
-        local cap = tonumber(NSP_CONST.LIST_MAX)
-        if cap and n > cap then n = cap end
         local out = {}
-        for i = 1, n do out[i] = rows[i].p end
+        for i = 1, hn do out[i] = rows[i].p end
+        -- Замер (08.12.2026): окно фризило «через одинаковый интервал» — надо
+        -- видеть, сколько стоят перебор базы и отбор верхушки, а не догадываться.
+        if t0 > 0 and type(db) == "table" and type(db.debug) == "table" then
+            local ms = math.floor(((type(NspNow) == "function" and NspNow() or 0) - t0) + 0.5)
+            if ms > (tonumber(db.debug.winListMs) or 0) then db.debug.winListMs = ms end
+            db.debug.winListN = n
+            db.debug.winFilter = tostring(key)
+            db.debug.winShown = hn
+        end
         return out, n
     end
     local base = NspBaseList(db, key)
@@ -8009,6 +8816,58 @@ end
 -- no text in the window could be made smaller. Sizes <= 9 now map to the client's
 -- own small font object, >= 14 to the large one, with a fallback to normal.
 -- Global on purpose: the main chunk is at the Lua 5.1 ceiling of 200 locals.
+-- NspFoldCase(s) — привести к нижнему регистру ASCII И кириллицу.
+--
+-- Зачем не string.lower: в Lua 5.1 он знает только латиницу, поэтому «Джага»
+-- остаётся с заглавной Д, и поиск по «джага» ничего не находит. На Forever имена
+-- русские (в базе: «Сваргод Громорек», «Джага Джага»), так что без своей таблицы
+-- поиск молча не работал бы именно там, где нужен.
+-- Глобал, а не local: в главном чанке 197 локалов из 200.
+NSP_FOLD = nil
+-- NspNow() — миллисекунды для замеров.
+-- ⚠️ GetTime() в этом клиенте отдаёт ЦЕЛЫЕ секунды (замер 08.12.2026: все
+-- длительности вышли 0), поэтому сначала debugprofilestop() — он в мс.
+function NspNow()
+    if type(debugprofilestop) == "function" then
+        local ok, v = pcall(debugprofilestop)
+        if ok and type(v) == "number" then return v end
+    end
+    if type(GetTime) == "function" then
+        local ok, v = pcall(GetTime)
+        if ok and type(v) == "number" then return v * 1000 end
+    end
+    return 0
+end
+
+function NspFoldCase(s)
+    s = tostring(s or "")
+    if NSP_FOLD == nil then
+        NSP_FOLD = {}
+        local up = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
+        local lo = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+        for i = 1, #up, 2 do
+            NSP_FOLD[up:sub(i, i + 1)] = lo:sub(i, i + 1)
+        end
+    end
+    local out, i, n = {}, 1, #s
+    while i <= n do
+        local b = s:byte(i)
+        if b and b < 128 then
+            if b >= 65 and b <= 90 then
+                out[#out + 1] = string.char(b + 32)
+            else
+                out[#out + 1] = string.char(b)
+            end
+            i = i + 1
+        else
+            local pair = s:sub(i, i + 1)
+            out[#out + 1] = NSP_FOLD[pair] or pair
+            i = i + 2
+        end
+    end
+    return table.concat(out)
+end
+
 function FontObjectFor(size)
     local n = tonumber(size) or 12
     -- Threshold 7, not 9: sizes 8 and 9 are used by the column headers, metric
@@ -8103,22 +8962,23 @@ end
 -- Command help is a separate, read-only window; never put help into an EditBox.
 local HELP_COMMANDS = {
     "/nspy [show]", "/nspy help", "/nspy suggest",
-    "/nspy who", "/nspy whostop", "/nspy announce",
+    "/nspy who", "/nspy who hw", "/nspy whostop", "/nspy announce",
     "/nspy peer on", "/nspy peer off", "/nspy peer new",
     -- ask и askall из справки УБРАНЫ по просьбе владельца (29.11.2026): это
     -- команды для обмена базами между своими установками, а не то, что ищут в
     -- общем списке команд окна.
     "/nspy reset", "/nspy server", "/nspy menu",
     "/nspy minimap", "/nspy settings", "/nspy me",
+    "/nspy builds",
 }
 
 local HELP_TEXT = {
-    enUS = { "Player window", "This command list", "Assisted /who: you click search; repeat to stop", "Assisted wide /who: you click search", "Stop a /who scan", "Toggle new-encounter chat messages", "Join the optional player-sharing channel", "Leave the channel and clear pending sends", "What the channel delivered - new to us only", "Clear the player database", "Server census window (needs NearbySpy_Data)", "Menu window (hub)", "Show/hide the minimap button", "Settings window (peer sharing)", "This character's journal: playtime, zones, encounters, level"},
-    zhCN = { "玩家窗口", "命令列表", "辅助 /who：点击搜索；再次输入可停止", "辅助广域 /who：点击搜索", "停止 /who 扫描", "切换新遇见玩家的聊天提示", "加入可选的玩家共享频道", "退出频道并清空待发队列", "频道带来的新记录（仅新增）", "清空玩家数据库", "服务器普查窗口(需要 NearbySpy_Data)", "菜单窗口 (hub)", "显示/隐藏小地图按钮", "设置窗口 (共享开关)", "本角色的日志：游戏时长、区域、遇见、等级"},
-    ruRU = { "Окно игроков", "Список команд", "Помощник /who: нажимай лупу; повтор — стоп", "Широкий /who: жми лупу", "Остановить скан /who", "Вкл/выкл сообщения о новых встречах", "Вступить в канал обмена игроками", "Покинуть канал и очистить очередь", "Что пришло из канала — только новые для нас", "Очистить базу игроков", "Окно ценза сервера (нужен NearbySpy_Data)", "Окно меню (hub)", "Показать/скрыть кнопку миникарты", "Окно настроек (обмен)", "Журнал персонажа: время в игре, зоны, встречи, уровень"},
-    deDE = { "Spielerfenster", "Befehlsübersicht", "Assistiertes /who: Suche anklicken; erneut = Stopp", "Breites /who: Suche anklicken", "/who-Scan stoppen", "Meldungen über neue Begegnungen umschalten", "Optionalem Austauschkanal beitreten", "Kanal verlassen und Warteschlange leeren", "Was der Kanal geliefert hat - nur neue für uns", "Spielerdatenbank leeren", "Server-Zensusfenster (benötigt NearbySpy_Data)", "Menüfenster (Hub)", "Minimap-Button ein-/ausblenden", "Einstellungsfenster (Peer-Austausch)", "Journal dieses Charakters: Spielzeit, Zonen, Begegnungen, Stufe"},
-    frFR = { "Fenêtre des joueurs", "Liste des commandes", "/who assisté : cliquer sur recherche ; répéter pour arrêter", "/who large assisté : cliquer recherche", "Arrêter le scan /who", "Activer/désactiver les annonces de rencontres", "Rejoindre le canal de partage facultatif", "Quitter le canal et vider la file", "Ce que le canal a livré - nouveaux uniquement", "Effacer la base des joueurs", "Fenêtre de recensement (nécessite NearbySpy_Data)", "Fenêtre de menu (hub)", "Afficher/masquer le bouton de la minicarte", "Fenêtre des réglages (partage peer)", "Journal du personnage : temps de jeu, zones, rencontres, niveau"},
-    koKR = { "플레이어 창", "명령어 목록", "보조 /who: 검색 클릭, 다시 입력하면 중지", "보조 전체 /who: 검색 클릭", "/who 스캔 중지", "새 만남 채팅 알림 전환", "선택적 플레이어 공유 채널 참가", "채널 나가기 및 전송 대기열 비우기", "채널에서 받은 신규 기록만", "플레이어 데이터베이스 삭제", "서버 센서스 창 (NearbySpy_Data 필요)", "메뉴 창 (허브)", "미니맵 버튼 표시/숨기기", "설정 창 (피어 공유)", "이 캐릭터의 일지: 플레이 시간, 지역, 만남, 레벨"},
+    enUS = { "Player window", "This command list", "Assisted /who: you click search; repeat to stop", "Assisted wide /who: you click search", "Automatic /who: each click in the world sends one query", "Stop a /who scan", "Toggle new-encounter chat messages", "Join the optional player-sharing channel", "Leave the channel and clear pending sends", "What the channel delivered - new to us only", "Clear the player database", "Server census window (needs NearbySpy_Data)", "Menu window (hub)", "Show/hide the minimap button", "Settings window (peer sharing)", "This character's journal: playtime, zones, encounters, level", "Who changed talent builds (detected on new encounters)" },
+    zhCN = { "玩家窗口", "命令列表", "辅助 /who：点击搜索；再次输入可停止", "辅助广域 /who：点击搜索", "自动 /who：每在世界中点击一次发送一个查询", "停止 /who 扫描", "切换新遇见玩家的聊天提示", "加入可选的玩家共享频道", "退出频道并清空待发队列", "频道带来的新记录（仅新增）", "清空玩家数据库", "服务器普查窗口(需要 NearbySpy_Data)", "菜单窗口 (hub)", "显示/隐藏小地图按钮", "设置窗口 (共享开关)", "本角色的日志：游戏时长、区域、遇见、等级", "谁更换了天赋（在新的相遇时检测）" },
+    ruRU = { "Окно игроков", "Список команд", "Помощник /who: нажимай лупу; повтор — стоп", "Широкий /who: жми лупу", "Авто /who: каждый клик в мире отправляет один запрос", "Остановить скан /who", "Вкл/выкл сообщения о новых встречах", "Вступить в канал обмена игроками", "Покинуть канал и очистить очередь", "Что пришло из канала — только новые для нас", "Очистить базу игроков", "Окно ценза сервера (нужен NearbySpy_Data)", "Окно меню (hub)", "Показать/скрыть кнопку миникарты", "Окно настроек (обмен)", "Журнал персонажа: время в игре, зоны, встречи, уровень", "Кто менял билд талантов (видно при новой встрече)" },
+    deDE = { "Spielerfenster", "Befehlsübersicht", "Assistiertes /who: Suche anklicken; erneut = Stopp", "Breites /who: Suche anklicken", "Automatisches /who: jeder Klick in der Welt sendet eine Abfrage", "/who-Scan stoppen", "Meldungen über neue Begegnungen umschalten", "Optionalem Austauschkanal beitreten", "Kanal verlassen und Warteschlange leeren", "Was der Kanal geliefert hat - nur neue für uns", "Spielerdatenbank leeren", "Server-Zensusfenster (benötigt NearbySpy_Data)", "Menüfenster (Hub)", "Minimap-Button ein-/ausblenden", "Einstellungsfenster (Peer-Austausch)", "Journal dieses Charakters: Spielzeit, Zonen, Begegnungen, Stufe", "Wer den Talentbuild geändert hat (bei neuer Begegnung erkannt)" },
+    frFR = { "Fenêtre des joueurs", "Liste des commandes", "/who assisté : cliquer sur recherche ; répéter pour arrêter", "/who large assisté : cliquer recherche", "Scan /who auto : chaque clic dans le monde envoie une requête", "Arrêter le scan /who", "Activer/désactiver les annonces de rencontres", "Rejoindre le canal de partage facultatif", "Quitter le canal et vider la file", "Ce que le canal a livré - nouveaux uniquement", "Effacer la base des joueurs", "Fenêtre de recensement (nécessite NearbySpy_Data)", "Fenêtre de menu (hub)", "Afficher/masquer le bouton de la minicarte", "Fenêtre des réglages (partage peer)", "Journal du personnage : temps de jeu, zones, rencontres, niveau", "Qui a changé de build de talents (détecté à la nouvelle rencontre)" },
+    koKR = { "플레이어 창", "명령어 목록", "보조 /who: 검색 클릭, 다시 입력하면 중지", "보조 전체 /who: 검색 클릭", "자동 /who: 세계에서 클릭할 때마다 질의 하나 전송", "/who 스캔 중지", "새 만남 채팅 알림 전환", "선택적 플레이어 공유 채널 참가", "채널 나가기 및 전송 대기열 비우기", "채널에서 받은 신규 기록만", "플레이어 데이터베이스 삭제", "서버 센서스 창 (NearbySpy_Data 필요)", "메뉴 창 (허브)", "미니맵 버튼 표시/숨기기", "설정 창 (피어 공유)", "이 캐릭터의 일지: 플레이 시간, 지역, 만남, 레벨", "누가 특성을 바꿨는지 (새 만남에서 감지)" },
 }
 local EffectiveLocale -- forward: defined with the settings selectors below
 local helpWin
@@ -8295,6 +9155,19 @@ end
 -- Main window state.
 local win, winList
 
+local function NspPlayersShown()
+    if type(NSPSHELL) == "table" and NSPSHELL.win and NSPSHELL.current == "players" then
+        local page = NSPSHELL.pages and NSPSHELL.pages.players
+        if page and page.frame and page.frame.IsShown and page.frame:IsShown() then return true end
+        if NSPSHELL.page and NSPSHELL.page.IsShown and NSPSHELL.page:IsShown() then return true end
+    end
+    return win and win.IsShown and win:IsShown() or false
+end
+
+local function NspPlayersRefresh()
+    return pcall(TacticalUpdate)
+end
+
 local function HideWindow()
     if win then win:Hide() end
 end
@@ -8302,7 +9175,8 @@ end
 -- Scout / Tactical window. It intentionally uses only basic textures and
 -- frames: this keeps the UI compatible with the custom Forever client while
 -- still looking distinct from the old flat list.
-local tactical = {rows = {}, bars = {}, classes = {}, filters = {}, filter = "all", started = time()}
+local tactical = {rows = {}, bars = {}, classes = {}, filters = {}, filter = "all", started = time(),
+    search = ""}
 -- Row height grew with the row text (16pt via GameFontNormalLarge) and the
 -- icons (20 class / 16 crest): at 30px the bigger text touched the row edges.
 local TACTICAL_ROW_H = 36
@@ -8437,6 +9311,14 @@ local function TacticalVisible(p, now, filt)
     -- would contradict the setting the user just changed. Nothing is deleted —
     -- turning the flag back on brings them back.
     if p.peerForeign and GetDB().peerAllRealms == false then return false end
+    -- Поиск по имени (08.12.2026): задача владельца — «знаешь имя, найди его в
+    -- списке встреч». Подстрока, без учёта регистра, без шаблонов (find с plain).
+    local srch = (type(tactical) == "table" and tactical.search) or ""
+    if srch ~= "" then
+        -- NspFoldCase, а не :lower() — иначе кириллица в именах не ищется
+        local nm = NspFoldCase(p.name)
+        if not nm:find(srch, 1, true) then return false end
+    end
     -- ⚠️ Фильтров по миру, классу и уровню здесь БОЛЬШЕ НЕТ (26.11.2026,
     -- решение владельца): «фильтр убираем полностью, будет такое только на
     -- сайте». Окно показывает список последних встреч, а разрезы по мирам,
@@ -8524,41 +9406,65 @@ end
 -- Кэш на 3 с, как у списка и агрегатов: полный проход по базе стоит десятки мс.
 -- global: новых локалов в главном чанке нет (195 из 200).
 function NspTabCounts(now)
+    local tTab = (type(NspNow) == "function" and NspNow()) or 0
     local db = GetDB()
     -- Новые зависят ещё и от начала сессии, а не только от данных и флага.
     local key = table.concat({
         tostring(db.peerAllRealms), tostring(tactical.started),
-        tostring(math.floor(now / 3)),
+        tostring(math.floor(now / 5)),
     }, "|")
     local cached = tactical.tabCache
     if cached and cached.key == key then return cached.n end
-    local out = {}
-    local modes = { "all", "fresh", "new", "peern" }
-    for i = 1, #modes do
-        local filt = modes[i]
-        -- Порядок вкладки peer — по времени пакета, остальных — по нашей встрече.
-        local sortKey = (filt == "peern") and "peerAt" or "lastSeen"
-        -- limit = nil (04.12.2026): число на табе — длина ВСЕГО списка вкладки, а
-        -- её предел задан ВРЕМЕНЕМ. Раньше здесь стоял MAX_ROWS = 500, и число
-        -- начинало спорить со списком, как только записей становилось больше.
-        local _, shown = NspTopPlayers(db, sortKey, nil, function(p)
-            return TacticalVisible(p, now, filt)
-        end)
-        out[filt] = shown or 0
+    -- ⚠️ Считать, а НЕ строить список (08.12.2026). Раньше здесь было ПЯТЬ
+    -- вызовов NspTopPlayers — то есть пять полных проходов по базе с полной
+    -- сортировкой каждого, только чтобы узнать «сколько». Замер на живом клиенте:
+    -- одна перерисовка окна = 232 мс, из них 158 мс — вот эти «числа на табах».
+    -- Теперь один проход и четыре предиката: числа те же (предикат тот же, что у
+    -- вкладки), а сортировать нечего.
+    local players = (db and db.players) or {}
+    local srch = (type(tactical) == "table" and tactical.search) or ""
+    local started = tactical.started or 0
+    local allRealms = db.peerAllRealms
+    local n, cFresh, cNew, cPeern, cWin = 0, 0, 0, 0, 0
+    for _, p in pairs(players) do
+        -- ⚠️ Поля читаются ОДИН раз на запись, предикаты — инлайном (08.12.2026).
+        -- Четыре вызова TacticalVisible на запись (каждый со своей проверкой
+        -- поиска и NspFoldCase) стоили 73 мс; здесь та же логика, но один
+        -- разбор полей и одно сворачивание регистра.
+        local okRow = true
+        if p.peerForeign and allRealms == false then okRow = false end
+        if okRow and srch ~= "" then
+            if not NspFoldCase(p.name):find(srch, 1, true) then okRow = false end
+        end
+        if okRow then
+            n = n + 1
+            local firstSeen = p.firstSeen or 0
+            local peerAt = p.peerAt or 0
+            local t = NspEffectiveTime(p)
+            local inWindow = (t > 0 and (now - t) <= TACTICAL_FRESH)
+            if inWindow then cWin = cWin + 1 end
+            -- «Свежие» = окно 5 минут ИЛИ своя находка за сессию ИЛИ обмен за сессию
+            if inWindow or firstSeen >= started or peerAt >= started then
+                cFresh = cFresh + 1
+            end
+            -- «Новые» = только свои находки за сессию
+            if firstSeen >= started and p.source ~= "peer" then cNew = cNew + 1 end
+            -- «Обмен» = пришло каналом за сессию (или ответом на ask)
+            if peerAt >= started and (p.peerNew == true or p.askNew == true) then
+                cPeern = cPeern + 1
+            end
+        end
     end
-    -- «Новые» по всей базе — это тот же отбор, что у вкладки (limit = nil), так
-    -- что отдельный проход по базе больше не нужен.
-    out.newAll = out.new or 0
-    -- Отдельно — чистое окно 5 минут для карточки-метрики «АКТИВНЫ < 5 МИН»:
-    -- таб «Свежие» с 27.11.2026 шире (новые + обмен), а подпись карточки
-    -- обещает ровно пять минут, и врать она не должна. Считается по тому же
-    -- буферу, отдельного прохода по базе нет.
-    local _, win = NspTopPlayers(db, "lastSeen", nil, function(p)
-        local t = NspEffectiveTime(p)
-        return t > 0 and (now - t) <= TACTICAL_FRESH
-    end)
-    out.freshWin = win or 0
+    local out = { all = n, fresh = cFresh, new = cNew, peern = cPeern,
+        newAll = cNew, freshWin = cWin }
     tactical.tabCache = { key = key, n = out }
+    if tTab > 0 then
+        local dbT = GetDB()
+        if type(dbT) == "table" and type(dbT.debug) == "table" then
+            local ms = math.floor(((type(NspNow) == "function" and NspNow() or 0) - tTab) + 0.5)
+            if ms > (tonumber(dbT.debug.winTabMs) or 0) then dbT.debug.winTabMs = ms end
+        end
+    end
     return out
 end
 
@@ -8685,6 +9591,9 @@ local function TacticalRow(parent, index)
     -- Клик открывает карточку игрока: весь смысл списка — «а кто это был и что
     -- он носит». Модуль отдельный (NearbySpy_Card.lua) и может отсутствовать.
     row:SetScript("OnMouseUp", function(self, button)
+        -- Клик открывает карточку игрока; звезда в карточке — единственное место
+        -- для избранного (решение владельца 08.12.2026: в списке не добавляем,
+        -- добавление путало бы со «встречен/избранный»).
         if button ~= "LeftButton" then return end
         if type(NSP_CARD) ~= "table" or type(NSP_CARD.Open) ~= "function" then return end
         if not self.player then return end
@@ -8754,9 +9663,14 @@ local function TacticalRows()
     -- (живая жалоба владельца: «чувствуется фризы на секунду при фильтрах»).
     -- Окну статистики точность до последней записи не нужна: TTL в 3 с даёт
     -- ответ «свежий на глаз» и делает повторные клики бесплатными.
-    local bucket = math.floor(now / 3)
+    -- Кэш списка 3 → 5 с (08.12.2026): перебор базы на 25k записей на каждом
+    -- промахе — это и был источник фризов окна; пять секунд игрок не замечает
+    local bucket = math.floor(now / 5)
     local cacheKey = table.concat({
         tostring(tactical.filter), tostring(GetDB().peerAllRealms), tostring(bucket),
+        -- поиск входит в ключ: без него список оставался бы отфильтрованным
+        -- по ПРЕДЫДУЩЕМУ запросу до истечения TTL (жалоба «поиск не работает»)
+        tostring(tactical.search or ""),
     }, "|")
     local cache = tactical.listCache
     local list
@@ -8797,6 +9711,12 @@ local function TacticalRows()
         first = total - viewRows + 1
     end
     if first < 1 then first = 1 end
+    -- ⚠️ Без хоста строки создавать НЕЛЬЗЯ: CreateFrame(..., nil) вешает фрейм на
+    -- UIParent, и весь пул строк оказывается в ЛЕВОМ ВЕРХНЕМ УГЛУ экрана без
+    -- рамки (живой дефект 08.12.2026: «список вне окна, а окно пустое»).
+    -- Строки живут в канвасе страницы, поэтому нет канваса — нет и списка.
+    local host = tactical.listHost or winList
+    if not host then return 0 end
     for slot = 1, viewRows do
         local idx = first + slot - 1
         local p = list[idx]
@@ -8806,7 +9726,21 @@ local function TacticalRows()
             local old = tactical.rows[slot]
             if old and old._nspShown then old._nspShown = false; old:Hide() end
         else
-        local row = tactical.rows[slot] or TacticalRow(winList, slot)
+        -- Строку создаём СРАЗУ на хосте: родителем не может быть nil (иначе
+        -- UIParent и угол экрана). Регистрация в пуле безусловная — иначе на
+        -- legacy-пути (host == winList) пул не заполнялся и каждый перепрос
+        -- плодил новые фреймы.
+        local row = tactical.rows[slot]
+        if not row then
+            row = TacticalRow(host, slot)
+            tactical.rows[slot] = row
+        end
+        -- Строка могла быть создана ДО появления канваса (тогда её родитель —
+        -- UIParent, и она висит в углу экрана). Перевешиваем на текущий хост.
+        if row.GetParent and row:GetParent() ~= host then
+            pcall(row.SetParent, row, host)
+            row.idx = nil
+        end
         if row.idx ~= idx then
             -- Строка пула переехала на другую запись: кэши текста, цвета и класса
             -- принадлежат ПРЕЖНЕЙ записи — без сброса на новой строке останется
@@ -8849,6 +9783,21 @@ local function TacticalRows()
         NspSetText(row, "name", row.name, p.name or "?")
         local cr, cg, cb = ClassColorRGB(p.class)
         NspSetColor(row, "name", row.name, cr, cg, cb)
+        -- Избранные — золотым именем: метка-символ не годится (в шрифте клиента
+        -- нет ★, рисуется квадратиком). Проверка мемоизирована по игроку, иначе
+        -- на 500 строк это 500 вызовов в отрисовку.
+        local favKey = tostring(p.name or "") .. "-" .. tostring(p.realm or "")
+        if row._nspFavFor ~= favKey then
+            row._nspFavFor = favKey
+            row._nspFav = false
+            if type(NSP_CARD) == "table" and type(NSP_CARD.IsFavPlayer) == "function" then
+                local okFav, isFav = pcall(NSP_CARD.IsFavPlayer, GetDB(), p)
+                row._nspFav = (okFav and isFav) and true or false
+            end
+        end
+        if row._nspFav then
+            NspSetColor(row, "name", row.name, 1, 0.82, 0.2)
+        end
         if realmTag then
             NspSetText(row, "realm", row.realm, realmTag)
             if not row._nspRealmShown then
@@ -8880,7 +9829,11 @@ local function TacticalRows()
         if age <= 300 then NspSetColor(row, "seen", row.seen, 0.3, 0.9, 0.62)
         elseif age <= 3600 then NspSetColor(row, "seen", row.seen, 0.88, 0.72, 0.32)
         else NspSetColor(row, "seen", row.seen, 0.45, 0.5, 0.5) end
-            if not row._nspShown then
+            -- Флаг — мемо «строка уже показана». Проверяем ещё и фактическую
+            -- видимость: строку могли погасить снаружи (например, страница
+            -- вкладки при переключении таба), и тогда одного флага мало —
+            -- список возвращался пустым.
+            if not row._nspShown or (row.IsShown and not row:IsShown()) then
                 row._nspShown = true
                 row:Show()
             end
@@ -8888,7 +9841,7 @@ local function TacticalRows()
     end
     -- Высота холста — по ВСЕМУ списку: полоса прокрутки обязана отражать реальную
     -- длину, иначе до хвоста не добраться (строк в пуле всего на экран).
-    winList:SetHeight(math.max(1, total * TACTICAL_ROW_H))
+    host:SetHeight(math.max(1, total * TACTICAL_ROW_H))
     tactical.shownCount = total
     return total
 end
@@ -9161,6 +10114,7 @@ TacticalUpdate = function()
     -- update died on `tactical.total.value` (nil) — seen in game 09.11.2026 when
     -- the realm checkbox repainted the list from the settings window.
     if not tactical.total then return end
+    local tWin = (type(NspNow) == "function" and NspNow()) or 0
     local ok, err = pcall(function()
         local st = TacticalStats()
         -- Числа, у которых есть одноимённый таб, берём из отбора списка
@@ -9260,6 +10214,23 @@ TacticalUpdate = function()
         tactical.count:SetText(NspShortNum(TacticalRows()) .. " / " .. NspShortNum(st.total))
         tactical.status:SetText("|cff45dc9b+|r " .. L("UI_LIVE") .. " ; " .. TacticalSources())
     end)
+    -- Замер перерисовки (08.12.2026): окно фризило через равный интервал, и
+    -- нужно видеть ЦЕНУ в миллисекундах по частям (перебор базы, табы, строки),
+    -- а не догадываться. Пишется в SV: winMs/winMsMax/winN + winListMs/winTabMs.
+    if tWin > 0 then
+        local okD, dbW = pcall(GetDB)
+        if okD and type(dbW) == "table" and type(dbW.debug) == "table" then
+            local ms = math.floor(((type(NspNow) == "function" and NspNow() or 0) - tWin) + 0.5)
+            dbW.debug.winMs = ms
+            if ms > (tonumber(dbW.debug.winMsMax) or 0) then dbW.debug.winMsMax = ms end
+            dbW.debug.winN = (tonumber(dbW.debug.winN) or 0) + 1
+            dbW.debug.winSum = (tonumber(dbW.debug.winSum) or 0) + ms
+            -- «медленная» = заметная глазом (>50 мс); именно она и даёт фриз
+            if ms >= 50 then
+                dbW.debug.winSlow = (tonumber(dbW.debug.winSlow) or 0) + 1
+            end
+        end
+    end
     if not ok then P(L("ERR_LIST") .. tostring(err)) end
 end
 
@@ -9275,19 +10246,244 @@ end
 -- секунду. Поэтому вызовы СКЛЕИВАЮТСЯ: первый ставит отложенную перерисовку,
 -- остальные в окне ожидания ничего не делают. Задержка — REPAINT_DELAY.
 function NspRequestRepaint()
-    local win = _G and _G.NearbySpyWindow
-    if not win or type(win.IsShown) ~= "function" or not win:IsShown() then return end
+    local shown = NspPlayersShown
+    if type(shown) ~= "function" then
+        shown = function()
+            local legacyWin = _G and _G.NearbySpyWindow
+            return legacyWin and type(legacyWin.IsShown) == "function" and legacyWin:IsShown() or false
+        end
+    end
+    if not shown() then return end
     if tactical.repaintDue then return end
     if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then
-        pcall(TacticalUpdate)   -- клиент без таймеров: лучше сразу, чем никогда
+        local refresh = NspPlayersRefresh or function() return pcall(TacticalUpdate) end
+        refresh()   -- клиент без таймеров: лучше сразу, чем никогда
         return
     end
     tactical.repaintDue = true
     C_Timer.After(NSP_CONST.REPAINT_DELAY, function()
         tactical.repaintDue = nil
-        local w = _G and _G.NearbySpyWindow
-        if w and type(w.IsShown) == "function" and w:IsShown() then pcall(TacticalUpdate) end
+        if not shown() then return end
+        -- ── Пропуск бесполезной перерисовки (08.12.2026) ────────────────────
+        -- Пока список в кэше (TTL 5 с) и режим с поиском не менялись, экран
+        -- показал бы ровно то же самое: записи приходят, но в видимую верхушку
+        -- не попадают. Перерисовка стоит ~40–90 мс, поэтому в час-пик в столице
+        -- она и была «фризом через равный интервал».
+        local cache = tactical.listCache
+        local skip = false
+        if cache and type(time) == "function" and type(GetDB) == "function" then
+            local okK, wantKey = pcall(function()
+                return table.concat({
+                    tostring(tactical.filter), tostring(GetDB().peerAllRealms),
+                    tostring(math.floor(time() / 5)), tostring(tactical.search or ""),
+                }, "|")
+            end)
+            skip = okK and cache.key == wantKey
+        end
+        if skip then
+            tactical.repaintSkipped = (tactical.repaintSkipped or 0) + 1
+            local okD, dbS = pcall(GetDB)
+            if okD and type(dbS) == "table" and type(dbS.debug) == "table" then
+                dbS.debug.winSkip = (tonumber(dbS.debug.winSkip) or 0) + 1
+            end
+            return
+        end
+        local refresh = NspPlayersRefresh or function() return pcall(TacticalUpdate) end
+        refresh()
     end)
+end
+
+local function NspBuildPlayersContent(parent)
+    tactical.total = TacticalMetric(parent, 16, 208, L("UI_DETECTED"))
+    tactical.fresh = TacticalMetric(parent, 232, 208, L("UI_ACTIVE5"))
+    tactical.factions = TacticalMetric(parent, 448, 236, L("UI_FACTIONS"))
+    ApplyFont(tactical.factions.value, 11)
+
+    local chart = TacticalPanel(parent)
+    chart:SetPoint("TOPLEFT", 16, -116); chart:SetSize(NSP_CONST.CHART_W, 100)
+    tactical.chartLabel = NewText(chart, 9, 0.62, 0.55, 0.42)
+    tactical.chartLabel:SetPoint("TOPLEFT", 9, -7)
+    for level = 1, 60 do
+        local bar = chart:CreateTexture(nil, "ARTWORK")
+        bar:SetPoint("BOTTOMLEFT", 9 + (level - 1) * NSP_CONST.CHART_STEP, 10)
+        bar:SetWidth(NSP_CONST.CHART_STEP - 2.5); bar:SetHeight(1)
+        tactical.bars[level] = bar
+        -- ⚠️ Прозрачная кнопка-цель поверх столбца УБРАНА 26.11.2026: клик по
+        -- уровню больше не фильтрует (фильтры только на сайте), а кнопка без
+        -- обработчика — это 60 лишних фреймов и ложное «сюда можно нажать».
+    end
+    local axis = chart:CreateTexture(nil, "ARTWORK")
+    axis:SetPoint("BOTTOMLEFT", 8, 9)
+    axis:SetSize(NSP_CONST.CHART_W - 21, 1); axis:SetColorTexture(0.3, 0.24, 0.12, 1)
+
+    local classes = TacticalPanel(parent)
+    classes:SetPoint("TOPLEFT", NSP_CONST.CLASSES_X, -116)
+    classes:SetSize(NSP_CONST.CLASSES_W, 100)
+    local classTitle = NewText(classes, 9, 0.62, 0.55, 0.42)
+    classTitle:SetPoint("TOPLEFT", 9, -7); classTitle:SetText(L("UI_CLASSES"))
+    for i = 1, NSP_CONST.CLASS_BARS do
+        local row = CreateFrame("Button", nil, classes)
+        row:SetSize(NSP_CONST.ROW_COL_W, 20); row:SetPoint("TOPLEFT", 9, -23 - (i - 1) * 23)
+        row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(18, 18); row.icon:SetPoint("LEFT")
+        row.label = NewText(row, 9, 0.85, 0.82, 0.75); row.label:SetPoint("LEFT", 23, 0); row.label:SetWidth(68); row.label:SetJustifyH("LEFT")
+        -- StatusBar is the native bar widget (min/max/value, it fills itself);
+        -- texture fallback if the custom beta lacks the widget
+        local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
+        if okBar and bar and bar.SetMinMaxValues then
+            bar:SetPoint("LEFT", 92, 0); bar:SetSize(NSP_CONST.ROW_COL_W - 150, 13)
+            bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
+            bar:SetMinMaxValues(0, 1); bar:SetValue(0)
+            local bg = bar:CreateTexture(nil, "BACKGROUND")
+            bg:SetAllPoints(); bg:SetColorTexture(0.1, 0.08, 0.05, 1)
+            row.bar = bar
+            -- value rides INSIDE the bar (XP-bar style): with the client's
+            -- default font a separate right-side label overlapped the fill;
+            -- light text + dark shadow stays readable on both the fill and
+            -- the dark track
+            row.value = NewText(bar, 9, 0.95, 0.93, 0.88)
+            row.value:SetPoint("RIGHT", -4, 0)
+            row.value:SetShadowOffset(1, -1)
+            row.value:SetShadowColor(0, 0, 0, 0.9)
+        else
+            if bar and bar.Hide then bar:Hide() end
+            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", 92, 0); track:SetSize(NSP_CONST.ROW_COL_W - 150, 8); track:SetColorTexture(0.1, 0.08, 0.05, 1)
+            row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", 92, 0); row.fill:SetHeight(8); row.fill:SetWidth(1)
+            row.value = NewText(row, 9); row.value:SetPoint("RIGHT", -1, 0)
+        end
+        tactical.classes[i] = row
+        -- ⚠️ Клик и подсветка «выбранного класса» УБРАНЫ 26.11.2026: панель
+        -- классов стала чисто информационной (фильтры переехали на сайт).
+        -- OnEnter/OnLeave оставлены только как подсветка наведения.
+        row:SetScript("OnEnter", function(self)
+            self.label:SetTextColor(1, 0.9, 0.6)
+        end)
+        row:SetScript("OnLeave", function(self)
+            self.label:SetTextColor(0.85, 0.82, 0.75)
+        end)
+    end
+
+    local toolbar = TacticalPanel(parent)
+    toolbar:SetPoint("TOPLEFT", 16, -224); toolbar:SetSize(NSP_CONST.TOOLBAR_W, 31)
+    -- Четыре таба одной строкой. Позиции считаются из констант, а не вписаны
+    -- числами: при смене ширины окна или подписи достаточно поправить
+    -- FILTER_X0 / FILTER_W / FILTER_STEP, и ряд остаётся ровным.
+    -- tile 1..3: все / свежие / новые
+    TacticalFilter(toolbar, "all", NSP_CONST.FILTER_X0)
+    TacticalFilter(toolbar, "fresh", NSP_CONST.FILTER_X0 + NSP_CONST.FILTER_STEP)
+    TacticalFilter(toolbar, "new", NSP_CONST.FILTER_X0 + 2 * NSP_CONST.FILTER_STEP)
+    -- tile 4: what the exchange channel taught us THIS SESSION (peerNew).
+    -- The "everything the channel ever delivered" tab was dropped: it mixed
+    -- records of unknown age with fresh ones and answered no question the
+    -- session view does not answer.
+    TacticalFilter(toolbar, "peern", NSP_CONST.FILTER_X0 + 3 * NSP_CONST.FILTER_STEP)
+    -- Счётчик "показано / всего" — 7pt (small): подпись табов идёт 12pt, и
+    -- счётчик того же размера отъедал место у последнего таба.
+    -- Поле поиска по имени: справа от табов. Ставится сразу, потому что в окне
+    -- иначе нечем ответить на «найди игрока по имени» — фильтров мира/класса в
+    -- окне нет (они на сайте), а листать 500 строк глазами бессмысленно.
+    local sbox = CreateFrame("EditBox", nil, toolbar)
+    sbox:SetSize(150, 21)
+    sbox:SetPoint("LEFT", toolbar, "LEFT", NSP_CONST.FILTER_X0 + 4 * NSP_CONST.FILTER_STEP, 0)
+    sbox:SetAutoFocus(false)
+    -- правый отступ больше: внутри поля справа живёт крестик очистки
+    sbox:SetTextInsets(4, 20, 0, 0)
+    local fobj = FontObjectFor(10)
+    if fobj and sbox.SetFontObject then pcall(sbox.SetFontObject, sbox, fobj) end
+    local sbg = sbox:CreateTexture(nil, "BACKGROUND")
+    sbg:SetAllPoints()
+    sbg:SetColorTexture(0.09, 0.073, 0.05, 1)
+    -- Кнопка очистки поиска (08.12.2026): «удалить поиск одним кликом». Внутри
+    -- поля, справа, видна только когда есть текст. Символ — ASCII "x": у «×»
+    -- (U+00D7) в шрифте этого клиента нет гарантии (· и ★ рисуются квадратиком).
+    local sclear = CreateFrame("Button", nil, sbox)
+    sclear:SetSize(16, 16)
+    sclear:SetPoint("RIGHT", sbox, "RIGHT", -2, 0)
+    sclear.label = NewText(sclear, 10, 0.62, 0.55, 0.42)
+    sclear.label:SetPoint("CENTER", 0, 0)
+    sclear.label:SetText("x")
+    sclear:SetScript("OnEnter", function(self) self.label:SetTextColor(1, 0.86, 0.55) end)
+    sclear:SetScript("OnLeave", function(self) self.label:SetTextColor(0.62, 0.55, 0.42) end)
+    sclear:SetScript("OnClick", function()
+        sbox:SetText("")
+        tactical.search = ""
+        tactical.listCache = nil
+        if sbox.placeholder then sbox.placeholder:Show() end
+        sclear:Hide()
+        pcall(TacticalUpdate)
+    end)
+    sclear:Hide()
+    sbox.clear = sclear
+    sbox.placeholder = NewText(sbox, 9, 0.45, 0.40, 0.32)
+    sbox.placeholder:SetPoint("LEFT", 5, 0)
+    sbox.placeholder:SetText(L("UI_SEARCH"))
+    -- Перерисовка не на каждую букву: список из 500 строк перестраивается
+    -- заметно, поэтому ввод склеивается тем же приёмом, что и пакеты канала.
+    local function SearchChanged(self)
+        local txt = (self.GetText and self:GetText()) or ""
+        txt = NspFoldCase(txt):gsub("^%s+", ""):gsub("%s+$", "")
+        tactical.search = txt
+        if self.placeholder then
+            if txt == "" then self.placeholder:Show() else self.placeholder:Hide() end
+        end
+        -- крестик есть только когда есть что очищать
+        if self.clear then
+            if txt == "" then self.clear:Hide() else self.clear:Show() end
+        end
+        if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+            if not tactical.searchDue then
+                tactical.searchDue = true
+                C_Timer.After(0.2, function()
+                    tactical.searchDue = false
+                    TacticalUpdate()
+                end)
+            end
+        else
+            TacticalUpdate()
+        end
+    end
+    sbox:SetScript("OnTextChanged", function(self, userInput) SearchChanged(self) end)
+    sbox:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    sbox:SetScript("OnEscapePressed", function(self) self:SetText(""); self:ClearFocus() end)
+    tactical.searchBox = sbox
+
+    tactical.count = NewText(toolbar, 7, 0.6, 0.53, 0.4)
+    tactical.count:SetPoint("RIGHT", -NSP_CONST.COUNT_X, 0)
+
+    -- ⚠️ Ряд селекторов (мир / класс / уровень) УДАЛЁН 26.11.2026 по решению
+    -- владельца: фильтры живут только на сайте. Вместе с ним освободилось 32 px
+    -- по вертикали — таблица, заголовок и скролл подняты на столько же, иначе
+    -- осталась бы пустая полоса.
+    local tableHeader = CreateFrame("Frame", nil, parent)
+    tableHeader:SetPoint("TOPLEFT", 16, -256); tableHeader:SetSize(NSP_CONST.TOOLBAR_W, 24)
+    local thBg = tableHeader:CreateTexture(nil, "BACKGROUND"); thBg:SetAllPoints(); thBg:SetColorTexture(0.07, 0.055, 0.035, 1)
+    -- Заголовки берут X из тех же констант, что и строки: при смене ширины
+    -- окна они не могут разъехаться с данными.
+    local h1 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h1:SetPoint("LEFT", NSP_CONST.COL_NAME_X, 0); h1:SetText(L("UI_PLAYER"))
+    local h2 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h2:SetPoint("LEFT", NSP_CONST.COL_PROF_X, 0); h2:SetText(L("UI_PROFILE"))
+    local h3 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h3:SetPoint("LEFT", NSP_CONST.COL_ZONE_X, 0); h3:SetText(L("UI_ZONE"))
+    local h4 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h4:SetPoint("LEFT", NSP_CONST.COL_SEEN_X, 0); h4:SetText(L("UI_CONTACT"))
+
+    local okSf, sf = pcall(CreateFrame, "ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
+    if not okSf or not sf then sf = CreateFrame("ScrollFrame", nil, parent) end
+    sf:SetPoint("TOPLEFT", 16, -280); sf:SetPoint("BOTTOMRIGHT", -32, 43)
+    local content = CreateFrame("Frame", nil, sf)
+    content:SetSize(NSP_CONST.LIST_W, 1)
+    sf:SetScrollChild(content)
+    tactical.listHost = content
+    -- Прокрутка списка (04.12.2026): строки в пуле переезжают, поэтому на любое
+    -- движение полосы или колеса надо перерисовать видимую область.
+    tactical.sf = sf
+    pcall(function()
+        sf:SetScript("OnVerticalScroll", function() TacticalUpdate() end)
+        local wheel = function(self, delta) NspTacticalScrollBy(delta) end
+        sf:SetScript("OnMouseWheel", wheel)
+        content:SetScript("OnMouseWheel", wheel)
+    end)
+
+    tactical.status = NewText(parent, 9, 0.55, 0.5, 0.4); tactical.status:SetPoint("BOTTOMLEFT", 17, 20)
+    local hint = NewText(parent, 9, 0.4, 0.36, 0.28)
+    hint:SetPoint("BOTTOMLEFT", 17, 7)
+    hint:SetText(L("WIN_HINT"))
 end
 
 local function BuildWindow()
@@ -9349,125 +10545,7 @@ local function BuildWindow()
     subtitle:SetText(L("UI_SUBTITLE"))
     win.CloseButton:SetScript("OnClick", HideWindow)
 
-    tactical.total = TacticalMetric(win, 16, 208, L("UI_DETECTED"))
-    tactical.fresh = TacticalMetric(win, 232, 208, L("UI_ACTIVE5"))
-    tactical.factions = TacticalMetric(win, 448, 236, L("UI_FACTIONS"))
-    ApplyFont(tactical.factions.value, 11)
-
-    local chart = TacticalPanel(win)
-    chart:SetPoint("TOPLEFT", 16, -116); chart:SetSize(NSP_CONST.CHART_W, 100)
-    tactical.chartLabel = NewText(chart, 9, 0.62, 0.55, 0.42)
-    tactical.chartLabel:SetPoint("TOPLEFT", 9, -7)
-    for level = 1, 60 do
-        local bar = chart:CreateTexture(nil, "ARTWORK")
-        bar:SetPoint("BOTTOMLEFT", 9 + (level - 1) * NSP_CONST.CHART_STEP, 10)
-        bar:SetWidth(NSP_CONST.CHART_STEP - 2.5); bar:SetHeight(1)
-        tactical.bars[level] = bar
-        -- ⚠️ Прозрачная кнопка-цель поверх столбца УБРАНА 26.11.2026: клик по
-        -- уровню больше не фильтрует (фильтры только на сайте), а кнопка без
-        -- обработчика — это 60 лишних фреймов и ложное «сюда можно нажать».
-    end
-    local axis = chart:CreateTexture(nil, "ARTWORK")
-    axis:SetPoint("BOTTOMLEFT", 8, 9)
-    axis:SetSize(NSP_CONST.CHART_W - 21, 1); axis:SetColorTexture(0.3, 0.24, 0.12, 1)
-
-    local classes = TacticalPanel(win)
-    classes:SetPoint("TOPLEFT", NSP_CONST.CLASSES_X, -116)
-    classes:SetSize(NSP_CONST.CLASSES_W, 100)
-    local classTitle = NewText(classes, 9, 0.62, 0.55, 0.42)
-    classTitle:SetPoint("TOPLEFT", 9, -7); classTitle:SetText(L("UI_CLASSES"))
-    for i = 1, NSP_CONST.CLASS_BARS do
-        local row = CreateFrame("Button", nil, classes)
-        row:SetSize(NSP_CONST.ROW_COL_W, 20); row:SetPoint("TOPLEFT", 9, -23 - (i - 1) * 23)
-        row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(18, 18); row.icon:SetPoint("LEFT")
-        row.label = NewText(row, 9, 0.85, 0.82, 0.75); row.label:SetPoint("LEFT", 23, 0); row.label:SetWidth(68); row.label:SetJustifyH("LEFT")
-        -- StatusBar is the native bar widget (min/max/value, it fills itself);
-        -- texture fallback if the custom beta lacks the widget
-        local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
-        if okBar and bar and bar.SetMinMaxValues then
-            bar:SetPoint("LEFT", 92, 0); bar:SetSize(NSP_CONST.ROW_COL_W - 150, 13)
-            bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
-            bar:SetMinMaxValues(0, 1); bar:SetValue(0)
-            local bg = bar:CreateTexture(nil, "BACKGROUND")
-            bg:SetAllPoints(); bg:SetColorTexture(0.1, 0.08, 0.05, 1)
-            row.bar = bar
-            -- value rides INSIDE the bar (XP-bar style): with the client's
-            -- default font a separate right-side label overlapped the fill;
-            -- light text + dark shadow stays readable on both the fill and
-            -- the dark track
-            row.value = NewText(bar, 9, 0.95, 0.93, 0.88)
-            row.value:SetPoint("RIGHT", -4, 0)
-            row.value:SetShadowOffset(1, -1)
-            row.value:SetShadowColor(0, 0, 0, 0.9)
-        else
-            if bar and bar.Hide then bar:Hide() end
-            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", 92, 0); track:SetSize(NSP_CONST.ROW_COL_W - 150, 8); track:SetColorTexture(0.1, 0.08, 0.05, 1)
-            row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", 92, 0); row.fill:SetHeight(8); row.fill:SetWidth(1)
-            row.value = NewText(row, 9); row.value:SetPoint("RIGHT", -1, 0)
-        end
-        tactical.classes[i] = row
-        -- ⚠️ Клик и подсветка «выбранного класса» УБРАНЫ 26.11.2026: панель
-        -- классов стала чисто информационной (фильтры переехали на сайт).
-        -- OnEnter/OnLeave оставлены только как подсветка наведения.
-        row:SetScript("OnEnter", function(self)
-            self.label:SetTextColor(1, 0.9, 0.6)
-        end)
-        row:SetScript("OnLeave", function(self)
-            self.label:SetTextColor(0.85, 0.82, 0.75)
-        end)
-    end
-
-    local toolbar = TacticalPanel(win)
-    toolbar:SetPoint("TOPLEFT", 16, -224); toolbar:SetSize(NSP_CONST.TOOLBAR_W, 31)
-    -- Четыре таба одной строкой. Позиции считаются из констант, а не вписаны
-    -- числами: при смене ширины окна или подписи достаточно поправить
-    -- FILTER_X0 / FILTER_W / FILTER_STEP, и ряд остаётся ровным.
-    -- tile 1..3: все / свежие / новые
-    TacticalFilter(toolbar, "all", NSP_CONST.FILTER_X0)
-    TacticalFilter(toolbar, "fresh", NSP_CONST.FILTER_X0 + NSP_CONST.FILTER_STEP)
-    TacticalFilter(toolbar, "new", NSP_CONST.FILTER_X0 + 2 * NSP_CONST.FILTER_STEP)
-    -- tile 4: what the exchange channel taught us THIS SESSION (peerNew).
-    -- The "everything the channel ever delivered" tab was dropped: it mixed
-    -- records of unknown age with fresh ones and answered no question the
-    -- session view does not answer.
-    TacticalFilter(toolbar, "peern", NSP_CONST.FILTER_X0 + 3 * NSP_CONST.FILTER_STEP)
-    -- Счётчик "показано / всего" — 7pt (small): подпись табов идёт 12pt, и
-    -- счётчик того же размера отъедал место у последнего таба.
-    tactical.count = NewText(toolbar, 7, 0.6, 0.53, 0.4)
-    tactical.count:SetPoint("RIGHT", -NSP_CONST.COUNT_X, 0)
-
-    -- ⚠️ Ряд селекторов (мир / класс / уровень) УДАЛЁН 26.11.2026 по решению
-    -- владельца: фильтры живут только на сайте. Вместе с ним освободилось 32 px
-    -- по вертикали — таблица, заголовок и скролл подняты на столько же, иначе
-    -- осталась бы пустая полоса.
-    local tableHeader = CreateFrame("Frame", nil, win)
-    tableHeader:SetPoint("TOPLEFT", 16, -256); tableHeader:SetSize(NSP_CONST.TOOLBAR_W, 24)
-    local thBg = tableHeader:CreateTexture(nil, "BACKGROUND"); thBg:SetAllPoints(); thBg:SetColorTexture(0.07, 0.055, 0.035, 1)
-    -- Заголовки берут X из тех же констант, что и строки: при смене ширины
-    -- окна они не могут разъехаться с данными.
-    local h1 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h1:SetPoint("LEFT", NSP_CONST.COL_NAME_X, 0); h1:SetText(L("UI_PLAYER"))
-    local h2 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h2:SetPoint("LEFT", NSP_CONST.COL_PROF_X, 0); h2:SetText(L("UI_PROFILE"))
-    local h3 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h3:SetPoint("LEFT", NSP_CONST.COL_ZONE_X, 0); h3:SetText(L("UI_ZONE"))
-    local h4 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h4:SetPoint("LEFT", NSP_CONST.COL_SEEN_X, 0); h4:SetText(L("UI_CONTACT"))
-
-    local okSf, sf = pcall(CreateFrame, "ScrollFrame", nil, win, "UIPanelScrollFrameTemplate")
-    if not okSf or not sf then sf = CreateFrame("ScrollFrame", nil, win) end
-    sf:SetPoint("TOPLEFT", 16, -280); sf:SetPoint("BOTTOMRIGHT", -32, 43)
-    local content = CreateFrame("Frame", nil, sf); content:SetSize(NSP_CONST.LIST_W, 1); sf:SetScrollChild(content); winList = content
-    -- Прокрутка списка (04.12.2026): строки в пуле переезжают, поэтому на любое
-    -- движение полосы или колеса надо перерисовать видимую область.
-    tactical.sf = sf
-    pcall(function()
-        sf:SetScript("OnVerticalScroll", function() TacticalUpdate() end)
-        local wheel = function(self, delta) NspTacticalScrollBy(delta) end
-        sf:SetScript("OnMouseWheel", wheel)
-        content:SetScript("OnMouseWheel", wheel)
-    end)
-
-    tactical.status = NewText(win, 9, 0.55, 0.5, 0.4); tactical.status:SetPoint("BOTTOMLEFT", 17, 20)
-    local hint = NewText(win, 9, 0.4, 0.36, 0.28)
-    hint:SetPoint("BOTTOMLEFT", 17, 7)
-    hint:SetText(L("WIN_HINT"))
+    NspBuildPlayersContent(win)
     win:SetScript("OnShow", TacticalUpdate)
 end
 
@@ -9919,7 +10997,16 @@ local function BuildHubWindow()
     hub.status:SetWidth(230)
 
     HubCell(hubWin, 0, 0, "HUB_PLAYERS", "HUB_PLAYERS_D", 0.55, 0.75, 1.0,
-        function() ShowWindow() end)
+        function()
+            -- «Игроки» живут в оболочке с 1.6.15: старая плитка открывала
+            -- отдельное окно списка мимо неё (живой дефект 08.12.2026).
+            if type(NSPSHELL) == "table" then
+                NSPSHELL.Select("players")
+                if hubWin and hubWin.Hide then hubWin:Hide() end
+            else
+                ShowWindow()
+            end
+        end)
     HubCell(hubWin, 1, 0, "HUB_SERVER", "HUB_SERVER_D", 1.0, 0.82, 0.0,
         function() ShowServerWindow() end)
     HubCell(hubWin, 0, 1, "HUB_HELP", "HUB_HELP_D", 1.0, 0.5, 0.5,
@@ -9951,6 +11038,830 @@ local function ToggleHubWindow()
     else
         ShowHubWindow()
     end
+end
+
+-- ============ оболочка: одно окно с сайдбаром ============
+-- Ориентир — окно Mastercraft (там 935×580, сайдбар от 13 до 167, ряды навигации
+-- шагом 37.6, выбранный ряд подсвечен). Берём ту же СХЕМУ, но на нативной рамке
+-- клиента и без чужих текстур: своя панель сайдбара + свои кнопки.
+--
+-- Этап 1 (08.12.2026): каркас и вкладка «Игроки» — существующее окно списка
+-- переезжает внутрь страницы (SetParent), своя рамка и заголовок у него гасятся.
+-- Остальные вкладки пока открывают прежние окна; этапы 2–4 перевезут их так же.
+NSPSHELL = { tabs = {}, pages = {}, current = nil, nativePlayers = true,
+    -- геометрия: ширина сайдбара и шаг вкладок (поля таблицы, а не local —
+    -- главный чанк стоит на пределе 200 локалов)
+    W = 168, TAB_H = 38, TAB_GAP = 50, TAB_TOP = 22,
+    -- отступ содержимого от полосы заголовка (08.12.2026: «всё прижато вверх»)
+    PAD_TOP = 34, PAD_LEFT = 12 }
+
+-- Единое оформление оболочки СВОИМИ текстурами.
+--
+-- Замечание владельца 08.12.2026: «сайдбар сделал в новом стиле, с края окна
+-- оставил в старом» — рамка окна оставалась нативной (NineSlice шаблона), и
+-- окно выглядело склейкой двух стилей. Поэтому нативные части снимаются, а
+-- рисуется своё: тёмный фон окна, тонкая золотая рамка по краю, полоса
+-- заголовка и панель сайдбара в одной палитре.
+function NSPSHELL.Skin(win)
+    if type(win) ~= "table" then return end
+    NSPSHELL.StripChrome(win)
+    local bg = win:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.055, 0.05, 0.04, 0.98)
+    NSPSHELL.bg = bg
+    -- рамка: четыре линии на уровне выше содержимого, но ниже заголовка
+    local edge = CreateFrame("Frame", nil, win)
+    edge:SetAllPoints()
+    edge:SetFrameStrata("DIALOG")
+    if edge.SetFrameLevel and win.GetFrameLevel then
+        pcall(edge.SetFrameLevel, edge, (win:GetFrameLevel() or 1) + 9)
+    end
+    local sides = {
+        { "TOPLEFT", "TOPRIGHT", "SetHeight", 1 },
+        { "BOTTOMLEFT", "BOTTOMRIGHT", "SetHeight", 1 },
+        { "TOPLEFT", "BOTTOMLEFT", "SetWidth", 1 },
+        { "TOPRIGHT", "BOTTOMRIGHT", "SetWidth", 1 },
+    }
+    for i = 1, #sides do
+        local def = sides[i]
+        local t = edge:CreateTexture(nil, "BORDER")
+        t:SetPoint(def[1])
+        t:SetPoint(def[2])
+        t[def[3]](t, def[4])
+        t:SetColorTexture(0.42, 0.32, 0.14, 1)
+    end
+    NSPSHELL.edge = edge
+end
+
+NSPSHELL.STYLE = {
+    frameExtraW = 24,
+    frameExtraH = 60,
+    frameLevel = 400,
+    bg = { 0.055, 0.05, 0.04, 0.98 },
+    edge = { 0.42, 0.32, 0.14, 1 },
+    fallbackBg = { 0.03, 0.025, 0.02, 0.97 },
+    sidebarBg = { 0.10, 0.078, 0.05, 1 },
+    titleBg = { 0.115, 0.09, 0.055, 1 },
+    tabIdle = { 0.10, 0.078, 0.05, 1 },
+    tabHover = { 0.16, 0.125, 0.07, 1 },
+    tabActive = { 0.22, 0.17, 0.07, 1 },
+    tabAccent = { 1, 0.82, 0.2, 1 },
+    tabLabel = { 0.86, 0.82, 0.72 },
+    tabLabelActive = { 1, 0.88, 0.5 },
+    closeText = { 0.85, 0.65, 0.25 },
+}
+
+NSPSHELL.TAB_DEFS = {
+    { key = "players",  label = "SHELL_PLAYERS" },
+    { key = "server",   label = "SHELL_SERVER" },
+    { key = "favs",     label = "SHELL_FAVS" },
+    { key = "settings", label = "SHELL_SETTINGS" },
+}
+
+function NSPSHELL.BuildWindow()
+    local style = NSPSHELL.STYLE
+    local W = NSP_CONST.WIN_W + NSPSHELL.W + style.frameExtraW
+    local H = NSP_CONST.WIN_H + style.frameExtraH
+    local okTpl, tpl = pcall(CreateFrame, "Frame", "NearbySpyShell", UIParent, "BasicFrameTemplateWithInset")
+    local win
+    if okTpl and tpl and tpl.TitleText and tpl.CloseButton then
+        win = tpl
+    else
+        if tpl and tpl.Hide then tpl:Hide() end
+        win = CreateFrame("Frame", "NearbySpyShell", UIParent)
+        local bg = win:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints(); bg:SetColorTexture(unpack(style.fallbackBg))
+        win.TitleText = NewText(win, 14, 1, 0.82, 0)
+        win.TitleText:SetPoint("TOPLEFT", 15, -14)
+        win.CloseButton = CreateFrame("Button", nil, win)
+        win.CloseButton:SetSize(26, 26); win.CloseButton:SetPoint("TOPRIGHT", -8, -8)
+        local x = NewText(win.CloseButton, 15, unpack(style.closeText))
+        x:SetPoint("CENTER"); x:SetText("x")
+    end
+    win:SetSize(W, H)
+    win:SetPoint("CENTER")
+    win:SetFrameStrata("DIALOG")
+    StackWindow(win, style.frameLevel)
+    win:SetMovable(true)
+    win:EnableMouse(true)
+    win:RegisterForDrag("LeftButton")
+    win:SetScript("OnDragStart", win.StartMoving)
+    win:SetScript("OnDragStop", win.StopMovingOrSizing)
+    ApplyFont(win.TitleText, 14, "OUTLINE")
+    win.TitleText:SetText("NearbySpy")
+    if win.CloseButton and win.CloseButton.SetScript then
+        win.CloseButton:SetScript("OnClick", function() NSPSHELL.Hide() end)
+    end
+    NSPSHELL.Skin(win)
+    NSPSHELL.win = win
+    return win
+end
+
+function NSPSHELL.BuildSidebar(host, win)
+    local style = NSPSHELL.STYLE
+    local side = CreateFrame("Frame", nil, host)
+    side:SetPoint("TOPLEFT", host, "TOPLEFT", 0, 0)
+    side:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", 0, 0)
+    side:SetWidth(NSPSHELL.W)
+    side:SetFrameStrata("DIALOG")
+    if side.SetFrameLevel and win.GetFrameLevel then
+        pcall(side.SetFrameLevel, side, (win:GetFrameLevel() or 1) + 10)
+    end
+    local sbg = side:CreateTexture(nil, "BACKGROUND")
+    sbg:SetAllPoints()
+    sbg:SetColorTexture(unpack(style.sidebarBg))
+    local edge = side:CreateTexture(nil, "BORDER")
+    edge:SetPoint("TOPRIGHT", 0, 0)
+    edge:SetPoint("BOTTOMRIGHT", 0, 0)
+    edge:SetWidth(1)
+    edge:SetColorTexture(unpack(style.edge))
+    NSPSHELL.side = side
+    return side
+end
+
+function NSPSHELL.BuildPageRoot(host, win)
+    -- Страница висит на САМОМ окне оболочки, а не на Inset шаблона: сначала
+    -- точка и размер брались из Inset (он бывает недомеренным), и содержимое
+    -- «Игроков» рисовалось ВНЕ рамки (живой дефект 08.12.2026). Размер считаем
+    -- от реальных габаритов окна, а константы — только запасной вариант.
+    local anchor = win or host
+    local page = CreateFrame("Frame", nil, anchor)
+    local ww = (anchor.GetWidth and anchor:GetWidth()) or 0
+    local wh = (anchor.GetHeight and anchor:GetHeight()) or 0
+    local pw = NSP_CONST.WIN_W
+    local ph = NSP_CONST.WIN_H
+    if ww > NSPSHELL.W + 80 then
+        pw = math.floor(ww - NSPSHELL.W - NSPSHELL.PAD_LEFT - 8)
+    end
+    if wh > NSPSHELL.PAD_TOP + 80 then
+        ph = math.floor(wh - NSPSHELL.PAD_TOP - 8)
+    end
+    page:SetPoint("TOPLEFT", anchor, "TOPLEFT", NSPSHELL.W + NSPSHELL.PAD_LEFT, -NSPSHELL.PAD_TOP)
+    page:SetSize(pw, ph)
+    page:SetFrameStrata("DIALOG")
+    if page.SetFrameLevel and anchor.GetFrameLevel then
+        pcall(page.SetFrameLevel, page, (anchor:GetFrameLevel() or 1) + 1)
+    end
+    NSPSHELL.page = page
+    return page
+end
+
+function NSPSHELL.BuildTitlebar(host, win)
+    local style = NSPSHELL.STYLE
+    local bar = CreateFrame("Frame", nil, win)
+    bar:SetPoint("TOPLEFT", host, "TOPLEFT", -4, 8)
+    bar:SetPoint("TOPRIGHT", host, "TOPRIGHT", 0, 8)
+    bar:SetHeight(26)
+    bar:SetFrameStrata("DIALOG")
+    if bar.SetFrameLevel and win.GetFrameLevel then
+        pcall(bar.SetFrameLevel, bar, (win:GetFrameLevel() or 1) + 12)
+    end
+    local barbg = bar:CreateTexture(nil, "BACKGROUND")
+    barbg:SetAllPoints()
+    barbg:SetColorTexture(unpack(style.titleBg))
+    local barln = bar:CreateTexture(nil, "BORDER")
+    barln:SetPoint("BOTTOMLEFT", 0, 0)
+    barln:SetPoint("BOTTOMRIGHT", 0, 0)
+    barln:SetHeight(1)
+    barln:SetColorTexture(unpack(style.edge))
+    bar:EnableMouse(true)
+    bar:RegisterForDrag("LeftButton")
+    bar:SetScript("OnDragStart", function() win:StartMoving() end)
+    bar:SetScript("OnDragStop", function() win:StopMovingOrSizing() end)
+    bar.title = NewText(bar, 14, 1, 0.82, 0)
+    ApplyFont(bar.title, 14, "OUTLINE")
+    bar.title:SetPoint("LEFT", 10, 0)
+    bar.title:SetText("NearbySpy")
+    bar.close = CreateFrame("Button", nil, bar)
+    bar.close:SetSize(24, 20)
+    bar.close:SetPoint("RIGHT", -4, 0)
+    local cross = NewText(bar.close, 15, unpack(style.closeText))
+    cross:SetPoint("CENTER")
+    cross:SetText("x")
+    bar.close:SetScript("OnClick", function() NSPSHELL.Hide() end)
+    NSPSHELL.bar = bar
+    if win.TitleText and win.TitleText.Hide then pcall(win.TitleText.Hide, win.TitleText) end
+    if win.CloseButton and win.CloseButton.Hide then pcall(win.CloseButton.Hide, win.CloseButton) end
+    return bar
+end
+
+function NSPSHELL.BuildTabs(side)
+    for i, def in ipairs(NSPSHELL.TAB_DEFS) do
+        local b = CreateFrame("Button", nil, side)
+        b:SetSize(NSPSHELL.W, NSPSHELL.TAB_H)
+        b:SetPoint("TOPLEFT", side, "TOPLEFT", 0, -(NSPSHELL.TAB_TOP + (i - 1) * NSPSHELL.TAB_GAP))
+        b.bg = b:CreateTexture(nil, "BACKGROUND")
+        b.bg:SetAllPoints()
+        b.bar = b:CreateTexture(nil, "ARTWORK")
+        b.bar:SetPoint("TOPLEFT", 0, 0)
+        b.bar:SetPoint("BOTTOMLEFT", 0, 0)
+        b.bar:SetWidth(4)
+        b.label = NewText(b, 13, unpack(NSPSHELL.STYLE.tabLabel))
+        b.label:SetPoint("LEFT", 16, 0)
+        b.label:SetText(L(def.label))
+        b.key = def.key
+        b:SetScript("OnEnter", function(self)
+            if NSPSHELL.current ~= self.key then self.bg:SetColorTexture(unpack(NSPSHELL.STYLE.tabHover)) end
+        end)
+        b:SetScript("OnLeave", function(self) NSPSHELL.Paint(self) end)
+        b:SetScript("OnClick", function(self) NSPSHELL.Select(self.key) end)
+        NSPSHELL.tabs[def.key] = b
+        NSPSHELL.tabs[i] = b
+    end
+end
+
+function NSPSHELL.Build()
+    if NSPSHELL.win then return NSPSHELL.win end
+    -- +60 по высоте: под заголовком шаблона остаётся меньше WIN_H, и страница
+    -- высотой WIN_H вылезала за нижнюю рамку оболочки (живая проверка 08.12.2026:
+    -- «окно налезает на новое и видны следы старого окна»).
+    local win = NSPSHELL.BuildWindow()
+    local host = win.Inset or win
+    NSPSHELL.BuildSidebar(host, win)
+    NSPSHELL.BuildPageRoot(host, win)
+    NSPSHELL.BuildTitlebar(host, win)
+    NSPSHELL.BuildTabs(NSPSHELL.side)
+    win:EnableKeyboard(true)
+    win:SetScript("OnKeyDown", function(_, key)
+        if key == "ESCAPE" then
+            NSPSHELL.Hide()
+        else
+            pcall(NspKeyboardPropagate, win, true)
+        end
+    end)
+    return win
+end
+
+function NSPSHELL.Paint(b)
+    if not b then return end
+    local on = (NSPSHELL.current == b.key)
+    if on then
+        b.bg:SetColorTexture(0.22, 0.17, 0.07, 1)
+        if b.bar then b.bar:SetColorTexture(1, 0.82, 0.2, 1); b.bar:Show() end
+        b.label:SetTextColor(1, 0.88, 0.5)
+    else
+        b.bg:SetColorTexture(0.10, 0.078, 0.05, 1)
+        if b.bar then b.bar:SetColorTexture(0, 0, 0, 0); b.bar:Hide() end
+        b.label:SetTextColor(0.86, 0.82, 0.72)
+    end
+end
+
+-- Снять с окна его «оконность»: рамку, заголовок, крестик и СПЛОШНОЙ ФОН.
+--
+-- Две ловушки, обе вылезли на живых проверках 08.12.2026:
+--
+-- 1. Рамка шаблона `BasicFrameTemplateWithInset` — это НЕ одно поле, а таблица
+--    `NineSlice` из восьми текстур (углы и кромки), плюс отдельная подложка
+--    `Bg`. Проверка `child.NineSlice.Hide` бесполезна: у таблицы нет метода
+--    Hide, поэтому рамка старого окна продолжала рисоваться внутри страницы
+--    («показываются вшитые окна»). Гасить нужно каждый член таблицы.
+-- 2. Вложенный `Inset` (он же хост содержимого) рисует СВОЮ сплошную подложку
+--    во весь фрейм. Вместе с `SolidUnderlay` самого окна это и давало
+--    «окно в окне». Гасим сплошные фоновые текстуры во весь фрейм — и у самого
+--    окна, и у его Inset.
+--
+-- Мелкие фоновые текстуры (подсветка строк, ячейки, поля ввода) не трогаются:
+-- проверка идёт по размеру текстуры, а не по слою.
+
+-- Погасить объект и все таблицы-наборы внутри него (NineSlice и подобное).
+function NSPSHELL.HideParts(t, depth)
+    if type(t) ~= "table" or depth > 2 then return end
+    if t.Hide then pcall(t.Hide, t) end
+    for k, v in pairs(t) do
+        if type(k) == "string" and type(v) == "table" and v.Hide then
+            pcall(v.Hide, v)
+        end
+    end
+end
+
+-- Погасить сплошные подложки, занимающие фрейм целиком.
+function NSPSHELL.HideFullBgs(frame)
+    if type(frame) ~= "table" or not frame.GetRegions then return end
+    local ok, regions = pcall(function() return { frame:GetRegions() } end)
+    if not ok or type(regions) ~= "table" then return end
+    local cw = (frame.GetWidth and frame:GetWidth()) or 0
+    local ch = (frame.GetHeight and frame:GetHeight()) or 0
+    if cw <= 0 or ch <= 0 then return end
+    for i = 1, #regions do
+        local r = regions[i]
+        if type(r) == "table" and r.GetWidth and r.GetHeight and r.Hide then
+            local rw = r:GetWidth() or 0
+            local rh = r:GetHeight() or 0
+            local layer = (r.GetDrawLayer and r:GetDrawLayer()) or ""
+            if rw >= cw - 2 and rh >= ch - 2
+                and (layer == "BACKGROUND" or layer == "BORDER") then
+                pcall(r.Hide, r)
+            end
+        end
+    end
+end
+
+-- Погасить «оконные» полосы и кромки ПО ГЕОМЕТРИИ, не по именам полей.
+--
+-- Проверка 08.12.2026 (вторая итерация): рамки остались у всех вкладок, хотя
+-- именованные части (TitleText/Bg/NineSlice) уже гасились. Причина — у каждого
+-- окна СВОЯ рамка: либо таблица NineSlice шаблона, либо запасная ветка
+-- (шапка 42 px + четыре линии 1 px), и она нарисована текстурами, которых нет
+-- в списке имён. Поэтому правило такое:
+--   * полоса во всю ширину и низкая (<= 60 px) — это шапка/полоса рамки;
+--   * полоса во всю высоту и узкая (<= 8 px)  — это боковая кромка;
+--   * прямоугольник во весь фрейм            — это сплошная подложка.
+-- Мелкие украшения содержимого (подсветка строк, ячейки, разделители в слое
+-- ARTWORK) под правило не попадают: они не занимают ни всю ширину, ни всю
+-- высоту.
+function NSPSHELL.HideChromeRegions(frame)
+    if type(frame) ~= "table" or not frame.GetRegions then return end
+    local fw = (frame.GetWidth and frame:GetWidth()) or 0
+    local fh = (frame.GetHeight and frame:GetHeight()) or 0
+    if fw <= 0 or fh <= 0 then return end
+    local ok, regions = pcall(function() return { frame:GetRegions() } end)
+    if not ok or type(regions) ~= "table" then return end
+    for i = 1, #regions do
+        local r = regions[i]
+        if type(r) == "table" and r.GetWidth and r.GetHeight and r.Hide then
+            local rw = r:GetWidth() or 0
+            local rh = r:GetHeight() or 0
+            local layer = (r.GetDrawLayer and r:GetDrawLayer()) or ""
+            local fullW = rw >= fw * 0.9
+            local fullH = rh >= fh * 0.9
+            local band = (fullW and rh <= 60) or (fullH and rw <= 24) or (fullW and fullH)
+            -- Слой BORDER у самого фрейма — это ВСЕГДА его рамка (кромки и углы
+            -- NineSlice: 15x759, 10x762, 13x13, 5x5). Живой замер 08.12.2026:
+            -- полные подложки гасились, а кромки 10–15 px оставались видимы,
+            -- потому что правило требовало «узкое <= 8 px». Содержимое окна
+            -- лежит в дочерних фреймах, поэтому собственные BORDER-текстуры
+            -- фрейма можно гасить целиком.
+            if layer == "BORDER" then
+                pcall(r.Hide, r)
+            elseif band and (layer == "BACKGROUND" or layer == "OVERLAY"
+                or layer == "ARTWORK") then
+                pcall(r.Hide, r)
+            elseif layer == "OVERLAY" and (r.GetObjectType and r:GetObjectType() == "Texture")
+                and rh <= 30 then
+                -- тонкие ПОЛОСЫ шапки старого окна (живой замер: OVERLAY 400x12,
+                -- 535x12, 355x12). До отступа их закрывала наша полоса заголовка,
+                -- после отступа они открылись («линии от титульника»). Гасим
+                -- только ТЕКСТУРЫ: подписи — это FontString, их не трогаем.
+                pcall(r.Hide, r)
+            elseif layer == "OVERLAY" and rw <= 40 and rh <= 40 then
+                -- квадратные декорации шапки (живой замер: OVERLAY 33x33,
+                -- 32x33 в правом верхнем углу — они и проступали «следами
+                -- старых окон» в титульнике оболочки)
+                pcall(r.Hide, r)
+            end
+        end
+    end
+end
+
+function NSPSHELL.StripChrome(child)
+    if type(child) ~= "table" then return end
+    -- рамка шаблона: таблица из восьми текстур + встроенное отключение
+    if NineSliceUtil and NineSliceUtil.DisableNineSlice then
+        pcall(NineSliceUtil.DisableNineSlice, child)
+    end
+    NSPSHELL.HideParts(child.NineSlice, 0)
+    local parts = { "TitleText", "CloseButton", "Bg", "TitleBg", "Border",
+                    "InsetBg", "BgTop", "BorderBox", "ScrollBar" }
+    for i = 1, #parts do
+        local part = child[parts[i]]
+        if type(part) == "table" and part.Hide then pcall(part.Hide, part) end
+    end
+    -- подложки и кромки: у самого окна, у вложенного Inset и у дочерних панелей
+    -- во весь размер окна (встречается у окна избранного)
+    NSPSHELL.HideFullBgs(child)
+    NSPSHELL.HideChromeRegions(child)
+    local targets = { child.Inset }
+    if child.GetChildren then
+        local ok, kids = pcall(function() return { child:GetChildren() } end)
+        if ok and type(kids) == "table" then
+            local fw = (child.GetWidth and child:GetWidth()) or 0
+            local fh = (child.GetHeight and child:GetHeight()) or 0
+            for i = 1, #kids do
+                local kid = kids[i]
+                if type(kid) == "table" and kid.GetWidth and fw > 0 then
+                    local kw = kid:GetWidth() or 0
+                    local kh = (kid.GetHeight and kid:GetHeight()) or 0
+                    if kw >= fw - 2 and kh >= fh - 2 then targets[#targets + 1] = kid end
+                end
+            end
+        end
+    end
+    for i = 1, #targets do
+        local t = targets[i]
+        if type(t) == "table" then
+            if NineSliceUtil and NineSliceUtil.DisableNineSlice then
+                pcall(NineSliceUtil.DisableNineSlice, t)
+            end
+            NSPSHELL.HideParts(t.NineSlice, 0)
+            NSPSHELL.HideFullBgs(t)
+            NSPSHELL.HideChromeRegions(t)
+        end
+    end
+end
+
+-- Диагностика: что именно нарисовано у встроенных окон (для разбора «рамок»).
+function NSPSHELL.Probe()
+    P("shell probe: current=" .. tostring(NSPSHELL.current))
+    local win = NSPSHELL.win
+    if type(win) == "table" then
+        P(string.format("shell probe win=%dx%d page=%s host=%s",
+            (win.GetWidth and win:GetWidth()) or 0,
+            (win.GetHeight and win:GetHeight()) or 0,
+            type(NSPSHELL.page) == "table"
+                and string.format("%dx%d", NSPSHELL.page:GetWidth() or 0,
+                    NSPSHELL.page:GetHeight() or 0) or "nil",
+            (win.Inset and string.format("%dx%d", win.Inset:GetWidth() or 0,
+                win.Inset:GetHeight() or 0)) or (win.Inset and "?" or "none")))
+        -- Где что реально лежит на экране (дефект «контент вне рамки» 08.12.2026):
+        -- без этих чисел спор о раскладке идёт по догадкам.
+        local function rect(f)
+            if type(f) ~= "table" then return "nil" end
+            local ok, s = pcall(function()
+                return string.format("L%d T%d R%d B%d", f:GetLeft() or 0,
+                    f:GetTop() or 0, f:GetRight() or 0, f:GetBottom() or 0)
+            end)
+            return ok and s or "?"
+        end
+        P("shell probe rect win=" .. rect(win) .. " page=" .. rect(NSPSHELL.page)
+            .. " side=" .. rect(NSPSHELL.side))
+        if type(tactical) == "table" and tactical.total then
+            local mp = tactical.total.GetParent and tactical.total:GetParent()
+            local proot = NSPSHELL.pages and NSPSHELL.pages.players
+                and NSPSHELL.pages.players.root
+            P("shell probe rect metric=" .. rect(tactical.total)
+                .. " metricParentIsRoot=" .. tostring(proot ~= nil and mp == proot)
+                .. " sfParentIsRoot=" .. tostring(proot ~= nil and tactical.sf
+                    and tactical.sf.GetParent and tactical.sf:GetParent() == proot))
+        end
+    end
+    for key, child in pairs(NSPSHELL.embedded or {}) do
+        if type(child) == "table" then
+            local fw = (child.GetWidth and child:GetWidth()) or 0
+            local fh = (child.GetHeight and child:GetHeight()) or 0
+            P(string.format("shell probe [%s] %s %dx%d shown=%s",
+                tostring(key), tostring(child.GetName and child:GetName() or "?"),
+                fw, fh, tostring(child.IsShown and child:IsShown())))
+            local ok, regions = pcall(function() return { child:GetRegions() } end)
+            if ok and type(regions) == "table" then
+                for i = 1, #regions do
+                    local r = regions[i]
+                    if type(r) == "table" and r.GetWidth and r.GetHeight then
+                        local where = "?"
+                        if r.GetPoint then
+                            local pok, pt, rel, rx, ry = pcall(r.GetPoint, r, 1)
+                            if pok and pt then
+                                where = string.format("%s %s,%s", tostring(pt),
+                                    tostring(rx), tostring(ry))
+                            end
+                        end
+                        P(string.format("  region %d type=%s layer=%s %dx%d shown=%s at=%s",
+                            i, tostring(r.GetObjectType and r:GetObjectType() or "?"),
+                            tostring(r.GetDrawLayer and r:GetDrawLayer() or "?"),
+                            r:GetWidth() or 0, r:GetHeight() or 0,
+                            tostring(r.IsShown and r:IsShown()), where))
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Геометрия оболочки ОДНОЙ строкой: её пишем в SV, чтобы разбирать раскладку
+-- без скриншота (с Мака скриншот агенту недоступен) и без копирования из чата.
+function NSPSHELL.Geom()
+    local win = NSPSHELL.win
+    local function rect(f)
+        if type(f) ~= "table" then return "nil" end
+        local ok, s = pcall(function()
+            return string.format("L%d T%d R%d B%d",
+                math.floor((f:GetLeft() or 0) + 0.5), math.floor((f:GetTop() or 0) + 0.5),
+                math.floor((f:GetRight() or 0) + 0.5), math.floor((f:GetBottom() or 0) + 0.5))
+        end)
+        return ok and s or "?"
+    end
+    local function size(f)
+        if type(f) ~= "table" then return "nil" end
+        local ok, s = pcall(function()
+            return string.format("%dx%d", math.floor(((f.GetWidth and f:GetWidth()) or 0) + 0.5),
+                math.floor(((f.GetHeight and f:GetHeight()) or 0) + 0.5))
+        end)
+        return ok and s or "?"
+    end
+    local parts = {
+        "ver=" .. tostring(NSPSHELL.GEOM_VER or 1),
+        "win=" .. rect(win) .. " " .. size(win),
+        "host=" .. rect(win and win.Inset),
+        "page=" .. rect(NSPSHELL.page) .. " " .. size(NSPSHELL.page),
+        "side=" .. rect(NSPSHELL.side),
+        "oldWindow=" .. tostring(_G and _G.NearbySpyWindow ~= nil),
+    }
+    if type(tactical) == "table" then
+        parts[#parts + 1] = "metric=" .. rect(tactical.total)
+        parts[#parts + 1] = "sf=" .. rect(tactical.sf) .. " " .. size(tactical.sf)
+        parts[#parts + 1] = "listHost=" .. rect(tactical.listHost)
+        -- Контент «Игроков» строится в собственном контейнере страницы; именно
+        -- он должен быть родителем метрик/списка и именно он гасится при уходе
+        -- на другой таб (иначе шапка висит поверх всех вкладок).
+        local proot = NSPSHELL.pages and NSPSHELL.pages.players
+            and NSPSHELL.pages.players.root
+        parts[#parts + 1] = "root=" .. rect(proot)
+        parts[#parts + 1] = "rootShown=" .. tostring(proot and proot.IsShown and proot:IsShown())
+        parts[#parts + 1] = "metricParentRoot=" .. tostring(
+            proot ~= nil and tactical.total and tactical.total.GetParent
+                and tactical.total:GetParent() == proot)
+        parts[#parts + 1] = "sfParentRoot=" .. tostring(
+            proot ~= nil and tactical.sf and tactical.sf.GetParent
+                and tactical.sf:GetParent() == proot)
+        parts[#parts + 1] = "status=" .. rect(tactical.status)
+        parts[#parts + 1] = "row1=" .. rect(tactical.rows and tactical.rows[1])
+        parts[#parts + 1] = "row1ParentHost=" .. tostring(
+            tactical.rows and tactical.rows[1] and tactical.rows[1].GetParent
+                and tactical.rows[1]:GetParent() == tactical.listHost)
+        -- Видимость строки и число нарисованных записей: по ним проверяется
+        -- «список вернулся после переключения вкладки» без скриншота.
+        parts[#parts + 1] = "row1Shown=" .. tostring(
+            tactical.rows and tactical.rows[1] and tactical.rows[1].IsShown
+                and tactical.rows[1]:IsShown())
+        parts[#parts + 1] = "shownCount=" .. tostring(tactical.shownCount)
+    end
+    return table.concat(parts, " | ")
+end
+
+-- Записать геометрию в SV (ключи в белом списке NspPruneDebug, иначе вычистятся).
+function NSPSHELL.SaveGeom()
+    if type(GetDB) ~= "function" then return end
+    local okDb, db = pcall(GetDB)
+    if not okDb or type(db) ~= "table" or type(db.debug) ~= "table" then return end
+    local okG, s = pcall(NSPSHELL.Geom)
+    if okG and type(s) == "string" then
+        db.debug.shellGeom = s
+        db.debug.shellGeomAt = (type(time) == "function" and time()) or 0
+    end
+end
+
+-- Встроить существующее окно в страницу оболочки: своя рамка и заголовок
+-- гасятся, содержимое остаётся на месте (все координаты внутри окна привязаны
+-- к его собственному TOPLEFT, поэтому достаточно перенести его точку).
+-- Разместить окно В СТРАНИЦЕ: крупное (во всю страницу) — от левого верхнего
+-- угла, маленькое («Настройки» 380x412, «Сервер» 460x620) — по центру, иначе оно
+-- висит в углу и выглядит как обрезанный огрызок.
+function NSPSHELL.Place(child)
+    if type(child) ~= "table" or not NSPSHELL.page then return end
+    local page = NSPSHELL.page
+    local pw = (page.GetWidth and page:GetWidth()) or 0
+    local ph = (page.GetHeight and page:GetHeight()) or 0
+    local cw = (child.GetWidth and child:GetWidth()) or 0
+    local ch = (child.GetHeight and child:GetHeight()) or 0
+    pcall(function()
+        child:ClearAllPoints()
+        if cw > 0 and ch > 0 and pw > 0 and ph > 0
+            and cw <= pw - 8 and ch <= ph - 8 then
+            child:SetPoint("CENTER", page, "CENTER", 0, 0)
+        else
+            child:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)
+        end
+    end)
+end
+
+function NSPSHELL.Embed(child)
+    if not child or not NSPSHELL.page then return end
+    pcall(function()
+        child:SetParent(NSPSHELL.page)
+        NSPSHELL.Place(child)
+        -- та же страта, что у страницы, и уровень выше неё: иначе содержимое
+        -- уходит под фон оболочки и окно выглядит пустым
+        child:SetFrameStrata("DIALOG")
+        if child.SetFrameLevel and NSPSHELL.page.GetFrameLevel then
+            -- +1 к странице: выше её фона, но НИЖЕ сайдбара (+10) и заголовка (+12),
+            -- иначе шапка старого окна проступает поверх оформления оболочки
+            pcall(child.SetFrameLevel, child, (NSPSHELL.page:GetFrameLevel() or 1) + 1)
+        end
+        if child.SetAlpha then pcall(child.SetAlpha, child, 1) end
+        NSPSHELL.StripChrome(child)
+        -- Клавиатуру и перетаскивание забирает оболочка: иначе Esc внутри
+        -- страницы закрывал бы внутреннее окно, оставляя пустую оболочку.
+        if child.EnableKeyboard then pcall(child.EnableKeyboard, child, false) end
+        if child.SetMovable then pcall(child.SetMovable, child, false) end
+        if child.SetScript then pcall(child.SetScript, child, "OnKeyDown", nil) end
+        -- ⚠️ Окна ставят себя в сохранённую позицию в СВОЁМ OnShow (центр экрана
+        -- или db.winPos). Перенос точки до Show бесполезен: показ снова уводил
+        -- окно из страницы, и оно налезало на оболочку, оставляя «следы старого
+        -- окна» (живая проверка 08.12.2026). Поэтому оборачиваем OnShow: сначала
+        -- штатный обработчик, затем снова ставим окно в страницу и заново снимаем
+        -- рамку (шаблон мог её вернуть при повторном показе).
+        if child.GetScript and child.SetScript and not child.__nspShellGuard then
+            child.__nspShellGuard = child:GetScript("OnShow") or true
+            local orig = child.__nspShellGuard
+            child:SetScript("OnShow", function(self, ...)
+                if type(orig) == "function" then pcall(orig, self, ...) end
+                if not NSPSHELL.page then return end
+                NSPSHELL.Place(self)
+                NSPSHELL.StripChrome(self)
+            end)
+        end
+    end)
+end
+
+function NSPSHELL.BuildLegacyPage(def)
+    return {
+        key = def.key,
+        name = def.name,
+        open = def.open,
+        build = function(self)
+            if type(self.open) == "function" then self.open() end
+            local child = _G and _G[self.name]
+            if child then
+                NSPSHELL.Embed(child)
+                if child.Show then pcall(child.Show, child) end
+                NSPSHELL.embedded[self.key] = child
+                if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+                    C_Timer.After(0, function()
+                        if NSPSHELL.current ~= self.key then return end
+                        if child and child.Show then pcall(child.Show, child) end
+                    end)
+                end
+            end
+            self.child = child
+            self.built = child and true or false
+            return child
+        end,
+        show = function(self)
+            local child = self.child or NSPSHELL.embedded[self.key]
+            if child and child.Show then pcall(child.Show, child) end
+        end,
+        hide = function(self)
+            local child = self.child or NSPSHELL.embedded[self.key]
+            if child and child.Hide then pcall(child.Hide, child) end
+        end,
+        refresh = function(self)
+            local child = self.child or NSPSHELL.embedded[self.key]
+            if child and child.Show then pcall(child.Show, child) end
+        end,
+    }
+end
+
+function NSPSHELL.BuildPlayersPage()
+    return {
+        key = "players",
+        frame = nil,
+        root = nil,
+        build = function(self, parent)
+            if type(NspBuildPlayersContent) ~= "function" then
+                if type(self.open) == "function" then self.open() end
+                local child = _G and _G.NearbySpyWindow
+                if child then
+                    NSPSHELL.Embed(child)
+                    if child.Show then pcall(child.Show, child) end
+                    self.child = child
+                    self.frame = child
+                    self.built = child and true or false
+                end
+                return self.frame
+            end
+            local page = parent or NSPSHELL.page
+            if not page then return nil end
+            self.frame = page
+            if not self.built then
+                -- ⚠️ Контент «Игроков» живёт в СВОЁМ контейнере на странице, а не
+                -- прямо в `NSPSHELL.page`: страница — общая для всех вкладок, и
+                -- содержимое, построенное на ней напрямую, оставалось висеть над
+                -- «Сервером»/«Избранным»/«Настройками» (живой дефект 08.12.2026:
+                -- «верхняя шапка отображается на всех табах»). Скрывать контент
+                -- по частям (метрики, график, тулбар, список) — та же болезнь,
+                -- поэтому контейнер один и он же выключается вместе с вкладкой.
+                local root = CreateFrame("Frame", nil, page)
+                root:SetAllPoints(page)
+                if root.SetFrameLevel and page.GetFrameLevel then
+                    pcall(root.SetFrameLevel, root, (page:GetFrameLevel() or 1) + 1)
+                end
+                self.root = root
+                NspBuildPlayersContent(root)
+                self.built = true
+            end
+            if self.show then self:show() end
+            if self.refresh then self:refresh() end
+            return self.frame
+        end,
+        show = function(self)
+            local page = self.frame or NSPSHELL.page
+            self.frame = page
+            if page and page.Show then pcall(page.Show, page) end
+            if self.root and self.root.Show then pcall(self.root.Show, self.root) end
+        end,
+        hide = function(self)
+            -- Контейнер гасит и метрики, и график, и тулбар, и список разом.
+            if self.root and self.root.Hide then pcall(self.root.Hide, self.root) end
+            if type(tactical) ~= "table" or not tactical.rows then return end
+            for _, row in pairs(tactical.rows) do
+                if row and row.Hide then
+                    -- ⚠️ Флаг `_nspShown` гасится ВМЕСТЕ со строкой: он мемо для
+                    -- «уже показана», и если оставить его взведённым, на возврате
+                    -- на вкладку TacticalRows не вызовет Show() — список пропадает
+                    -- до следующего пересоздания строк (живой дефект 08.12.2026:
+                    -- «список пропал после переключения таба»).
+                    row._nspShown = false
+                    pcall(row.Hide, row)
+                end
+            end
+        end,
+        refresh = function(self)
+            NspPlayersRefresh()
+        end,
+    }
+end
+
+function NSPSHELL.InitPages()
+    if next(NSPSHELL.pages) then return NSPSHELL.pages end
+    if NSPSHELL.nativePlayers then
+        NSPSHELL.pages.players = NSPSHELL.BuildPlayersPage()
+    else
+        NSPSHELL.pages.players = NSPSHELL.BuildLegacyPage({
+            key = "players",
+            name = "NearbySpyWindow",
+            open = function() pcall(ShowWindow) end,
+        })
+    end
+    NSPSHELL.pages.server = NSPSHELL.BuildLegacyPage({
+        key = "server",
+        name = "NearbySpyServerWindow",
+        open = function() pcall(ShowServerWindow) end,
+    })
+    NSPSHELL.pages.favs = NSPSHELL.BuildLegacyPage({
+        key = "favs",
+        name = "NearbySpyFavWindow",
+        open = function()
+            if type(NSP_CARD) == "table" and type(NSP_CARD.OpenFavorites) == "function" then
+                pcall(NSP_CARD.OpenFavorites)
+            else
+                P("favourites: module is missing")
+            end
+        end,
+    })
+    NSPSHELL.pages.settings = NSPSHELL.BuildLegacyPage({
+        key = "settings",
+        name = "NearbySpySettings",
+        open = function() pcall(NspOpenOptions) end,
+    })
+    return NSPSHELL.pages
+end
+
+function NSPSHELL.HideOtherPages(key)
+    for other, page in pairs(NSPSHELL.pages or {}) do
+        if other ~= key and type(page) == "table" and type(page.hide) == "function" then
+            page:hide()
+        end
+    end
+end
+
+function NSPSHELL.ActivatePage(key)
+    NSPSHELL.InitPages()
+    local page = NSPSHELL.pages[key]
+    if not page then return nil end
+    if not page.built then
+        page:build(NSPSHELL.page)
+    else
+        page:show()
+        if type(page.refresh) == "function" then page:refresh() end
+    end
+    NSPSHELL.HideOtherPages(key)
+    -- Снимок геометрии в SV: раскладку разбираем по числам с Мака, а не по
+    -- скриншоту (его агент снять не может) и не по копированию из чата.
+    if type(NSPSHELL.SaveGeom) == "function" then
+        pcall(NSPSHELL.SaveGeom)
+        if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+            C_Timer.After(0.2, function() pcall(NSPSHELL.SaveGeom) end)
+        end
+    end
+    return page
+end
+
+function NSPSHELL.Select(key)
+    local win = NSPSHELL.Build()
+    NSPSHELL.current = key
+    for _, b in ipairs({ NSPSHELL.tabs[1], NSPSHELL.tabs[2], NSPSHELL.tabs[3], NSPSHELL.tabs[4] }) do
+        NSPSHELL.Paint(b)
+    end
+    NSPSHELL.embedded = NSPSHELL.embedded or {}
+    NSPSHELL.ActivatePage(key)
+    win:Show()
+    return true
+end
+
+function NSPSHELL.Hide()
+    if NSPSHELL.win then NSPSHELL.win:Hide() end
+    -- гасим всё встроенное: иначе окно осталось бы висеть без оболочки
+    for _, child in pairs(NSPSHELL.embedded or {}) do
+        if child and child.Hide then pcall(child.Hide, child) end
+    end
+end
+
+function NSPSHELL.Toggle(key)
+    local win = NSPSHELL.Build()
+    if win:IsShown() and NSPSHELL.current == key then
+        NSPSHELL.Hide()
+        return
+    end
+    NSPSHELL.Select(key or "players")
 end
 
 -- ============ settings window ============
@@ -10244,8 +12155,13 @@ function NspSetRows()
               -- they come back (nothing is deleted either way).
               -- `parent` here is whichever window hosts the row, so it tells us
               -- nothing about the PLAYER window — ask that window directly.
-              local mainWin = _G and _G.NearbySpyWindow
-              if mainWin and mainWin.IsShown and mainWin:IsShown() then pcall(TacticalUpdate) end
+              local shown = NspPlayersShown
+              if type(shown) == "function" then
+                  if shown() then NspPlayersRefresh() end
+              else
+                  local mainWin = _G and _G.NearbySpyWindow
+                  if mainWin and mainWin.IsShown and mainWin:IsShown() then pcall(TacticalUpdate) end
+              end
               if hub and hub.Refresh then pcall(hub.Refresh) end
           end },
 
@@ -10670,6 +12586,17 @@ function BuildMinimapButton()
             self.dragged = false
             return
         end
+        -- Новое окно с сайдбаром (08.12.2026): ЛКМ — вкладка «Игроки»,
+        -- ПКМ — «Настройки». Старое поведение (отдельное окно списка / хаб)
+        -- больше не нужно: всё живёт в одной оболочке.
+        if type(NSPSHELL) == "table" then
+            if button == "RightButton" then
+                NSPSHELL.Toggle("settings")
+            else
+                NSPSHELL.Toggle("players")
+            end
+            return
+        end
         if button == "RightButton" then
             if win and win.IsShown and win:IsShown() then win:Hide() else ShowWindow() end
         else
@@ -10789,12 +12716,22 @@ SlashCmdList["NEARBYSPY"] = function(msg)
     msg = string.lower(rawMsg)
     local db = GetDB()
     if msg == "" or msg == "show" then
-        ShowWindow()
+        -- Одно окно с сайдбаром (этап 1, 08.12.2026): вкладка «Игроки»
+        if type(NSPSHELL) == "table" then NSPSHELL.Select("players") else ShowWindow() end
     elseif msg == "help" then
         local ok, err = pcall(ShowHelpWindow)
         if not ok then P(L("ERR_WINDOW") .. tostring(err)) end
     elseif msg == "server" then
-        ShowServerWindow()
+        -- та же оболочка, вкладка «Сервер» (пока открывает прежнее окно)
+        if type(NSPSHELL) == "table" then NSPSHELL.Select("server") else ShowServerWindow() end
+    elseif msg == "shellprobe" then
+        if type(NSPSHELL) == "table" and type(NSPSHELL.Probe) == "function" then
+            NSPSHELL.Probe()
+        else
+            P("shell probe: shell is not available")
+        end
+    elseif msg == "favs" or msg == "favorites" then
+        if type(NSPSHELL) == "table" then NSPSHELL.Select("favs") end
     elseif msg == "menu" or msg == "hub" then
         ToggleHubWindow()
     elseif msg == "minimap" then
@@ -10803,6 +12740,7 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         P(db.minimapHide and L("MM_OFF") or L("MM_ON"))
     elseif msg == "settings" or msg == "options" then
         -- Как у всех аддонов: вкладка в меню модификаций, иначе окно аддона.
+        if type(NSPSHELL) == "table" then NSPSHELL.Select("settings") end
         local okS, opened = pcall(NspOpenOptions)
         if not okS then P(L("ERR_WINDOW") .. tostring(opened)) end
     elseif msg == "whotest" or msg:match("^whotest%s") then
@@ -10849,6 +12787,36 @@ SlashCmdList["NEARBYSPY"] = function(msg)
                 P("card: " .. tostring(rec.name) .. (okC and "" or " (failed)"))
             end
         end
+    elseif msg == "find" or msg:match("^find%s") then
+        -- /nspy find <текст> — поиск игрока по имени в списке встреч.
+        -- Без аргумента поиск сбрасывается. Заодно открывает окно.
+        local raw = rawMsg:match("^[Ff][Ii][Nn][Dd]%s+(.+)$")
+        local q = ""
+        if raw then
+            q = tostring(raw):gsub("^%s+", ""):gsub("%s+$", "")
+        end
+        tactical.search = NspFoldCase(q):gsub("^%s+", ""):gsub("%s+$", "")
+        tactical.listCache = nil
+        if type(NSPSHELL) == "table" then
+            pcall(function() NSPSHELL.Select("players") end)
+        else
+            pcall(ShowWindow)
+        end
+        if tactical.searchBox then
+            pcall(function()
+                tactical.searchBox:SetText(q)
+                if tactical.searchBox.placeholder then
+                    if q == "" then tactical.searchBox.placeholder:Show()
+                    else tactical.searchBox.placeholder:Hide() end
+                end
+                if tactical.searchBox.clear then
+                    if q == "" then tactical.searchBox.clear:Hide()
+                    else tactical.searchBox.clear:Show() end
+                end
+            end)
+        end
+        pcall(NspPlayersRefresh)
+        P(q == "" and "find: поиск сброшен" or ("find: " .. q))
     elseif msg == "me" then
         -- Снимок СВОЕЙ экипировки в SavedVariables (для офлайн-сборки модели).
         --   /nspy me         записать и попросить /reload
@@ -10861,6 +12829,37 @@ SlashCmdList["NEARBYSPY"] = function(msg)
                 tonumber(res.level) or 0, n))
         else
             P("me: failed: " .. tostring(res))
+        end
+    elseif msg == "builds" then
+        -- Кто менял билд талантов. Смена фиксируется в момент новой встречи:
+        -- свежая import-строка сравнивается с сохранённой (NearbySpy_Inspect).
+        -- История целиком живёт на сайте (player_builds), здесь — последняя смена.
+        local db2 = GetDB()
+        local list = {}
+        for key, e in pairs((db2 and db2.players) or {}) do
+            local c = type(e) == "table" and e.buildChg or nil
+            if type(c) == "table" and (tonumber(c.n) or 0) > 0 then
+                list[#list + 1] = { name = tostring(e[1] or key), chg = c }
+            end
+        end
+        table.sort(list, function(a, b)
+            return (tonumber(a.chg.at) or 0) > (tonumber(b.chg.at) or 0)
+        end)
+        P(string.format("builds: меняли билд %d игрок(ов)", #list))
+        for i = 1, math.min(#list, 20) do
+            local it = list[i]
+            local c = it.chg
+            local when = tostring(c.at or 0)
+            if type(date) == "function" then
+                local okD, txt = pcall(date, "%m.%d %H:%M", tonumber(c.at) or 0)
+                if okD and type(txt) == "string" and txt ~= "" then when = txt end
+            end
+            local kind = "билд"
+            if c.kind == "spec" then kind = "смена спеки"
+            elseif c.kind == "talents" then kind = "таланты" end
+            P(string.format("  %s - %s, %s (spec %s -> %s, раз: %s)",
+                it.name, when, kind, tostring(c.specPrev or "?"), tostring(c.spec or "?"),
+                tostring(c.n or 1)))
         end
     elseif msg == "gear" or msg:match("^gear%s") then
         -- passive gear/talent snapshots taken on encounters (no window opened)
@@ -10889,15 +12888,35 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         else
             P(L("SCAN_NOT_RUNNING"))
         end
+    elseif msg == "whohw" or msg:match("^whohw%s") then
+        -- Проба: /who по клику в мире (hardware-событие).
+        --   /nspy whohw                 5 запросов, маршрут api
+        --   /nspy whohw 1-6 4 parse     маршрут ChatEdit_ParseText
+        --   /nspy whohw 1-6 4 button    маршрут Click() по лупе
+        WHOC.HWStart(msg:match("^whohw%s*(.*)$"))
+    elseif msg == "whochat" or msg:match("^whochat%s") then
+        -- Проба маршрута «/who текстом в чате»: серия разных запросов, вердикт
+        -- по серии (одиночный ответ — это бесплатный первый запрос гейта).
+        --   /nspy whochat             5 разных уровней, 22 с
+        --   /nspy whochat 10-15 5 25  диапазон, число запросов, пауза
+        -- Повтор команды отменяет серию.
+        WHOC.Start(msg:match("^whochat%s*(.*)$"))
     elseif msg == "suggest" or msg == "who" or msg == "whoclass" or msg == "whorace"
         or msg == "who new" or msg == "whospeed" or msg == "who speed"
-        or msg == "who speed new" then
+        or msg == "who speed new" or msg == "who hw" or msg == "whoclass hw" then
         -- assisted /who (70291): programmatic sends are hardware-gated by the
         -- server — only the user's click on the magnifier gets a reply. All
         -- scan commands are assisted; repeating a command stops the scan.
+        --
+        -- Маршрут "who chat" (запрос текстом в строке чата) ЗАКРЫТ: замер
+        -- 07.12.2026 показал ADDON_ACTION_BLOCKED на SendWho даже при закрытом
+        -- окне. Диагностика осталась в /nspy whochat (в справку не выводится).
         local forceNew = (msg == "who new" or msg == "who speed new")
         if msg == "who new" then msg = "who" end
         if msg == "who speed new" then msg = "who speed" end
+        -- "who hw" — автоскан по клику в мире (единственный маршрут, который
+        -- проходит hardware-гейт без окна: замер 07.12.2026, 4 ответа из 4)
+        local useHw = (msg == "who hw" or msg == "whoclass hw")
         if whoScan then
             FinishZoneScan("stopped manually")
             if forceNew then
@@ -10910,11 +12929,22 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             -- pointless — on this server even 1-1 is overfull, the first click
             -- always hits the 50 cap
             local mode = ({ suggest = "class", who = "level", whoclass = "class",
-                whorace = "race", whospeed = "speed", ["who speed"] = "speed" })[msg]
-            local ok, info = StartZoneScan(PlayerZone() or "?", true, mode, true, forceNew)
+                whorace = "race", whospeed = "speed", ["who speed"] = "speed",
+                ["who hw"] = "level", ["whoclass hw"] = "class" })[msg]
+            local ok, info
+            if useHw then
+                ok, info = StartZoneScan(PlayerZone() or "?", true, mode, nil, forceNew, "hw")
+            else
+                ok, info = StartZoneScan(PlayerZone() or "?", true, mode, true, forceNew)
+            end
             if ok then
-                P(L("SUGGEST_STARTED"))
-                if mode == "speed" then P(L("WHO_SPEED_ON")) end
+                if useHw then
+                    P(("who hw: %s, клик в мире = один запрос (пауза %d-%d с)")
+                        :format(tostring(info), WHOC.HW_GAP, WHOC.HW_GAP + WHOC.HW_JITTER))
+                else
+                    P(L("SUGGEST_STARTED"))
+                    if mode == "speed" then P(L("WHO_SPEED_ON")) end
+                end
             else
                 P(L("SUGGEST_FAILED") .. tostring(info))
             end
@@ -11612,8 +13642,33 @@ local function PeerTryDrain(why)
     if not ok then DbgErr("peerSend:" .. tostring(why), err) end
 end
 
+-- Hardware-ввод, который есть у аддона: ЛКМ, ПКМ и колесо по 3D-миру. События
+-- мира (смена цели, каст, лут) гейту не годятся — замерено на peer-канале:
+-- 134 отказа и НИ ОДНОЙ отправки, работает только настоящий ввод. Поэтому скан
+-- /who двигается от любого из трёх источников: во время игры колесо и правый
+-- клик случаются сами, специально целиться в кнопку не нужно.
+-- Счётчик по источникам — db.debug.hwTrig: по нему видно, какой ввод реально
+-- доходит и с каким от него результатом.
 if WorldFrame and WorldFrame.HookScript then
-    WorldFrame:HookScript("OnMouseDown", function() PeerTryDrain("world") end)
+    -- в таблице WHOC, а не отдельным local: в главном чанке осталось два свободных
+    -- слота локалов из 200, и каждый новый local — риск не скомпилировать файл
+    WHOC.Input = function(src)
+        local db = GetDB()
+        db.debug.hwTrig = db.debug.hwTrig or {}
+        db.debug.hwTrig[src] = (db.debug.hwTrig[src] or 0) + 1
+        if WHOC.ScanClick then WHOC.ScanClick() end
+        if WHOC.HWClick then WHOC.HWClick() end
+    end
+    WorldFrame:HookScript("OnMouseDown", function()
+        PeerTryDrain("world")
+        WHOC.Input("left")
+    end)
+    WorldFrame:HookScript("OnMouseUp", function(_, button)
+        WHOC.Input(button == "RightButton" and "right" or "release")
+    end)
+    WorldFrame:HookScript("OnMouseWheel", function(_, delta)
+        WHOC.Input((tonumber(delta) or 0) > 0 and "wheel_up" or "wheel_down")
+    end)
 end
 
 -- Разгрузка очереди по игровым событиям — СНЯТА (20.11.2026).
@@ -11939,6 +13994,12 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         db.debug = db.debug or {}
         db.debug.gateSession = 0
         db.debug.blockedSession = 0
+        -- Замеры окна — ЗА СЕССИЮ (08.12.2026): максимумы прошлых сессий жили в
+        -- SV и после оптимизации показывали старые «до», выдавая себя за текущие.
+        for _, k in ipairs({ "winMs", "winMsMax", "winN", "winSum", "winSlow",
+            "winListMs", "winTabMs", "winListN", "winShown", "winFilter" }) do
+            db.debug[k] = nil
+        end
         -- Свой id мира (30.11.2026). Хранится в базе, чтобы выгрузка на сайт
         -- могла отправить АВТОРИТЕТНУЮ пару «id + мир»: только сам клиент знает
         -- свой мир, из чужих наблюдений он не выводится (realm в чужой записи —
@@ -12169,10 +14230,15 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
                 -- ПОСЛЕ нас: повторяем хайд на следующем кадре, иначе диалог
                 -- остаётся на экране и жалоба возвращается.
                 if C_Timer and C_Timer.After then
-                    C_Timer.After(0, function()
-                        pcall(StaticPopup_Hide, "ADDON_ACTION_BLOCKED")
-                        pcall(StaticPopup_Hide, "ADDON_ACTION_FORBIDDEN")
-                    end)
+                    -- Близзард показывает попап по тому же событию и может сделать
+                    -- это ПОЗЖЕ нас: повторяем хайд. Владелец поймал попап именно
+                    -- на отправке /who из чата (07.12.2026).
+                    for _, delay in ipairs({ 0, 0.2, 1 }) do
+                        C_Timer.After(delay, function()
+                            pcall(StaticPopup_Hide, "ADDON_ACTION_BLOCKED")
+                            pcall(StaticPopup_Hide, "ADDON_ACTION_FORBIDDEN")
+                        end)
+                    end
                 end
             end
         elseif addon == "UNKNOWN()" or addon == "" or addon == "nil" then
@@ -12190,10 +14256,15 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
                 pcall(StaticPopup_Hide, "ADDON_ACTION_BLOCKED")
                 pcall(StaticPopup_Hide, "ADDON_ACTION_FORBIDDEN")
                 if C_Timer and C_Timer.After then
-                    C_Timer.After(0, function()
-                        pcall(StaticPopup_Hide, "ADDON_ACTION_BLOCKED")
-                        pcall(StaticPopup_Hide, "ADDON_ACTION_FORBIDDEN")
-                    end)
+                    -- Близзард показывает попап по тому же событию и может сделать
+                    -- это ПОЗЖЕ нас: повторяем хайд. Владелец поймал попап именно
+                    -- на отправке /who из чата (07.12.2026).
+                    for _, delay in ipairs({ 0, 0.2, 1 }) do
+                        C_Timer.After(delay, function()
+                            pcall(StaticPopup_Hide, "ADDON_ACTION_BLOCKED")
+                            pcall(StaticPopup_Hide, "ADDON_ACTION_FORBIDDEN")
+                        end)
+                    end
                 end
             end
         end
