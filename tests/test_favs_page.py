@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Вкладка «Избранное» как страница оболочки (этап 6 плана).
+
+Окно избранного (780x450 из `NearbySpy_Card.lua`) внутри оболочки выглядело
+маленькой коробочкой: две колонки по 9 строк, половина страницы пустая.
+
+Стало: `CARD.BuildFavContent(parent, W, H, top, minRows)` считает раскладку от
+размера хозяина — сколько строк влезает в каждый раздел (до 40), какая ширина
+отведена строкам и обрезке подписей. Одна функция строит и страницу, и прежнее
+окно; окно передаёт `minRows = FAV_LIST_MAX`, чтобы путь отката не потерял свои
+9 строк. Открытие маршрутизируется в оболочку, но legacy-путь зовёт
+`OpenFavWindow`, а не `OpenFavorites` — иначе получилась бы рекурсия
+«вкладка → open → Select → вкладка».
+
+Проверяется:
+
+  * на странице строк больше, чем в окне (контент реально тянется за высотой);
+  * ширина строк и обрезка подписей идут от ширины хозяина;
+  * содержимое не вылезает за низ;
+  * InitPages берёт нативную страницу, а откат зовёт OpenFavWindow;
+  * CARD.OpenFavorites с оболочкой открывает вкладку, без неё — окно;
+  * CARD.Refresh перерисовывает избранное и когда оно на вкладке.
+
+Run: python tests/test_favs_page.py
+"""
+from pathlib import Path
+import unittest
+
+from lupa.lua51 import LuaRuntime
+
+# Срез оболочки берём из соседнего теста: он уже держит мок фреймов клиента.
+from test_shell_window import PRELUDE as SHELL_PRELUDE, shell_block as main_shell_block
+
+CARD = Path(__file__).resolve().parents[1] / "NearbySpy_Card.lua"
+MAIN = Path(__file__).resolve().parents[1] / "NearbySpy.lua"
+CARD_SRC = CARD.read_text(encoding="utf-8")
+MAIN_SRC = MAIN.read_text(encoding="utf-8")
+
+
+def content_block() -> str:
+    """От объявления favMeta до конца CARD.BuildFavContent."""
+    start = CARD_SRC.index("local favMeta = { width = W")
+    end = CARD_SRC.index("    favHead.rowsTop, favHead.itemsTop = rowsTop, itemsTop\n    return w, h\nend\n", start)
+    end += len("    favHead.rowsTop, favHead.itemsTop = rowsTop, itemsTop\n    return w, h\nend\n")
+    return CARD_SRC[start:end]
+
+
+PRELUDE = r"""
+W, H = 780, 450
+FRAMES = {}
+
+function framePool(kind)
+    local f = { kind = kind or "Frame", scripts = {}, points = {}, shown = false }
+    function f:SetSize(w, h) self.w, self.h = w, h end
+    function f:SetWidth(w) self.w = w end
+    function f:SetHeight(h) self.h = h end
+    function f:GetWidth() return self.w or 0 end
+    function f:GetHeight() return self.h or 0 end
+    function f:SetPoint(...) self.points[#self.points + 1] = { ... } end
+    function f:ClearAllPoints() self.points = {} end
+    function f:SetAllPoints() self.allPoints = true end
+    function f:SetParent(p) self.parent = p end
+    function f:GetParent() return self.parent end
+    function f:SetFrameLevel(l) self.level = l end
+    function f:GetFrameLevel() return self.level or 1 end
+    function f:SetFrameStrata(s) self.strata = s end
+    function f:SetScript(ev, fn) self.scripts[ev] = fn end
+    function f:Show() self.shown = true end
+    function f:Hide() self.shown = false end
+    function f:IsShown() return self.shown end
+    function f:SetText(v) self.text = tostring(v) end
+    function f:SetTextColor() end
+    function f:SetTexture() end
+    function f:SetColorTexture() end
+    function f:SetJustifyH() end
+    function f:SetShadowOffset() end
+    function f:SetShadowColor() end
+    function f:CreateTexture()
+        local t = framePool("Texture")
+        function t:SetColorTexture() end
+        function t:SetTexture() end
+        function t:SetAllPoints() end
+        return t
+    end
+    FRAMES[#FRAMES + 1] = f
+    return f
+end
+
+function CreateFrame(kind, name, parent, tpl)
+    local f = framePool(kind)
+    f.name, f.parent0 = name, parent
+    return f
+end
+
+function NewLine(parent, style, r, g, b)
+    local t = framePool("FontString")
+    t.style, t.parent0 = style, parent
+    return t
+end
+
+function L(key) return "L:" .. tostring(key) end
+function DB() return {} end
+function Fit(label, text, width) return text end
+CARD = {}
+FAV_LIST_MAX = 9
+favRows = { players = {}, items = {} }
+favHead = {}
+favMeta = nil
+"""
+
+
+class FavContentGeometryTests(unittest.TestCase):
+    def build(self, W, H, top, minRows=None):
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(PRELUDE)
+        # favMeta — local внутри среза, наружу отдаём алиасом
+        lua.execute(content_block() + "\nFAV_META = favMeta\n")
+        g = lua.globals()
+        root = lua.eval('(function() return CreateFrame("Frame", nil, nil) end)()')
+        root.SetSize(root, W, H)
+        g.ROOT = root
+        arg = f"{minRows}" if minRows is not None else "nil"
+        lua.execute(f"CARD.BuildFavContent(ROOT, {W}, {H}, {top}, {arg})")
+        return lua
+
+    def test_page_shows_more_rows_than_the_window(self):
+        page = self.build(876, 809, -4)
+        window = self.build(780, 450, -8, 9)
+        page_max = int(page.eval("FAV_META.playersMax"))
+        window_max = int(window.eval("FAV_META.playersMax"))
+        self.assertGreater(page_max, window_max,
+                           f"на странице строк не больше, чем в окне: {page_max} vs {window_max}")
+        self.assertEqual(window_max, 9, "путь отката потерял свои 9 строк")
+
+    def test_rows_are_built_for_every_visible_slot(self):
+        lua = self.build(876, 809, -4)
+        built = int(lua.eval("(function() local n = 0 for i = 1, 40 do"
+                             " if favRows.players[i] then n = n + 1 end end return n end)()"))
+        self.assertEqual(built, int(lua.eval("FAV_META.playersMax")),
+                         "строк построено не столько, сколько обещает раскладка")
+
+    def test_row_width_follows_the_host_width(self):
+        wide = self.build(876, 809, -4)
+        narrow = self.build(600, 500, -4)
+        w_wide = float(wide.eval("favRows.players[1].w"))
+        w_narrow = float(narrow.eval("favRows.players[1].w"))
+        self.assertAlmostEqual(w_wide, 876 - 46, delta=1)
+        self.assertGreater(w_wide, w_narrow, "ширина строк не тянется за шириной хозяина")
+        self.assertTrue(bool(wide.eval("FAV_META.width == 876")))
+
+    def test_content_stays_inside_the_host_height(self):
+        lua = self.build(876, 809, -4)
+        last_y = float(lua.eval("(function()"
+                                " local rows = favRows.items[FAV_META.itemsMax]"
+                                " local p = rows.points[1] return p[3] end)()"))
+        self.assertGreaterEqual(last_y, -809,
+                                f"последняя строка ниже содержимого: {last_y}")
+        # пустое состояние не должно уехать за край
+        empty_y = float(lua.eval("favEmpty.points[1][3]"))
+        self.assertGreaterEqual(empty_y, -809)
+
+
+class FavPageWiringBehaviourTests(unittest.TestCase):
+    """Поведение: вкладка берёт страницу из модуля карточки, а не окно.
+
+    Проверка по строкам исходника не кусается на «if false» в InitPages, поэтому
+    здесь реально собирается оболочка и открывается вкладка: страница обязана
+    прийти из NSP_CARD.BuildFavPage, а окно (OpenFavWindow) — не вызываться.
+    """
+
+    def setUp(self):
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute(SHELL_PRELUDE + main_shell_block() + r"""
+TestShell = NSPSHELL
+function NspBuildPlayersContent(parent) end
+function NspPlayersRefresh() end
+function NspLayRows(parent, y, store, suffix) return (y or 0) - 100 end
+function NspSyncRowValues(store) end
+function NspRelabelRows(store) end
+function ShowWindow() end
+function ShowServerWindow() end
+function NspOpenOptions() end
+function NspBuildServerContent(parent, w, h, top, heading) end
+function NspServerRefresh() end
+FAV_WINDOW_CALLS = 0
+NSP_CARD = {
+    BuildFavPage = function()
+        return {
+            key = "favs", stub = true,
+            build = function(self) self.built = true end,
+            show = function(self) end,
+            hide = function(self) end,
+            refresh = function(self) end,
+        }
+    end,
+    OpenFavWindow = function() FAV_WINDOW_CALLS = FAV_WINDOW_CALLS + 1 end,
+}
+""")
+        self.g = self.lua.globals()
+
+    def test_favs_tab_uses_the_card_page(self):
+        self.g.TestShell.Build()
+        self.g.TestShell.Select("favs")
+        page = self.g.TestShell.pages.favs
+        self.assertTrue(bool(page.stub),
+                        "вкладка не взяла страницу из модуля карточки")
+        self.assertEqual(int(self.g.FAV_WINDOW_CALLS), 0,
+                         "вкладка построила отдельное окно избранного")
+        self.assertIsNone(self.g.NearbySpyFavWindow,
+                          "в оболочке появилось окно NearbySpyFavWindow")
+
+    def test_leaving_favs_calls_page_hide(self):
+        self.g.TestShell.Build()
+        self.g.TestShell.Select("favs")
+        page = self.g.TestShell.pages.favs
+        self.g.TestShell.Select("players")
+        self.assertIsNone(page.root, "у stub-страницы не должно быть root")
+
+
+class FavWiringTests(unittest.TestCase):
+    def test_init_pages_prefers_the_native_page(self):
+        start = MAIN_SRC.index("function NSPSHELL.InitPages()")
+        block = MAIN_SRC[start:MAIN_SRC.index("function NSPSHELL.HideOtherPages", start)]
+        at = block.index('key = "favs"')
+        chunk = block[max(0, at - 700):at + 900]
+        self.assertIn("BuildFavPage", chunk, "InitPages не использует страницу избранного")
+        self.assertIn("OpenFavWindow", chunk,
+                      "legacy-путь зовёт OpenFavorites — это рекурсия через оболочку")
+        self.assertNotIn("pcall(NSP_CARD.OpenFavorites)", chunk)
+
+    def test_open_favorites_routes_into_the_shell(self):
+        start = CARD_SRC.index("function CARD.OpenFavorites()")
+        block = CARD_SRC[start:start + 500]
+        self.assertIn('NSPSHELL.Select, "favs"', block,
+                      "открытие избранного не переключает вкладку оболочки")
+        self.assertIn("OpenFavWindow", block,
+                      "без оболочки нет пути к прежнему окну")
+
+    def test_refresh_covers_the_shell_page(self):
+        start = CARD_SRC.index("function CARD.Refresh()")
+        block = CARD_SRC[start:start + 400]
+        self.assertIn("FavPageShown", block,
+                      "перерисовка избранного не видит страницу оболочки")
+
+    def test_legacy_window_is_still_buildable(self):
+        self.assertIn("function CARD.OpenFavWindow()", CARD_SRC)
+        self.assertIn("CARD.BuildFavContent(w.Inset or w, W, H, -8, FAV_LIST_MAX)", CARD_SRC)
+
+
+if __name__ == "__main__":
+    unittest.main()

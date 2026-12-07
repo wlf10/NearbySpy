@@ -11980,17 +11980,26 @@ function NSPSHELL.InitPages()
             open = function() pcall(ShowServerWindow) end,
         })
     end
-    NSPSHELL.pages.favs = NSPSHELL.BuildLegacyPage({
-        key = "favs",
-        name = "NearbySpyFavWindow",
-        open = function()
-            if type(NSP_CARD) == "table" and type(NSP_CARD.OpenFavorites) == "function" then
-                pcall(NSP_CARD.OpenFavorites)
-            else
-                P("favourites: module is missing")
-            end
-        end,
-    })
+    if type(NSP_CARD) == "table" and type(NSP_CARD.BuildFavPage) == "function" then
+        -- Этап 6: «Избранное» — вкладка оболочки, окно остаётся путём отката.
+        NSPSHELL.pages.favs = NSP_CARD.BuildFavPage()
+    else
+        NSPSHELL.pages.favs = NSPSHELL.BuildLegacyPage({
+            key = "favs",
+            name = "NearbySpyFavWindow",
+            -- Именно окно, а не OpenFavorites: тот маршрутизирует в оболочку, и
+            -- legacy-путь вызвал бы рекурсию вкладка → open → Select → вкладка.
+            -- Только OpenFavWindow: OpenFavorites с оболочкой переключает вкладку,
+            -- и получилась бы рекурсия «вкладка → open → Select → вкладка».
+            open = function()
+                if type(NSP_CARD) == "table" and type(NSP_CARD.OpenFavWindow) == "function" then
+                    pcall(NSP_CARD.OpenFavWindow)
+                else
+                    P("favourites: module is missing")
+                end
+            end,
+        })
+    end
     if type(NSPSHELL.BuildSettingsPage) == "function" and type(NspLayRows) == "function" then
         -- Этап 4: «Настройки» строятся в своей странице, отдельного окна нет.
         NSPSHELL.pages.settings = NSPSHELL.BuildSettingsPage()

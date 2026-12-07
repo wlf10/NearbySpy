@@ -145,6 +145,13 @@ NSP_CARD = { OpenFavorites = function()
     local w = CreateFrame("Frame", "NearbySpyFavWindow", nil)
     w:Show()
 end }
+-- Legacy-путь вкладки «Избранное» зовёт именно окно: OpenFavorites с оболочкой
+-- переключает вкладку, и вызов из open() дал бы рекурсию.
+NSP_CARD.OpenFavWindow = function()
+    FAV_WINDOW_CALLS = (FAV_WINDOW_CALLS or 0) + 1
+    local w = CreateFrame("Frame", "NearbySpyFavWindow", nil)
+    w:Show()
+end
 function NspOpenOptions()
     OPT_CALLS = (OPT_CALLS or 0) + 1
     local w = CreateFrame("Frame", "NearbySpySettings", nil)

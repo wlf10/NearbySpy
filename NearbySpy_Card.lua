@@ -945,52 +945,45 @@ local function SortedFavKeys(t, db)
     return out
 end
 
-local function BuildFavorites()
-    local okTpl, w = pcall(CreateFrame, "Frame", "NearbySpyFavWindow", UIParent, "BasicFrameTemplateWithInset")
-    if not (okTpl and w and w.TitleText and w.Bg) then
-        if w and w.Hide then w:Hide() end
-        w = CreateFrame("Frame", "NearbySpyFavWindow", UIParent)
-        local bg = w:CreateTexture(nil, "BACKGROUND")
-        bg:SetAllPoints()
-        bg:SetColorTexture(0.03, 0.025, 0.02, 0.97)
-        w.TitleText = NewLine(w, "large", 1, 0.82, 0)
-        w.TitleText:SetPoint("TOPLEFT", 14, -12)
-        local btn = CreateFrame("Button", nil, w)
-        btn:SetSize(24, 24)
-        btn:SetPoint("TOPRIGHT", -6, -6)
-        local x = NewLine(btn, "large", 0.85, 0.65, 0.25)
-        x:SetPoint("CENTER")
-        x:SetText("x")
-        btn:SetScript("OnClick", function() w:Hide() end)
-        w.CloseButton = btn
-    end
-    w:SetSize(W, H)
-    w:SetPoint("CENTER", 24, -16)
-    w:SetFrameStrata("DIALOG")
-    w:EnableMouse(true)
-    w:SetMovable(true)
-    w:RegisterForDrag("LeftButton")
-    w:SetScript("OnDragStart", w.StartMoving)
-    w:SetScript("OnDragStop", w.StopMovingOrSizing)
-    if type(UISpecialFrames) == "table" then
-        local present = false
-        for _, name in ipairs(UISpecialFrames) do
-            if name == "NearbySpyFavWindow" then present = true; break end
-        end
-        if not present then table.insert(UISpecialFrames, "NearbySpyFavWindow") end
-    end
-    local host = w.Inset or w
-    favHead.players = NewLine(host, "large", 1, 0.82, 0.2)
-    favHead.players:SetPoint("TOPLEFT", 12, -8)
-    favHead.players:SetWidth(W - 40)
-    favHead.items = NewLine(host, "large", 1, 0.82, 0.2)
-    favHead.items:SetPoint("TOPLEFT", 12, -232)
-    favHead.items:SetWidth(W - 40)
+-- ── Содержимое «Избранного» от РЕАЛЬНОГО размера родителя ────────────────────
+-- Списки строились под окно 780x450: в оболочке (страница ~884x817) половина
+-- высоты пустовала, а строки были короткими. Теперь число строк в каждом
+-- разделе считается из высоты (сколько влезает, но не больше 40), ширина строк и
+-- обрезка подписей — из ширины. Та же функция строит и окно (путь отката), и
+-- страницу оболочки, поэтому раскладки не могут разъехаться.
+local favMeta = { width = W, playersMax = FAV_LIST_MAX, itemsMax = FAV_LIST_MAX, step = 22 }
+
+function CARD.BuildFavContent(parent, width, height, top, minRows)
+    if type(parent) ~= "table" then return end
+    local w = math.max(360, tonumber(width) or W)
+    local h = math.max(320, tonumber(height) or H)
+    local step, rowH = 22, 20
+    local y = tonumber(top) or -8
+    -- два заголовка по 26, зазор между разделами 12, отступ снизу 14
+    local usable = h + y - 2 * 26 - 12 - 14
+    local half = math.max(step, math.floor(usable / 2))
+    -- minRows — сколько строк обязано быть на самом маленьком хозяине: прежнее
+    -- окно держало 9 строк на раздел, и путь отката не должен их потерять.
+    local playersMax = math.max(tonumber(minRows) or 1,
+        math.min(40, math.floor(half / step)))
+    local itemsMax = playersMax
+    favMeta.width, favMeta.playersMax, favMeta.itemsMax, favMeta.step = w, playersMax, itemsMax, step
+
+    local rowsTop = y - 24                          -- строки первого раздела
+    local itemsHeadY = rowsTop - playersMax * step - 14
+    local itemsTop = itemsHeadY - 22
+
+    favHead.players = NewLine(parent, "large", 1, 0.82, 0.2)
+    favHead.players:SetPoint("TOPLEFT", 12, y)
+    favHead.players:SetWidth(w - 40)
+    favHead.items = NewLine(parent, "large", 1, 0.82, 0.2)
+    favHead.items:SetPoint("TOPLEFT", 12, itemsHeadY)
+    favHead.items:SetWidth(w - 40)
     -- Кнопка «поймать ник из чата»: нажал — следующий клик по нику в чате
     -- добавляет игрока, режим гаснет сам.
-    local addBtn = CreateFrame("Button", nil, host)
+    local addBtn = CreateFrame("Button", nil, parent)
     addBtn:SetSize(150, 20)
-    addBtn:SetPoint("TOPRIGHT", host, "TOPRIGHT", -14, -6)
+    addBtn:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -14, y + 2)
     addBtn.label = NewLine(addBtn, "small", 1, 0.82, 0.2)
     addBtn.label:SetPoint("RIGHT", -4, 0)
     addBtn:SetScript("OnClick", function()
@@ -998,17 +991,13 @@ local function BuildFavorites()
     end)
     favAdd = addBtn
 
-    favEmpty = NewLine(host, "small", 0.72, 0.68, 0.56)
-    favEmpty:SetPoint("TOPLEFT", 12, -262)
-    favEmpty:SetWidth(W - 40)
-
-    for i = 1, FAV_LIST_MAX do
-        local btn = CreateFrame("Button", nil, host)
-        btn:SetSize(W - 46, 20)
-        btn:SetPoint("TOPLEFT", 12, -32 - (i - 1) * 22)
+    for i = 1, playersMax do
+        local btn = CreateFrame("Button", nil, parent)
+        btn:SetSize(w - 46, rowH)
+        btn:SetPoint("TOPLEFT", 12, rowsTop - (i - 1) * step)
         btn.label = NewLine(btn, "normal", 0.92, 0.88, 0.78)
         btn.label:SetPoint("LEFT", 0, 0)
-        btn.label:SetWidth(W - 86)   -- −26 px под крестик удаления
+        btn.label:SetWidth(w - 86)   -- −26 px под крестик удаления
         btn:SetScript("OnClick", function(self)
             if not self.rec then return end
             CARD.Open(self.rec)
@@ -1050,17 +1039,17 @@ local function BuildFavorites()
         favRows.players[i] = btn
     end
 
-    for i = 1, FAV_LIST_MAX do
-        local btn = CreateFrame("Button", nil, host)
-        btn:SetSize(W - 46, 20)
-        btn:SetPoint("TOPLEFT", 12, -256 - (i - 1) * 22)
+    for i = 1, itemsMax do
+        local btn = CreateFrame("Button", nil, parent)
+        btn:SetSize(w - 46, rowH)
+        btn:SetPoint("TOPLEFT", 12, itemsTop - (i - 1) * step)
         local icon = btn:CreateTexture(nil, "ARTWORK")
         icon:SetSize(16, 16)
         icon:SetPoint("LEFT", 0, 0)
         btn.icon = icon
         btn.label = NewLine(btn, "normal", 0.92, 0.88, 0.78)
         btn.label:SetPoint("LEFT", icon, "RIGHT", 5, 0)
-        btn.label:SetWidth(W - 106)   -- −26 px под крестик удаления
+        btn.label:SetWidth(w - 106)   -- −26 px под крестик удаления
         btn:SetScript("OnEnter", function(self)
             if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID) end
         end)
@@ -1105,6 +1094,52 @@ local function BuildFavorites()
         favRows.items[i] = btn
     end
 
+
+    favEmpty = NewLine(parent, "small", 0.72, 0.68, 0.56)
+    favEmpty:SetPoint("TOPLEFT", 12, itemsTop - itemsMax * step - 6)
+    favEmpty:SetWidth(w - 40)
+    favHead.rowsTop, favHead.itemsTop = rowsTop, itemsTop
+    return w, h
+end
+
+local function BuildFavorites()
+    local okTpl, w = pcall(CreateFrame, "Frame", "NearbySpyFavWindow", UIParent, "BasicFrameTemplateWithInset")
+    if not (okTpl and w and w.TitleText and w.Bg) then
+        if w and w.Hide then w:Hide() end
+        w = CreateFrame("Frame", "NearbySpyFavWindow", UIParent)
+        local bg = w:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0.03, 0.025, 0.02, 0.97)
+        w.TitleText = NewLine(w, "large", 1, 0.82, 0)
+        w.TitleText:SetPoint("TOPLEFT", 14, -12)
+        local btn = CreateFrame("Button", nil, w)
+        btn:SetSize(24, 24)
+        btn:SetPoint("TOPRIGHT", -6, -6)
+        local x = NewLine(btn, "large", 0.85, 0.65, 0.25)
+        x:SetPoint("CENTER")
+        x:SetText("x")
+        btn:SetScript("OnClick", function() w:Hide() end)
+        w.CloseButton = btn
+    end
+    w:SetSize(W, H)
+    w:SetPoint("CENTER", 24, -16)
+    w:SetFrameStrata("DIALOG")
+    w:EnableMouse(true)
+    w:SetMovable(true)
+    w:RegisterForDrag("LeftButton")
+    w:SetScript("OnDragStart", w.StartMoving)
+    w:SetScript("OnDragStop", w.StopMovingOrSizing)
+    if type(UISpecialFrames) == "table" then
+        local present = false
+        for _, name in ipairs(UISpecialFrames) do
+            if name == "NearbySpyFavWindow" then present = true; break end
+        end
+        if not present then table.insert(UISpecialFrames, "NearbySpyFavWindow") end
+    end
+    -- Содержимое строится одной функцией, общей со страницей оболочки, от
+    -- реального размера окна: геометрия больше не зашита под 780x450.
+    CARD.BuildFavContent(w.Inset or w, W, H, -8, FAV_LIST_MAX)
+
     -- Режим ловли ника гаснет, когда окно закрывают: иначе следующий клик по
     -- нику в чате добавил бы игрока «неожиданно для себя».
     if w.HookScript then
@@ -1124,12 +1159,17 @@ local function FillFavorites()
 
     local pkeys = SortedFavKeys(fav.p, db)
     local ilist = SortedFavKeys(fav.i, db)
+    -- Сколько строк реально построено (зависит от размера хозяина) и какая
+    -- ширина отведена под подписи: константы окна 780x450 здесь не годятся.
+    local maxP = (type(favMeta) == "table" and favMeta.playersMax) or FAV_LIST_MAX
+    local maxI = (type(favMeta) == "table" and favMeta.itemsMax) or FAV_LIST_MAX
+    local fitW = (type(favMeta) == "table" and favMeta.width) or W
 
     local ph = L("FAV_PLAYERS") .. "  (" .. tostring(#pkeys) .. ")"
-    if #pkeys > FAV_LIST_MAX then ph = ph .. "  -  " .. L("FAV_MORE"):format(#pkeys - FAV_LIST_MAX) end
+    if #pkeys > maxP then ph = ph .. "  -  " .. L("FAV_MORE"):format(#pkeys - maxP) end
     favHead.players:SetText(ph)
 
-    for i = 1, FAV_LIST_MAX do
+    for i = 1, maxP do
         local row = favRows.players[i]
         local entry = pkeys[i]
         if entry then
@@ -1153,7 +1193,7 @@ local function FillFavorites()
                 if ls > 0 then bits[#bits + 1] = L("UI_CONTACT") .. ": " .. When(ls) end
                 if #bits > 0 then tail = "  -  " .. table.concat(bits, " - ") end
             end
-            row.label:SetText(Fit(row.label, name .. tail, W - 60))
+            row.label:SetText(Fit(row.label, name .. tail, fitW - 60))
             row.itemID = nil
             row:Show()
         else
@@ -1164,10 +1204,10 @@ local function FillFavorites()
     end
 
     local ih = L("FAV_ITEMS") .. "  (" .. tostring(#ilist) .. ")"
-    if #ilist > FAV_LIST_MAX then ih = ih .. "  -  " .. L("FAV_MORE"):format(#ilist - FAV_LIST_MAX) end
+    if #ilist > maxI then ih = ih .. "  -  " .. L("FAV_MORE"):format(#ilist - maxI) end
     favHead.items:SetText(ih)
 
-    for i = 1, FAV_LIST_MAX do
+    for i = 1, maxI do
         local row = favRows.items[i]
         local entry = ilist[i]
         if entry then
@@ -1179,7 +1219,7 @@ local function FillFavorites()
             local nm = (id and ItemName(db, id)) or ("?" .. tostring(entry.key))
             local src = id and CARD.SourceLines(db, id) or {}
             local tail = (#src > 0) and ("  -  " .. src[1]) or ("  -  " .. L("SRC_UNKNOWN_SHORT"))
-            row.label:SetText(Fit(row.label, nm .. tail, W - 80))
+            row.label:SetText(Fit(row.label, nm .. tail, fitW - 80))
             row:Show()
         else
             row.itemID = nil
@@ -1238,7 +1278,70 @@ function CARD.FavCatch(on)
     return favCatch
 end
 
-function CARD.OpenFavorites()
+-- ── Страница «Избранное» для оболочки (этап 6) ───────────────────────────────
+-- Списки строятся той же функцией, что и в окне (`CARD.BuildFavContent`), но от
+-- размера страницы: на странице видно больше строк, подписи шире. Окно остаётся
+-- путём отката, когда оболочки нет.
+function FavPageShown()
+    local shell = type(NSPSHELL) == "table" and NSPSHELL.pages
+    local page = shell and shell.favs
+    return page ~= nil and page.root ~= nil and page.root.IsShown ~= nil
+        and page.root:IsShown() and true or false
+end
+
+function CARD.BuildFavPage()
+    return {
+        key = "favs",
+        frame = nil,
+        root = nil,
+        build = function(self, parent)
+            local page = parent or (type(NSPSHELL) == "table" and NSPSHELL.page)
+            if not page then return nil end
+            self.frame = page
+            if not self.built then
+                if type(CARD.BuildFavContent) ~= "function" then
+                    self.built = true
+                    return self.frame
+                end
+                local pw = (page.GetWidth and page:GetWidth()) or W
+                local ph = (page.GetHeight and page:GetHeight()) or H
+                local root = CreateFrame("Frame", nil, page)
+                root:SetPoint("TOPLEFT", page, "TOPLEFT", 4, -4)
+                root:SetSize(math.max(360, pw - 8), math.max(320, ph - 8))
+                if root.SetFrameLevel and page.GetFrameLevel then
+                    pcall(root.SetFrameLevel, root, (page:GetFrameLevel() or 1) + 1)
+                end
+                self.root = root
+                CARD.BuildFavContent(root, root:GetWidth(), root:GetHeight(), -4)
+                self.built = true
+            end
+            if self.show then self:show() end
+            if self.refresh then self:refresh() end
+            return self.frame
+        end,
+        show = function(self)
+            local page = self.frame or (type(NSPSHELL) == "table" and NSPSHELL.page)
+            self.frame = page
+            if page and page.Show then pcall(page.Show, page) end
+            if self.root and self.root.Show then pcall(self.root.Show, self.root) end
+        end,
+        hide = function(self)
+            -- Режим ловли ника гасится при уходе с вкладки: иначе следующий клик
+            -- по нику в чате добавил бы игрока «неожиданно для себя».
+            if favCatch and type(CARD.FavCatch) == "function" then pcall(CARD.FavCatch, false) end
+            if self.root and self.root.Hide then pcall(self.root.Hide, self.root) end
+        end,
+        refresh = function(self)
+            pcall(FillFavorites)
+        end,
+    }
+end
+
+-- Открыть именно ОКНО избранного: путь отката, когда оболочки нет. Отдельная
+-- функция, потому что вкладка оболочки НЕ должна звать OpenFavorites: тот
+-- маршрутизирует обратно в оболочку, и получилась бы рекурсия
+-- «вкладка → LegacyPage.open → OpenFavorites → Select → вкладка».
+function CARD.OpenFavWindow()
     if not favWin then
         local ok, err = pcall(BuildFavorites)
         if not ok then
@@ -1255,10 +1358,22 @@ function CARD.OpenFavorites()
     return true
 end
 
+function CARD.OpenFavorites()
+    -- Оболочка есть — «Избранное» это её вкладка, а не отдельное окно.
+    if type(NSPSHELL) == "table" and type(NSPSHELL.Select) == "function" then
+        local ok, res = pcall(NSPSHELL.Select, "favs")
+        if ok and res then return true end
+    end
+    return CARD.OpenFavWindow()
+end
+
 -- Перерисовка того, что сейчас на экране (после смены избранного).
 function CARD.Refresh()
     if win and win:IsShown() and shownRec then pcall(Fill, shownRec) end
-    if favWin and favWin:IsShown() then pcall(FillFavorites) end
+    -- Избранное живёт в двух хозяевах: окно (когда оболочки нет) и её вкладка.
+    local favShown = (favWin and favWin:IsShown()) and true or false
+    if not favShown and type(FavPageShown) == "function" then favShown = FavPageShown() end
+    if favShown then pcall(FillFavorites) end
 end
 
 function CARD.Open(rec)
