@@ -11240,11 +11240,25 @@ function NSPSHELL.BuildSidebar(host, win)
     local sbg = side:CreateTexture(nil, "BACKGROUND")
     sbg:SetAllPoints()
     sbg:SetColorTexture(unpack(style.sidebarBg))
-    local edge = side:CreateTexture(nil, "BORDER")
-    edge:SetPoint("TOPRIGHT", 0, 0)
-    edge:SetPoint("BOTTOMRIGHT", 0, 0)
-    edge:SetWidth(1)
-    edge:SetColorTexture(unpack(style.edge))
+    -- ⚠️ Разделитель — ОТДЕЛЬНЫЙ фрейм ВЫШЕ вкладок, а не текстура сайдбара.
+    -- Вкладки шириной во весь сайдбар (168) — дочерние фреймы сайдбара, поэтому
+    -- рисуются поверх его текстур и затирали линию на своей высоте
+    -- (живое замечание 08.12.2026: «табы с правой стороны затирают линию»).
+    -- Граница — это граница: она обязана быть видна всегда.
+    local div = CreateFrame("Frame", nil, side)
+    div:SetPoint("TOPRIGHT", side, "TOPRIGHT", 0, 0)
+    div:SetPoint("BOTTOMRIGHT", side, "BOTTOMRIGHT", 0, 0)
+    div:SetWidth(1)
+    div:SetFrameStrata("DIALOG")
+    if div.SetFrameLevel and win.GetFrameLevel then
+        -- Выше сайдбара (+10) и выше его дочерних вкладок (+11): линия границы
+        -- не должна зависеть от того, что нарисовано рядом с ней.
+        pcall(div.SetFrameLevel, div, (win:GetFrameLevel() or 1) + 14)
+    end
+    div.tex = div:CreateTexture(nil, "OVERLAY")
+    div.tex:SetAllPoints()
+    div.tex:SetColorTexture(unpack(style.edge))
+    NSPSHELL.sideDivider = div
     NSPSHELL.side = side
     return side
 end

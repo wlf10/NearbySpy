@@ -280,6 +280,29 @@ end
             self.assertFalse(bool(row._nspShown),
                              f"у строки {i} осталось взведённым _nspShown — список не вернётся")
 
+    def test_sidebar_divider_survives_the_tabs(self):
+        """Линию «сайдбар/страница» не затирают кнопки вкладок.
+
+        Вкладки шириной во весь сайдбар — дочерние фреймы сайдбара, поэтому
+        рисуются поверх его текстур: когда разделитель был текстурой сайдбара,
+        линия пропадала ровно на высоте кнопок (живое замечание 08.12.2026).
+        """
+        win = self.g.TestShell.Build()
+        div = self.g.TestShell.sideDivider
+        self.assertIsNotNone(div, "разделитель сайдбара не создан отдельным фреймом")
+        self.assertEqual(str(div.kind), "Frame",
+                         "разделитель снова стал текстурой сайдбара — его затрут вкладки")
+        side_level = int(self.g.TestShell.side.level)
+        div_level = int(div.level)
+        self.assertGreater(div_level, side_level,
+                           f"разделитель ({div_level}) не выше сайдбара ({side_level})")
+        # и он идёт во всю высоту панели: верх/низ привязаны к сайдбару
+        self.assertGreaterEqual(len(div.points), 2,
+                                "разделитель не растянут по высоте сайдбара")
+        widths = [int(self.g.TestShell.W)]
+        self.assertEqual(int(div.w), 1, "линия должна быть толщиной 1 px")
+        self.assertEqual(widths, [168])
+
     def test_escape_and_close_hide_the_shell(self):
         win = self.g.TestShell.Build()
         win.Show(win)
