@@ -205,15 +205,14 @@ function NspServerRefresh() SERVER_REFRESH = SERVER_REFRESH + 1 end
 
 
 class ServerPageWiringTests(unittest.TestCase):
-    def test_init_pages_prefers_the_native_builder(self):
+    def test_init_pages_builds_pages_only(self):
+        """Этап 7: у вкладок только страницы, ветки «открыть окно» больше нет."""
         start = SRC.index("function NSPSHELL.InitPages()")
         block = SRC[start:SRC.index("function NSPSHELL.HideOtherPages", start)]
-        at = block.index('key = "server"')
-        chunk = block[at - 400:at + 200]
-        self.assertIn("BuildServerPage", chunk,
-                      "InitPages не использует нативную страницу сервера")
-        self.assertIn("BuildLegacyPage", chunk,
-                      "нет отката на прежнее окно, если страницы нет в файле")
+        self.assertIn("NSPSHELL.BuildServerPage()", block,
+                      "InitPages не строит нативную страницу сервера")
+        for gone in ("BuildLegacyPage", "NSPSHELL.Embed", "ShowServerWindow"):
+            self.assertNotIn(gone, block, f"в InitPages остался legacy-путь: {gone}")
 
 
 class ServerGeometryTests(unittest.TestCase):

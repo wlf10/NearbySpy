@@ -218,15 +218,14 @@ NSP_CARD = {
 
 
 class FavWiringTests(unittest.TestCase):
-    def test_init_pages_prefers_the_native_page(self):
+    def test_init_pages_builds_pages_only(self):
+        """Этап 7: «Избранное» — только страница, вызовов окна из оболочки нет."""
         start = MAIN_SRC.index("function NSPSHELL.InitPages()")
         block = MAIN_SRC[start:MAIN_SRC.index("function NSPSHELL.HideOtherPages", start)]
-        at = block.index('key = "favs"')
-        chunk = block[max(0, at - 700):at + 900]
-        self.assertIn("BuildFavPage", chunk, "InitPages не использует страницу избранного")
-        self.assertIn("OpenFavWindow", chunk,
-                      "legacy-путь зовёт OpenFavorites — это рекурсия через оболочку")
-        self.assertNotIn("pcall(NSP_CARD.OpenFavorites)", chunk)
+        self.assertIn("NSP_CARD.BuildFavPage()", block,
+                      "InitPages не использует страницу избранного")
+        for gone in ("BuildLegacyPage", "OpenFavWindow", "OpenFavorites"):
+            self.assertNotIn(gone, block, f"в InitPages остался путь в окно: {gone}")
 
     def test_open_favorites_routes_into_the_shell(self):
         start = CARD_SRC.index("function CARD.OpenFavorites()")

@@ -11564,36 +11564,6 @@ function NSPSHELL.Probe()
                     and tactical.sf.GetParent and tactical.sf:GetParent() == proot))
         end
     end
-    for key, child in pairs(NSPSHELL.embedded or {}) do
-        if type(child) == "table" then
-            local fw = (child.GetWidth and child:GetWidth()) or 0
-            local fh = (child.GetHeight and child:GetHeight()) or 0
-            P(string.format("shell probe [%s] %s %dx%d shown=%s",
-                tostring(key), tostring(child.GetName and child:GetName() or "?"),
-                fw, fh, tostring(child.IsShown and child:IsShown())))
-            local ok, regions = pcall(function() return { child:GetRegions() } end)
-            if ok and type(regions) == "table" then
-                for i = 1, #regions do
-                    local r = regions[i]
-                    if type(r) == "table" and r.GetWidth and r.GetHeight then
-                        local where = "?"
-                        if r.GetPoint then
-                            local pok, pt, rel, rx, ry = pcall(r.GetPoint, r, 1)
-                            if pok and pt then
-                                where = string.format("%s %s,%s", tostring(pt),
-                                    tostring(rx), tostring(ry))
-                            end
-                        end
-                        P(string.format("  region %d type=%s layer=%s %dx%d shown=%s at=%s",
-                            i, tostring(r.GetObjectType and r:GetObjectType() or "?"),
-                            tostring(r.GetDrawLayer and r:GetDrawLayer() or "?"),
-                            r:GetWidth() or 0, r:GetHeight() or 0,
-                            tostring(r.IsShown and r:IsShown()), where))
-                    end
-                end
-            end
-        end
-    end
 end
 
 -- Геометрия оболочки ОДНОЙ строкой: её пишем в SV, чтобы разбирать раскладку
@@ -11669,107 +11639,6 @@ function NSPSHELL.SaveGeom()
     end
 end
 
--- Встроить существующее окно в страницу оболочки: своя рамка и заголовок
--- гасятся, содержимое остаётся на месте (все координаты внутри окна привязаны
--- к его собственному TOPLEFT, поэтому достаточно перенести его точку).
--- Разместить окно В СТРАНИЦЕ: крупное (во всю страницу) — от левого верхнего
--- угла, маленькое («Настройки» 380x412, «Сервер» 460x620) — по центру, иначе оно
--- висит в углу и выглядит как обрезанный огрызок.
-function NSPSHELL.Place(child)
-    if type(child) ~= "table" or not NSPSHELL.page then return end
-    local page = NSPSHELL.page
-    local pw = (page.GetWidth and page:GetWidth()) or 0
-    local ph = (page.GetHeight and page:GetHeight()) or 0
-    local cw = (child.GetWidth and child:GetWidth()) or 0
-    local ch = (child.GetHeight and child:GetHeight()) or 0
-    pcall(function()
-        child:ClearAllPoints()
-        if cw > 0 and ch > 0 and pw > 0 and ph > 0
-            and cw <= pw - 8 and ch <= ph - 8 then
-            child:SetPoint("CENTER", page, "CENTER", 0, 0)
-        else
-            child:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)
-        end
-    end)
-end
-
-function NSPSHELL.Embed(child)
-    if not child or not NSPSHELL.page then return end
-    pcall(function()
-        child:SetParent(NSPSHELL.page)
-        NSPSHELL.Place(child)
-        -- та же страта, что у страницы, и уровень выше неё: иначе содержимое
-        -- уходит под фон оболочки и окно выглядит пустым
-        child:SetFrameStrata("DIALOG")
-        if child.SetFrameLevel and NSPSHELL.page.GetFrameLevel then
-            -- +1 к странице: выше её фона, но НИЖЕ сайдбара (+10) и заголовка (+12),
-            -- иначе шапка старого окна проступает поверх оформления оболочки
-            pcall(child.SetFrameLevel, child, (NSPSHELL.page:GetFrameLevel() or 1) + 1)
-        end
-        if child.SetAlpha then pcall(child.SetAlpha, child, 1) end
-        NSPSHELL.StripChrome(child)
-        -- Клавиатуру и перетаскивание забирает оболочка: иначе Esc внутри
-        -- страницы закрывал бы внутреннее окно, оставляя пустую оболочку.
-        if child.EnableKeyboard then pcall(child.EnableKeyboard, child, false) end
-        if child.SetMovable then pcall(child.SetMovable, child, false) end
-        if child.SetScript then pcall(child.SetScript, child, "OnKeyDown", nil) end
-        -- ⚠️ Окна ставят себя в сохранённую позицию в СВОЁМ OnShow (центр экрана
-        -- или db.winPos). Перенос точки до Show бесполезен: показ снова уводил
-        -- окно из страницы, и оно налезало на оболочку, оставляя «следы старого
-        -- окна» (живая проверка 08.12.2026). Поэтому оборачиваем OnShow: сначала
-        -- штатный обработчик, затем снова ставим окно в страницу и заново снимаем
-        -- рамку (шаблон мог её вернуть при повторном показе).
-        if child.GetScript and child.SetScript and not child.__nspShellGuard then
-            child.__nspShellGuard = child:GetScript("OnShow") or true
-            local orig = child.__nspShellGuard
-            child:SetScript("OnShow", function(self, ...)
-                if type(orig) == "function" then pcall(orig, self, ...) end
-                if not NSPSHELL.page then return end
-                NSPSHELL.Place(self)
-                NSPSHELL.StripChrome(self)
-            end)
-        end
-    end)
-end
-
-function NSPSHELL.BuildLegacyPage(def)
-    return {
-        key = def.key,
-        name = def.name,
-        open = def.open,
-        build = function(self)
-            if type(self.open) == "function" then self.open() end
-            local child = _G and _G[self.name]
-            if child then
-                NSPSHELL.Embed(child)
-                if child.Show then pcall(child.Show, child) end
-                NSPSHELL.embedded[self.key] = child
-                if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
-                    C_Timer.After(0, function()
-                        if NSPSHELL.current ~= self.key then return end
-                        if child and child.Show then pcall(child.Show, child) end
-                    end)
-                end
-            end
-            self.child = child
-            self.built = child and true or false
-            return child
-        end,
-        show = function(self)
-            local child = self.child or NSPSHELL.embedded[self.key]
-            if child and child.Show then pcall(child.Show, child) end
-        end,
-        hide = function(self)
-            local child = self.child or NSPSHELL.embedded[self.key]
-            if child and child.Hide then pcall(child.Hide, child) end
-        end,
-        refresh = function(self)
-            local child = self.child or NSPSHELL.embedded[self.key]
-            if child and child.Show then pcall(child.Show, child) end
-        end,
-    }
-end
-
 function NSPSHELL.BuildPlayersPage()
     return {
         key = "players",
@@ -11777,15 +11646,8 @@ function NSPSHELL.BuildPlayersPage()
         root = nil,
         build = function(self, parent)
             if type(NspBuildPlayersContent) ~= "function" then
-                if type(self.open) == "function" then self.open() end
-                local child = _G and _G.NearbySpyWindow
-                if child then
-                    NSPSHELL.Embed(child)
-                    if child.Show then pcall(child.Show, child) end
-                    self.child = child
-                    self.frame = child
-                    self.built = child and true or false
-                end
+                -- Нет построителя контента (обрезанный харнесс): вкладка пустая.
+                self.built = true
                 return self.frame
             end
             local page = parent or NSPSHELL.page
@@ -11937,7 +11799,11 @@ function NSPSHELL.BuildServerPage()
                     pcall(root.SetFrameLevel, root, (page:GetFrameLevel() or 1) + 1)
                 end
                 self.root = root
-                NspBuildServerContent(root, root:GetWidth(), root:GetHeight(), -4, true)
+                -- размер берём защищённо: в клиенте GetWidth есть всегда, но
+                -- тестовые моки фреймов его не обязаны реализовывать
+                local rw = (root.GetWidth and root:GetWidth()) or math.max(360, pw - 8)
+                local rh = (root.GetHeight and root:GetHeight()) or math.max(420, ph - 8)
+                NspBuildServerContent(root, rw, rh, -4, true)
                 self.built = true
             end
             if self.show then self:show() end
@@ -11959,59 +11825,22 @@ function NSPSHELL.BuildServerPage()
     }
 end
 
+-- Реестр страниц: каждая вкладка — настоящая страница оболочки (этапы 3–6).
+-- Мост «встроить старое окно и снять ему рамку» (Embed/Place/BuildLegacyPage)
+-- снят на этапе 7 — оболочка больше не знает про старые окна.
 function NSPSHELL.InitPages()
     if next(NSPSHELL.pages) then return NSPSHELL.pages end
-    if NSPSHELL.nativePlayers then
-        NSPSHELL.pages.players = NSPSHELL.BuildPlayersPage()
-    else
-        NSPSHELL.pages.players = NSPSHELL.BuildLegacyPage({
-            key = "players",
-            name = "NearbySpyWindow",
-            open = function() pcall(ShowWindow) end,
-        })
-    end
-    if type(NSPSHELL.BuildServerPage) == "function" and type(NspBuildServerContent) == "function" then
-        -- Этап 5: данные сервера строятся в странице и тянутся по её размеру.
-        NSPSHELL.pages.server = NSPSHELL.BuildServerPage()
-    else
-        NSPSHELL.pages.server = NSPSHELL.BuildLegacyPage({
-            key = "server",
-            name = "NearbySpyServerWindow",
-            open = function() pcall(ShowServerWindow) end,
-        })
-    end
+    NSPSHELL.pages.players = NSPSHELL.BuildPlayersPage()
+    NSPSHELL.pages.server = NSPSHELL.BuildServerPage()
     if type(NSP_CARD) == "table" and type(NSP_CARD.BuildFavPage) == "function" then
-        -- Этап 6: «Избранное» — вкладка оболочки, окно остаётся путём отката.
         NSPSHELL.pages.favs = NSP_CARD.BuildFavPage()
     else
-        NSPSHELL.pages.favs = NSPSHELL.BuildLegacyPage({
-            key = "favs",
-            name = "NearbySpyFavWindow",
-            -- Именно окно, а не OpenFavorites: тот маршрутизирует в оболочку, и
-            -- legacy-путь вызвал бы рекурсию вкладка → open → Select → вкладка.
-            -- Только OpenFavWindow: OpenFavorites с оболочкой переключает вкладку,
-            -- и получилась бы рекурсия «вкладка → open → Select → вкладка».
-            open = function()
-                if type(NSP_CARD) == "table" and type(NSP_CARD.OpenFavWindow) == "function" then
-                    pcall(NSP_CARD.OpenFavWindow)
-                else
-                    P("favourites: module is missing")
-                end
-            end,
-        })
+        -- Модуль карточки не загрузился: вкладка пустая, но не падает.
+        NSPSHELL.pages.favs = { key = "favs", built = true,
+            build = function() end, show = function() end,
+            hide = function() end, refresh = function() end }
     end
-    if type(NSPSHELL.BuildSettingsPage) == "function" and type(NspLayRows) == "function" then
-        -- Этап 4: «Настройки» строятся в своей странице, отдельного окна нет.
-        NSPSHELL.pages.settings = NSPSHELL.BuildSettingsPage()
-    else
-        -- Откат: раскладчика строк нет (обрезанный срез, старая сборка) —
-        -- вкладка открывает прежнее окно, а не остаётся пустой.
-        NSPSHELL.pages.settings = NSPSHELL.BuildLegacyPage({
-            key = "settings",
-            name = "NearbySpySettings",
-            open = function() pcall(NspOpenOptions) end,
-        })
-    end
+    NSPSHELL.pages.settings = NSPSHELL.BuildSettingsPage()
     return NSPSHELL.pages
 end
 
@@ -12051,18 +11880,15 @@ function NSPSHELL.Select(key)
     for _, b in ipairs({ NSPSHELL.tabs[1], NSPSHELL.tabs[2], NSPSHELL.tabs[3], NSPSHELL.tabs[4] }) do
         NSPSHELL.Paint(b)
     end
-    NSPSHELL.embedded = NSPSHELL.embedded or {}
     NSPSHELL.ActivatePage(key)
     win:Show()
     return true
 end
 
 function NSPSHELL.Hide()
+    -- Страницы живут внутри окна: спрятать окно достаточно. Режимы, которые
+    -- должны гаснуть вместе с вкладкой (ловля ника), гасит page.hide().
     if NSPSHELL.win then NSPSHELL.win:Hide() end
-    -- гасим всё встроенное: иначе окно осталось бы висеть без оболочки
-    for _, child in pairs(NSPSHELL.embedded or {}) do
-        if child and child.Hide then pcall(child.Hide, child) end
-    end
 end
 
 function NSPSHELL.Toggle(key)

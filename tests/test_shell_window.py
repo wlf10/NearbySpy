@@ -57,6 +57,8 @@ function framePool()
     function f:SetSize(w, h) self.w, self.h = w, h end
     function f:SetWidth(w) self.w = w end
     function f:SetHeight(h) self.h = h end
+    function f:GetWidth() return self.w or 0 end
+    function f:GetHeight() return self.h or 0 end
     function f:SetPoint(...) self.points[#self.points + 1] = { ... } end
     function f:ClearAllPoints() self.points = {} end
     function f:SetAllPoints() end
@@ -157,6 +159,18 @@ function NspOpenOptions()
     local w = CreateFrame("Frame", "NearbySpySettings", nil)
     w:Show()
 end
+-- Построители нативных страниц: в настоящем файле они живут вне блока оболочки.
+function NspLayRows(parent, y, store, suffix) return (y or 0) - 100 end
+function NspSyncRowValues(store) end
+function NspRelabelRows(store) end
+function NspBuildServerContent(parent, w, h, top, heading) end
+function NspServerRefresh() end
+NSP_CARD.BuildFavPage = function()
+    return { key = "favs", root = CreateFrame("Frame", nil, nil),
+        build = function(self) self.built = true end,
+        show = function(self) end, hide = function(self) end,
+        refresh = function(self) end }
+end
 """)
         self.g = self.lua.globals()
 
@@ -184,29 +198,29 @@ end
         self.assertTrue(self.lua.eval("NSPSHELL.pages.players.frame == NSPSHELL.page"))
         self.assertTrue(self.lua.eval("NSPSHELL.pages.players.built == true"))
 
-    def test_every_tab_embeds_its_own_window(self):
+    def test_every_tab_builds_a_page(self):
+        """Этап 7: все четыре вкладки — страницы, старых окон нет вовсе."""
         self.g.TestShell.Build()
         self.g.TestShell.Select("players")
-        self.assertIsNone(self.g.NearbySpyWindow)
-        self.assertTrue(self.lua.eval("NSPSHELL.pages.players.frame == NSPSHELL.page"))
-        for key, global_name in (("server", "NearbySpyServerWindow"),
-                                 ("favs", "NearbySpyFavWindow"),
-                                 ("settings", "NearbySpySettings")):
+        for key in ("players", "server", "favs", "settings"):
             self.g.TestShell.Select(key)
-            child = self.g[global_name]
-            self.assertIsNotNone(child, f"вкладка {key} не построила своё окно")
-            in_page = self.lua.eval(
-                f"{global_name} ~= nil and {global_name}.parent == NSPSHELL.page")
-            self.assertTrue(in_page, f"окно вкладки {key} не встроено в страницу")
-            self.assertTrue(child.IsShown(child), f"окно вкладки {key} не показано")
+            page = self.g.TestShell.pages[key]
+            self.assertTrue(bool(page.built), f"вкладка {key} не собрала страницу")
+            self.assertTrue(self.lua.eval(f"NSPSHELL.pages.{key}.root ~= nil"),
+                            f"у вкладки {key} нет своего контейнера")
+        for global_name in ("NearbySpyWindow", "NearbySpyServerWindow",
+                            "NearbySpyFavWindow", "NearbySpySettings"):
+            self.assertIsNone(self.g[global_name],
+                              f"оболочка создала старое окно {global_name}")
 
-    def test_switching_hides_the_previous_window(self):
+    def test_switching_hides_the_previous_container(self):
         self.g.TestShell.Build()
         self.g.TestShell.Select("players")
-        self.assertTrue(self.lua.eval("NSPSHELL.pages.players.frame == NSPSHELL.page"))
+        root = self.g.TestShell.pages.players.root
+        root.Show(root)
         self.g.TestShell.Select("server")
-        self.assertEqual(int(self.g.SERVER_CALLS), 1)
-        self.assertFalse(bool(self.g.TestShell.current == "players"), "players не должен оставаться активной вкладкой")
+        self.assertFalse(root.IsShown(root), "контейнер «Игроков» не погашен")
+        self.assertEqual(str(self.g.TestShell.current), "server")
 
     def test_players_content_lives_in_its_own_container(self):
         """Контент «Игроков» строится в своём контейнере на странице.
@@ -294,7 +308,7 @@ class WiringTests(unittest.TestCase):
         # «окно в окне»: сплошная подложка встроенного окна должна гаснуть,
         # иначе внутри страницы видно второе окно со своей рамкой
         block = shell_block()
-        self.assertIn("NSPSHELL.StripChrome(child)", block)
+        self.assertIn("NSPSHELL.StripChrome(win)", block)
         self.assertIn("rw >= cw - 2", block)
         # живой замер: кромки рамки в слое BORDER шириной 10-15 px
         self.assertIn('if layer == "BORDER" then', block)
@@ -307,11 +321,14 @@ class WiringTests(unittest.TestCase):
         self.assertIn("NSPSHELL.HideChromeRegions(child)", block)
         self.assertIn("NSPSHELL.HideChromeRegions(t)", block)
 
-    def test_small_windows_are_centred(self):
+    def test_no_legacy_bridge_left(self):
+        """Этап 7: мост «встроить окно и снять рамку» снят из кода."""
         sample = shell_block()
-        self.assertIn("function NSPSHELL.Place(child)", sample)
-        self.assertIn('child:SetPoint("CENTER", page, "CENTER", 0, 0)', sample)
-        self.assertIn('child:SetPoint("TOPLEFT", page, "TOPLEFT", 0, 0)', sample)
+        for gone in ("function NSPSHELL.Embed", "function NSPSHELL.Place",
+                     "function NSPSHELL.BuildLegacyPage", "NSPSHELL.embedded"):
+            self.assertNotIn(gone, sample, f"в оболочке остался legacy-мост: {gone}")
+        # снятие нативной хромы СВОЕГО окна остаётся: его делает Skin
+        self.assertIn("NSPSHELL.StripChrome(win)", sample)
 
     def test_shell_draws_its_own_frame(self):
         # один стиль на всё окно: нативная рамка снимается, своя рисуется
@@ -333,7 +350,8 @@ class WiringTests(unittest.TestCase):
         self.assertIn("frameLevel = 400", block,
                       "оболочка обязана быть выше окна списка (100)")
         self.assertIn("StackWindow(win, style.frameLevel)", block)
-        self.assertIn("SetParent(NSPSHELL.page)", block)
+        # страница — часть оболочки с самого создания, переносов SetParent нет
+        self.assertIn("function NSPSHELL.BuildPageRoot(host, win)", block)
 
     def test_locale_has_the_four_tabs_in_all_six(self):
         loc = (SOURCE.parent / "NearbySpy_Locale.lua").read_text(encoding="utf-8")

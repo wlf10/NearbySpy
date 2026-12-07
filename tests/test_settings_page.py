@@ -206,14 +206,14 @@ function NspRelabelRows(store) RELABEL_STORE = store end
 class SettingsPageWiringTests(unittest.TestCase):
     """Источник: страница подключается к оболочке с откатом на прежний путь."""
 
-    def test_init_pages_prefers_the_native_builder(self):
+    def test_init_pages_builds_pages_only(self):
+        """Этап 7: у вкладок только страницы, ветки «открыть окно» больше нет."""
         start = SRC.index("function NSPSHELL.InitPages()")
         block = SRC[start:SRC.index("function NSPSHELL.HideOtherPages", start)]
-        settings = block[block.index('key = "settings"') - 600:block.index('key = "settings"') + 400]
-        self.assertIn("BuildSettingsPage", settings,
-                      "InitPages не использует нативную страницу настроек")
-        self.assertIn("BuildLegacyPage", settings,
-                      "нет отката на прежний путь, если страницы нет в файле")
+        self.assertIn("NSPSHELL.BuildSettingsPage()", block,
+                      "InitPages не строит нативную страницу настроек")
+        for gone in ("BuildLegacyPage", "NspOpenOptions"):
+            self.assertNotIn(gone, block, f"в InitPages остался legacy-путь: {gone}")
 
 
 if __name__ == "__main__":

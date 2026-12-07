@@ -1312,7 +1312,10 @@ function CARD.BuildFavPage()
                     pcall(root.SetFrameLevel, root, (page:GetFrameLevel() or 1) + 1)
                 end
                 self.root = root
-                CARD.BuildFavContent(root, root:GetWidth(), root:GetHeight(), -4)
+                -- размер защищённо: моки фреймов не обязаны иметь GetWidth
+                local rw = (root.GetWidth and root:GetWidth()) or math.max(360, pw - 8)
+                local rh = (root.GetHeight and root:GetHeight()) or math.max(320, ph - 8)
+                CARD.BuildFavContent(root, rw, rh, -4)
                 self.built = true
             end
             if self.show then self:show() end
