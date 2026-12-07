@@ -11096,6 +11096,8 @@ end
 NSPSHELL.STYLE = {
     frameExtraW = 24,
     frameExtraH = 60,
+    -- ширина колонки настроек на странице (окно настроек было 380 px)
+    settingsColW = 420,
     frameLevel = 400,
     bg = { 0.055, 0.05, 0.04, 0.98 },
     edge = { 0.42, 0.32, 0.14, 1 },
@@ -11770,6 +11772,72 @@ function NSPSHELL.BuildPlayersPage()
     }
 end
 
+-- ── Страница «Настройки» (этап 4) ────────────────────────────────────────────
+-- Строки настроек живут одной таблицей (`NspSetRows`) и раскладываются
+-- `NspLayRows(parent, y, store, nameSuffix)`, поэтому странице нужен только свой
+-- контейнер: контролы строятся в него, а не в отдельное окно 380x412 посреди
+-- страницы. `nameSuffix` обязателен: у дропдаунов есть ИМЕНА, и второй набор с
+-- теми же именами клиент отвергает как duplicate name (второй хозяин строк —
+-- панель в меню модификаций — по этой же причине получает свой суффикс).
+NSP_SET_PAGE = NSP_SET_PAGE or {}
+
+function NSPSHELL.BuildSettingsPage()
+    return {
+        key = "settings",
+        frame = nil,
+        root = nil,
+        store = NSP_SET_PAGE,
+        build = function(self, parent)
+            local page = parent or NSPSHELL.page
+            if not page then return nil end
+            self.frame = page
+            if not self.built then
+                if type(NspLayRows) ~= "function" then
+                    -- Раскладчика строк нет (обрезанный харнесс, старая сборка):
+                    -- вкладка остаётся пустой, но ничего не ломает.
+                    self.built = true
+                    return self.frame
+                end
+                local ph = (page.GetHeight and page:GetHeight()) or 0
+                local root = CreateFrame("Frame", nil, page)
+                -- Контейнер = КОЛОНКА настроек: чекбокс держится правого края
+                -- родителя, и на всю ширину страницы строка растягивалась бы
+                -- через экран (окно настроек было 380 px).
+                root:SetPoint("TOPLEFT", page, "TOPLEFT", 4, -4)
+                root:SetSize(NSPSHELL.STYLE.settingsColW, math.max(1, ph - 8))
+                if root.SetFrameLevel and page.GetFrameLevel then
+                    pcall(root.SetFrameLevel, root, (page:GetFrameLevel() or 1) + 1)
+                end
+                self.root = root
+                local title = NewText(root, 12, 0.86, 0.82, 0.72)
+                title:SetPoint("TOPLEFT", 16, -4)
+                title:SetText(L("HUB_SETTINGS"))
+                self.title = title
+                self.lastY = NspLayRows(root, -30, self.store, "Page")
+                self.built = true
+            end
+            if self.show then self:show() end
+            if self.refresh then self:refresh() end
+            return self.frame
+        end,
+        show = function(self)
+            local page = self.frame or NSPSHELL.page
+            self.frame = page
+            if page and page.Show then pcall(page.Show, page) end
+            if self.root and self.root.Show then pcall(self.root.Show, self.root) end
+        end,
+        hide = function(self)
+            if self.root and self.root.Hide then pcall(self.root.Hide, self.root) end
+        end,
+        refresh = function(self)
+            -- Значение могло измениться мимо страницы (`/nspy peer off` в чате),
+            -- поэтому показ всегда переставляет галочки из базы.
+            if type(NspSyncRowValues) == "function" then pcall(NspSyncRowValues, self.store) end
+            if type(NspRelabelRows) == "function" then pcall(NspRelabelRows, self.store) end
+        end,
+    }
+end
+
 function NSPSHELL.InitPages()
     if next(NSPSHELL.pages) then return NSPSHELL.pages end
     if NSPSHELL.nativePlayers then
@@ -11797,11 +11865,18 @@ function NSPSHELL.InitPages()
             end
         end,
     })
-    NSPSHELL.pages.settings = NSPSHELL.BuildLegacyPage({
-        key = "settings",
-        name = "NearbySpySettings",
-        open = function() pcall(NspOpenOptions) end,
-    })
+    if type(NSPSHELL.BuildSettingsPage) == "function" and type(NspLayRows) == "function" then
+        -- Этап 4: «Настройки» строятся в своей странице, отдельного окна нет.
+        NSPSHELL.pages.settings = NSPSHELL.BuildSettingsPage()
+    else
+        -- Откат: раскладчика строк нет (обрезанный срез, старая сборка) —
+        -- вкладка открывает прежнее окно, а не остаётся пустой.
+        NSPSHELL.pages.settings = NSPSHELL.BuildLegacyPage({
+            key = "settings",
+            name = "NearbySpySettings",
+            open = function() pcall(NspOpenOptions) end,
+        })
+    end
     return NSPSHELL.pages
 end
 
@@ -12332,6 +12407,14 @@ RefreshSettingsText = function()
     end
     NspRelabelRows(opt)
     NspRelabelRows(optRows)
+    -- Третий хозяин строк — страница «Настройки» в оболочке (этап 4). Без него
+    -- смена языка обновляла бы окно и панель клиента, а страницу нет.
+    if type(NSP_SET_PAGE) == "table" then
+        local page = type(NSPSHELL) == "table" and NSPSHELL.pages
+            and NSPSHELL.pages.settings
+        if page and page.title then page.title:SetText(L("HUB_SETTINGS")) end
+        NspRelabelRows(NSP_SET_PAGE)
+    end
 end
 
 -- Проставить виджетам сохранённые значения. Нужно ОБОИМ хозяевам: настройку
