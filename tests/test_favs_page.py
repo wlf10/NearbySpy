@@ -45,6 +45,14 @@ def content_block() -> str:
     return CARD_SRC[start:end]
 
 
+def fill_block() -> str:
+    """Тело FillFavorites: заголовок + два списка + пустое состояние."""
+    start = CARD_SRC.index("local function FillFavorites()")
+    sentinel = "        favEmpty:Hide()\n    end\nend\n"
+    end = CARD_SRC.index(sentinel, start) + len(sentinel)
+    return CARD_SRC[start:end]
+
+
 PRELUDE = r"""
 W, H = 780, 450
 FRAMES = {}
@@ -215,6 +223,71 @@ NSP_CARD = {
         page = self.g.TestShell.pages.favs
         self.g.TestShell.Select("players")
         self.assertIsNone(page.root, "у stub-страницы не должно быть root")
+
+
+class FillFavoritesWithoutWindowTests(unittest.TestCase):
+    """«Избранное» на вкладке оболочки: окна нет, `favWin` = nil.
+
+    Живой дефект 08.12.2026: `FillFavorites` начинался с безусловного
+    `favWin.TitleText`, поэтому на вкладке падал на первой строке, а pcall в
+    странице это молча съедал — вкладка выглядела пустой.
+    """
+
+    def run_fill(self, favwin="nil"):
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(PRELUDE + r"""
+CARD = {}
+favWin = nil
+favHead = { players = framePool("FontString"), items = framePool("FontString") }
+favRows = { players = {}, items = {} }
+favEmpty = framePool("FontString")
+favEmpty.shown = false
+FAV_LIST_MAX = 999
+function DB() return {} end
+function FavTable(db, includeItems) return { p = {}, i = {} } end
+function SortedFavKeys(t, db) return {} end
+function FindPlayerByKey(db, key) return nil end
+function When(ts) return "when" end
+function ItemTexture(id) return nil end
+function ItemName(db, id) return "item" end
+CARD.ClassName = function() return "class" end
+CARD.ShowItemTooltip = function() end
+""")
+        g = lua.globals()
+        lua.execute(f"favWin = {favwin}")
+        # FillFavorites — local среза, наружу отдаём алиасом в том же чанке
+        lua.execute(fill_block() + "\nFILL = FillFavorites\n")
+        lua.execute("FILL()")
+        return g
+
+    def test_fill_works_without_the_window(self):
+        g = self.run_fill()
+        self.assertEqual(str(g.favEmpty.text), "L:FAV_EMPTY",
+                         "пустое состояние не нарисовано при отсутствии окна")
+        self.assertTrue(bool(g.favEmpty.shown), "текст пустого состояния скрыт")
+
+    def test_fill_uses_the_window_title_when_present(self):
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(PRELUDE + r"""
+CARD = {}
+favHead = { players = framePool("FontString"), items = framePool("FontString") }
+favRows = { players = {}, items = {} }
+favEmpty = framePool("FontString")
+FAV_LIST_MAX = 999
+function DB() return {} end
+function FavTable(db, includeItems) return { p = {}, i = {} } end
+function SortedFavKeys(t, db) return {} end
+function FindPlayerByKey(db, key) return nil end
+function When(ts) return "when" end
+function ItemTexture(id) return nil end
+function ItemName(db, id) return "item" end
+favWin = { TitleText = framePool("FontString"),
+           IsShown = function() return true end }
+""")
+        lua.execute(fill_block() + "\nFILL = FillFavorites\nFILL()\n")
+        g = lua.globals()
+        self.assertEqual(str(g.favWin.TitleText.text), "L:FAV_TITLE",
+                         "заголовок окна не обновился")
 
 
 class FavWiringTests(unittest.TestCase):

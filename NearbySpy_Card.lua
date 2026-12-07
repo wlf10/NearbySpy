@@ -1155,7 +1155,11 @@ end
 local function FillFavorites()
     local db = DB()
     local fav = FavTable(db, false) or { p = {}, i = {} }
-    if favWin.TitleText then favWin.TitleText:SetText(L("FAV_TITLE")) end
+    -- ⚠️ Заголовок принадлежит ОКНУ, а в оболочке «Избранное» — вкладка, окна нет:
+    -- `favWin` там nil, и безусловное `favWin.TitleText` роняет весь FillFavorites
+    -- (pcall в странице это молча съедал — живой дефект 08.12.2026: «избранное
+    -- ничего не показывает»).
+    if favWin and favWin.TitleText then favWin.TitleText:SetText(L("FAV_TITLE")) end
 
     local pkeys = SortedFavKeys(fav.p, db)
     local ilist = SortedFavKeys(fav.i, db)
@@ -1171,6 +1175,10 @@ local function FillFavorites()
 
     for i = 1, maxP do
         local row = favRows.players[i]
+        -- Строк в пуле может быть меньше, чем обещает раскладка (её пересобрали
+        -- под другой размер, а favMeta остался): без этой проверки FillFavorites
+        -- падал на nil-строке, и список выглядел пустым.
+        if not row then break end
         local entry = pkeys[i]
         if entry then
             local rec = FindPlayerByKey(db, entry.key)
@@ -1209,6 +1217,7 @@ local function FillFavorites()
 
     for i = 1, maxI do
         local row = favRows.items[i]
+        if not row then break end
         local entry = ilist[i]
         if entry then
             local id = tonumber(entry.key) or tonumber(tostring(entry.key))
@@ -1335,7 +1344,16 @@ function CARD.BuildFavPage()
             if self.root and self.root.Hide then pcall(self.root.Hide, self.root) end
         end,
         refresh = function(self)
-            pcall(FillFavorites)
+            -- Ошибка не глотается молча: без записи в SV пустая вкладка выглядит
+            -- как «избранного нет», и причину не видно ни в чате, ни в файле.
+            local ok, err = pcall(FillFavorites)
+            if not ok then
+                if type(CARD.Dbg) == "function" then
+                    pcall(CARD.Dbg, "fav fill: " .. tostring(err))
+                elseif type(P) == "function" then
+                    P("favourites: " .. tostring(err))
+                end
+            end
         end,
     }
 end
