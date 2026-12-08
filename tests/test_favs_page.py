@@ -125,6 +125,13 @@ favMeta = nil
 """
 
 
+def find_block() -> str:
+    """FindPlayerByKey: точное совпадение, ключ по записи, имя, устаревший ключ."""
+    start = CARD_SRC.index("local function FindPlayerByKey")
+    end = CARD_SRC.index("local function SortedFavKeys", start)
+    return CARD_SRC[start:end] + "\nLOOK = FindPlayerByKey\n"
+
+
 class FavContentGeometryTests(unittest.TestCase):
     def build(self, W, H, top, minRows=None):
         lua = LuaRuntime(unpack_returned_tuples=True)
@@ -342,6 +349,49 @@ CARD.ShowItemTooltip = function() end
                          "пустое состояние игроков не нарисовано")
         self.assertTrue(bool(g.favEmpty.players.shown), "текст пустого состояния скрыт")
 
+
+
+class FindPlayerByKeyTests(unittest.TestCase):
+    """Разрешение записи избранного, когда её ключ устарел.
+
+    08.12.2026: в «Избранном» описание было только у одной строки — избранные
+    ключи с прежним реалмом не совпадали ни с одним ключом записи, и строка
+    оставалась с одним именем.
+    """
+
+    def lookup(self, players_lua: str, key: str):
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(PRELUDE)
+        lua.execute("CARD = { PlayerKey = function(rec) "
+                    "return tostring(rec.name) .. '-' .. tostring(rec.realm) end }")
+        lua.execute(find_block())
+        lua.execute("DBT = { players = { " + players_lua + " } }")
+        return lua.eval("LOOK(DBT, " + repr(key).replace("'", '"') + ")")
+
+    def test_exact_key_wins(self):
+        rec = self.lookup('["Ann-Realm"] = { name = "Ann", realm = "Realm", level = 60 }',
+                          "Ann-Realm")
+        self.assertIsNotNone(rec, "точный ключ не нашёлся")
+        self.assertEqual(60, int(rec["level"]))
+
+    def test_stale_key_is_resolved_by_name(self):
+        """Ключ «Имя-Старый реалм» находит запись под новым ключом."""
+        rec = self.lookup('["Ann-New Realm"] = { name = "Ann", realm = "New Realm", level = 42 }',
+                          "Ann-Old Realm")
+        self.assertIsNotNone(rec, "устаревший ключ не разрешился по имени")
+        self.assertEqual(42, int(rec["level"]))
+
+    def test_the_freshest_record_wins(self):
+        """У игрока несколько строк: описывать должна последняя встреча."""
+        rec = self.lookup(
+            '["Ann-AAA"] = { name = "Ann", realm = "AAA", level = 10, lastSeen = 500 }, '
+            '["Ann-BBB"] = { name = "Ann", realm = "BBB", level = 70, lastSeen = 900 }',
+            "Ann-Gone")
+        self.assertEqual(70, int(rec["level"]), "взята не самая свежая строка игрока")
+
+    def test_unknown_player_stays_unresolved(self):
+        rec = self.lookup('["Bob-Realm"] = { name = "Bob", realm = "Realm" }', "Ann-Gone")
+        self.assertIsNone(rec, "запись нашлась по чужому имени")
 
 class FavWiringTests(unittest.TestCase):
     def test_init_pages_builds_pages_only(self):

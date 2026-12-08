@@ -1553,7 +1553,43 @@ function NspEvict(db, cap)
         if a.t == b.t then return tostring(a.k) < tostring(b.k) end
         return a.t < b.t
     end)
-    for i = 1, extra do db.players[keys[i].k] = nil end
+    -- Избранные не вытесняются (08.12.2026). Симптом: в «Избранном» описание
+    -- было только у одной строки — у остальных записи вылетели по потолку
+    -- вместе с прочими (в живом SV evicted = 145 175), и строка показывала
+    -- одно имя. Избранных единицы, защита стоит один просмотр таблицы.
+    local favSet, favKeys = {}, {}
+    local favT = type(db.fav) == "table" and db.fav.p or nil
+    if type(favT) == "table" then
+        for k in pairs(favT) do
+            if type(k) == "string" then
+                favSet[k] = true
+                favKeys[#favKeys + 1] = k
+            end
+        end
+    end
+    local removed = 0
+    for i = 1, #keys do
+        if removed >= extra then break end
+        local ent = keys[i]
+        local keep = favSet[ent.k] == true
+        if not keep and #favKeys > 0 then
+            -- Запись могла переехать под другой ключ (реалм дописали или сменили):
+            -- тогда сверяем по имени — ключ избранного начинается с «Имя-».
+            local rec = db.players[ent.k]
+            local nm = type(rec) == "table" and (rec.name or rawget(rec, 1)) or nil
+            if type(nm) == "string" and nm ~= "" then
+                local pref = nm .. "-"
+                for j = 1, #favKeys do
+                    local fk = favKeys[j]
+                    if fk == nm or fk:sub(1, #pref) == pref then keep = true break end
+                end
+            end
+        end
+        if not keep then
+            db.players[ent.k] = nil
+            removed = removed + 1
+        end
+    end
     -- Буфер окна держит ссылки на записи: после массового удаления его надо
     -- перестроить, иначе в списке останутся вытесненные игроки.
     if NspRecentInvalidate then pcall(NspRecentInvalidate) end
@@ -1565,11 +1601,11 @@ function NspEvict(db, cap)
         end
         db.gearRing = alive
     end
-    db.nPlayers = n - extra
+    db.nPlayers = n - removed
     db.debug = db.debug or {}
-    db.debug.evicted = (tonumber(db.debug.evicted) or 0) + extra
+    db.debug.evicted = (tonumber(db.debug.evicted) or 0) + removed
     db.debug.evictedAt = time()
-    return extra, db.nPlayers
+    return removed, db.nPlayers
 end
 
 -- shared record/upsert

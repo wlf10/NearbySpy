@@ -255,6 +255,49 @@ function NspRecentInvalidate() INVALIDATED = INVALIDATED + 1 end
         self.assertIn("Peer-Realm", keys, "запись канала вытеснена как «древняя»")
         self.assertNotIn("Old-Realm", keys)
 
+    def test_a_favourite_is_never_evicted(self):
+        """Избранный игрок не вылетает по потолку, даже если он самый старый.
+
+        08.12.2026: в «Избранном» описание было только у одной строки — записи
+        остальных вытеснились вместе с прочими (в живом SV evicted = 145 175),
+        и строка показывала одно имя без класса, уровня и встречи.
+        """
+        self.make_db(1200)
+        db = self.lua.globals()["TestDB"]
+        db["fav"] = self.lua.table_from({"p": self.lua.table_from({"P0-Realm": 5000})})
+        dropped, left = self.evict(db, 1000)
+        keys = self.player_keys()
+        self.assertIn("P0-Realm", keys, "избранного вытеснило вместе со старыми")
+        # избранный занял место в потолке, поэтому вытеснено столько же, но
+        # следующим по возрасту — P1-Realm
+        self.assertEqual(200, int(dropped))
+        self.assertEqual(1000, int(left), "потолок не соблюдён с избранным в базе")
+        self.assertNotIn("P1-Realm", keys, "защита избранного остановила вытеснение")
+
+    def test_a_favourite_survives_a_realm_change(self):
+        """Избранный, чей ключ устарел (реалм сменился), тоже не вытесняется."""
+        self.make_db(1200)
+        db = self.lua.globals()["TestDB"]
+        # запись живёт под новым ключом, а в избранном остался старый
+        db["players"]["P0-New Realm"] = self.lua.table_from(
+            {"name": "P0", "lastSeen": 1, "peerAt": 0, "level": 60})
+        db["fav"] = self.lua.table_from({"p": self.lua.table_from({"P0-Old Realm": 5000})})
+        self.evict(db, 1000)
+        keys = self.player_keys()
+        self.assertIn("P0-New Realm", keys,
+                      "избранный вылетел под новым ключом: сверка по имени не сработала")
+
+    def test_common_records_are_still_evicted_with_favourites_present(self):
+        """Защита избранных не должна останавливать вытеснение остальных."""
+        self.make_db(1200)
+        db = self.lua.globals()["TestDB"]
+        db["fav"] = self.lua.table_from({"p": self.lua.table_from({"P1-Realm": 5000})})
+        dropped, left = self.evict(db, 1000)
+        keys = self.player_keys()
+        self.assertIn("P1-Realm", keys)
+        self.assertNotIn("P2-Realm", keys, "обычная старая запись осталась при переполнении")
+        self.assertEqual(200, int(dropped))
+
     def test_the_window_buffer_is_rebuilt_after_eviction(self):
         """Буфер окна держит ссылки: без пересборки в списке остались бы удалённые."""
         self.make_db(1100)

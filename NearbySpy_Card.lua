@@ -942,7 +942,22 @@ local function FindPlayerByKey(db, key)
     for _, r in pairs(db.players) do
         if type(r) == "table" and tostring(r.name or "") == key then return r end
     end
-    return nil
+    -- Ключ избранного мог устареть: реалм дописали или сменили, и «Имя-Старый
+    -- реалм» больше не совпадает ни с одним ключом записи (08.12.2026: строка
+    -- избранного теряла описание — класс, уровень, время встречи). Ищем по имени
+    -- записи и берём самую свежую встречу: у игрока может быть несколько строк
+    -- (миры одного кластера), и описывать его должна последняя.
+    local best, bestT
+    for _, r in pairs(db.players) do
+        if type(r) == "table" then
+            local nm = tostring(r.name or "")
+            if nm ~= "" and key:sub(1, #nm + 1) == nm .. "-" then
+                local t = tonumber(r.lastSeen) or 0
+                if not best or t > bestT then best, bestT = r, t end
+            end
+        end
+    end
+    return best
 end
 
 local function SortedFavKeys(t, db)
