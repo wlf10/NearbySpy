@@ -375,6 +375,20 @@ class RepaintCostTests(unittest.TestCase):
         self.assertLess(show_at, self.body.index("row:Show()", show_at))
 
 
+
+    def test_render_geometry_is_recorded_for_diagnosis(self):
+        """Геометрия первого и последнего рендера пишется в SV.
+
+        По ней видно, была ли высота прокрутки нулевой на первой отрисовке
+        (дефект «список не прогружается, пока не щёлкнешь таб»).
+        """
+        self.assertIn("dbG.debug.listFirst", self.body)
+        self.assertIn("dbG.debug.listLast", self.body)
+        src = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("listFirst = true", src, "ключ не в белом списке prune")
+        self.assertIn("listLast = true", src, "ключ не в белом списке prune")
+
+
 class PlayersPageHideTests(unittest.TestCase):
     """`hide()` страницы «Игроки» обязан гасить мемо видимости вместе со строкой."""
 

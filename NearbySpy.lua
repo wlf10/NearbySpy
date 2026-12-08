@@ -5994,6 +5994,8 @@ function NspPruneDebug(db)
         shellGeom = true, shellGeomAt = true,
         winListMs = true, winListN = true,
         winTabMs = true, winFilter = true, winShown = true,
+        -- геометрия первого/последнего рендера списка (08.12.2026)
+        listFirst = true, listLast = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
         -- обратная миграция кольца вытеснения (25.11.2026): сколько снимков
@@ -9852,6 +9854,25 @@ local function TacticalRows()
     -- длину, иначе до хвоста не добраться (строк в пуле всего на экран).
     host:SetHeight(math.max(1, total * TACTICAL_ROW_H))
     tactical.shownCount = total
+    -- Геометрия рендера в SV (08.12.2026): «список не прогрузился» надо отличать
+    -- от «геометрия была нулевой» числами, а не догадками. listFirst — состояние
+    -- ПЕРВОЙ отрисовки (до показа окна), listLast — последней. Если в первом
+    -- sfH=0 — это ровно тот дефект, который лечится перерисовкой после Show().
+    do
+        local okD, dbG = pcall(GetDB)
+        if okD and type(dbG) == "table" and type(dbG.debug) == "table" then
+            tactical.renderN = (tactical.renderN or 0) + 1
+            local sfH = 0
+            if tactical.sf and tactical.sf.GetHeight then
+                local okH, h = pcall(tactical.sf.GetHeight, tactical.sf)
+                if okH and type(h) == "number" then sfH = math.floor(h + 0.5) end
+            end
+            local info = ("sfH=%d view=%d total=%d first=%d")
+                :format(sfH, viewRows, total, first)
+            dbG.debug.listLast = info
+            if tactical.renderN == 1 then dbG.debug.listFirst = info end
+        end
+    end
     return total
 end
 
@@ -11128,6 +11149,11 @@ function NSPSHELL.BuildWindow()
     end
     NSPSHELL.Skin(win)
     NSPSHELL.win = win
+    -- Показ оболочки (первый или после закрытия) — повод перерисовать страницу:
+    -- её геометрия разрешается только когда окно видно.
+    if win.HookScript then
+        pcall(win.HookScript, win, "OnShow", function() NSPSHELL.RefreshCurrent(0) end)
+    end
     return win
 end
 
@@ -11807,6 +11833,25 @@ function NSPSHELL.ActivatePage(key)
     return page
 end
 
+-- Перерисовать активную страницу. Нужен потому, что первая сборка вкладки идёт
+-- ДО `win:Show()`: у прокручиваемой области в этот момент ещё нулевая высота,
+-- и список рисовался в пустую геометрию — окно открывалось пустым, а строки
+-- появлялись только после щелчка по табу (живая жалоба 08.12.2026: «список не
+-- всегда прогружается, только при нажатии табов»). Перерисовка ставится на
+-- следующий кадр, когда размеры уже разрешены.
+function NSPSHELL.RefreshCurrent(delay)
+    local key = NSPSHELL.current
+    local page = type(NSPSHELL.pages) == "table" and key and NSPSHELL.pages[key]
+    if type(page) ~= "table" or type(page.refresh) ~= "function" then return false end
+    local function run() pcall(page.refresh) end
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(tonumber(delay) or 0, run)
+    else
+        run()
+    end
+    return true
+end
+
 function NSPSHELL.Select(key)
     local win = NSPSHELL.Build()
     NSPSHELL.current = key
@@ -11815,6 +11860,8 @@ function NSPSHELL.Select(key)
     end
     NSPSHELL.ActivatePage(key)
     win:Show()
+    -- окно показано — теперь геометрия списка настоящая: перерисовываем кадром позже
+    NSPSHELL.RefreshCurrent(0)
     return true
 end
 

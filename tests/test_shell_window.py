@@ -71,6 +71,15 @@ function framePool()
     function f:SetMovable(v) self.movable = v end
     function f:SetScript(ev, fn) self.scripts[ev] = fn end
     function f:GetScript(ev) return self.scripts[ev] end
+    -- В клиенте HookScript есть у любого фрейма: оболочка вешает на него
+    -- перерисовку страницы при показе.
+    function f:HookScript(ev, fn)
+        local prev = self.scripts[ev]
+        self.scripts[ev] = function(...)
+            if prev then prev(...) end
+            return fn(...)
+        end
+    end
     function f:Show() self.shown = true SHOWN[self.key or "?"] = true end
     function f:Hide() self.shown = false end
     function f:IsShown() return self.shown end
@@ -130,7 +139,15 @@ function NspBuildPlayersContent(parent)
     CONTENT_BUILT = CONTENT_BUILT + 1
     CONTENT_PARENT = parent
 end
-function NspPlayersRefresh() REFRESH_CALLS = REFRESH_CALLS + 1 end
+REFRESH_AFTER_SHOW = false
+function NspPlayersRefresh()
+    REFRESH_CALLS = REFRESH_CALLS + 1
+    -- Перерисовка обязана случиться, когда окно уже показано: иначе
+    -- геометрия списка нулевая и вкладка открывается пустой.
+    if NSPSHELL.win ~= nil and NSPSHELL.win.shown == true then
+        REFRESH_AFTER_SHOW = true
+    end
+end
 function StubShowWindow()
     local w = CreateFrame("Frame", "NearbySpyWindow", nil, "BasicFrameTemplateWithInset")
     w:Show()
@@ -302,6 +319,31 @@ end
         widths = [int(self.g.TestShell.W)]
         self.assertEqual(int(div.w), 1, "линия должна быть толщиной 1 px")
         self.assertEqual(widths, [168])
+
+
+    def test_first_open_repaints_after_the_window_is_shown(self):
+        """Список рисуется ещё раз после показа окна (08.12.2026).
+
+        Первая сборка вкладки идёт до `win:Show()`, когда высота прокручиваемой
+        области нулевая — окно открывалось пустым, и строки появлялись только
+        после щелчка по табу.
+        """
+        self.g.TestShell.Build()
+        self.g.TestShell.Select("players")
+        self.assertTrue(bool(self.g.REFRESH_AFTER_SHOW),
+                        "перерисовки после показа окна не было — список останется пустым")
+
+    def test_reopening_the_window_repaints_too(self):
+        win = self.g.TestShell.Build()
+        self.g.TestShell.Select("players")
+        self.g.TestShell.Hide()
+        self.g.REFRESH_AFTER_SHOW = False
+        win.Show(win)                     # повторный показ = OnShow
+        handlers = win.scripts or {}
+        self.assertIn("OnShow", handlers, "у оболочки нет OnShow-перерисовки")
+        handlers["OnShow"](win)
+        self.assertTrue(bool(self.g.REFRESH_AFTER_SHOW),
+                        "после повторного показа окна список не перерисован")
 
     def test_escape_and_close_hide_the_shell(self):
         win = self.g.TestShell.Build()
