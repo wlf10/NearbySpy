@@ -136,16 +136,30 @@ BUILD(PAGE)
         # зазоры одинаковые, карточки не наезжают друг на друга
         self.assertGreaterEqual(xs[1], xs[0] + widths[0] + 6, "нет зазора между карточками")
 
-    def test_side_padding_is_eight(self):
-        """Поля страницы — 8 px (владелец: «отступы всё ещё большие, вдвое»)."""
+    def test_side_paddings_left_8_blocks_7_list_12(self):
+        """Поля страницы: слева 8, у блоков справа 7, у списка справа 12.
+
+        Разные правые поля — просьба владельца 08.12.2026: список читается как
+        таблица, ему нужен воздух у полосы прокрутки, а верхним блокам — нет.
+        """
         lua, g = self.build(876, 817)
-        width = float(lua.eval("tactical.total.w"))
         xs = [float(lua.eval(f"tactical.{k}.points[1][2]"))
               for k in ("total", "fresh", "factions")]
         last_w = float(lua.eval("tactical.factions.w"))
         self.assertEqual(xs[0], 8, f"левое поле не 8 px: {xs[0]}")
-        self.assertEqual(xs[-1] + last_w, 876 - 8,
-                         "правый край карточек не на поле 8 px")
+        self.assertEqual(xs[-1] + last_w, 876 - 7,
+                         "правый край карточек не на поле 7 px")
+        lua.execute("""
+SF = nil
+for i = 1, #MADE do
+    local f = MADE[i]
+    if f.kind == "ScrollFrame" then SF = f end
+end
+""")
+        self.assertEqual(float(lua.eval("SF.points[1][2]")), 8,
+                         "левое поле списка не 8 px")
+        self.assertEqual(float(lua.eval("SF.points[2][2]")), -12,
+                         "правое поле списка не 12 px")
 
     def test_block_sits_at_the_top_of_the_page(self):
         lua, g = self.build(876, 817)
@@ -191,9 +205,9 @@ end
         left = float(lua.eval("SF.points[1][2]"))
         right = float(lua.eval("SF.points[2][2]"))
         self.assertEqual(left, card_x, "левый отступ списка не как у карточек")
-        self.assertEqual(right, -card_x, "правый отступ списка не как у карточек")
-        # ширина строки: страница минус два поля минус жёлоб полосы прокрутки
-        self.assertEqual(float(lua.eval("tactical.listW")), 876 - 2 * card_x - 22,
+        self.assertEqual(right, -12, "правый отступ списка не 12 px")
+        # ширина строки: страница минус левое поле 8, правое 12 и жёлоб 22
+        self.assertEqual(float(lua.eval("tactical.listW")), 876 - 8 - 12 - 22,
                          "строка не тянется по ширине страницы")
         # «Контакт» прижат к правому краю строки
         seen_x = float(lua.eval("tactical.seenX"))
@@ -264,8 +278,9 @@ end
         self.assertGreaterEqual(classes_x, chart_right,
                                 "панель классов налезает на график")
         right = classes_x + float(lua.eval("tactical.classesW"))
-        self.assertLessEqual(right, 876 - card_x,
-                             f"второй ряд выходит за правое поле: {right}")
+        # правый край второго ряда совпадает с правым краем карточек (поле 7 px)
+        self.assertEqual(right, 876 - 7,
+                         f"второй ряд не доходит до поля блоков: {right}")
 
     def test_narrow_page_keeps_cards_inside(self):
         lua, g = self.build(620, 600)

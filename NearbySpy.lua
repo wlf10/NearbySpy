@@ -10379,8 +10379,11 @@ local function NspBuildPlayersContent(parent)
     -- страницы: карточки, график, классы, тулбар, шапка и список берут его же,
     -- поэтому поля не могут разъехаться между блоками.
     local x0, topY, gap = 8, -6, 8
+    -- Правые поля разные (владелец, 08.12.2026): у верхних блоков 7 px, у списка
+    -- 12 px — список читается как таблица и ему нужен воздух у полосы прокрутки.
+    local xrBlocks, xrList = 7, 12
     local cardH = 74
-    local totalW = math.max(360, pageW - 2 * x0)
+    local totalW = math.max(360, pageW - x0 - xrBlocks)
     local cardW = math.floor((totalW - 2 * gap) / 3)
     -- Остаток от деления на три отдаём третьей карточке, иначе ряд кончается на
     -- 1-2 px раньше правого поля, и это видно как неровный край (08.12.2026).
@@ -10391,7 +10394,7 @@ local function NspBuildPlayersContent(parent)
     -- список стоял уже карточек и с дыркой справа. 22 px внутри — жёлоб под
     -- полосу прокрутки шаблона: она живёт ВНУТРИ области списка и не должна
     -- налезать на последнюю колонку.
-    local listW = math.max(360, pageW - 2 * x0)
+    local listW = math.max(360, pageW - x0 - xrList)
     tactical.listW = listW - 22
     -- Правая колонка («Контакт») — от правого края строки, а не от константы
     -- окна: список теперь шире прежних 812 px.
@@ -10586,7 +10589,7 @@ local function NspBuildPlayersContent(parent)
 
     local okSf, sf = pcall(CreateFrame, "ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
     if not okSf or not sf then sf = CreateFrame("ScrollFrame", nil, parent) end
-    sf:SetPoint("TOPLEFT", x0, headerTop - 24); sf:SetPoint("BOTTOMRIGHT", -x0, 43)
+    sf:SetPoint("TOPLEFT", x0, headerTop - 24); sf:SetPoint("BOTTOMRIGHT", -xrList, 43)
     local content = CreateFrame("Frame", nil, sf)
     content:SetSize(tactical.listW or NSP_CONST.LIST_W, 1)
     sf:SetScrollChild(content)
