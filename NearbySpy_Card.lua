@@ -473,6 +473,56 @@ end
 -- с игрой), а НИЖЕ наши строки: откуда берётся и что делает клик.
 -- `GameTooltip:SetItemByID` в этом клиенте есть (используется Mastercraft,
 -- Auctionator — 24 вызова), поэтому характеристики не выдумываются.
+-- Ставит подсказку РЯДОМ с рамкой, не накрывая её: справа, если помещается на
+-- экране, иначе слева; по вертикали — вниз от верхней кромки, если вниз влезает,
+-- иначе вверх от нижней. Если места нет ни справа, ни слева — не двигаем вовсе
+-- (лучше пусть клиент поставит у курсора, чем уедет за край наугад).
+function CARD.PlaceTooltip(frame)
+    if not GameTooltip or not frame then return false end
+    local function num(fn)
+        if type(fn) ~= "function" then return nil end
+        local ok, v = pcall(fn, GameTooltip)
+        if ok and type(v) == "number" and v > 0 then return v end
+        return nil
+    end
+    local tw, th = num(GameTooltip.GetWidth), num(GameTooltip.GetHeight)
+    if not tw or not th then return false end
+    local function geo(name)
+        local fn = frame[name]
+        if type(fn) ~= "function" then return nil end
+        local ok, v = pcall(fn, frame)
+        if ok and type(v) == "number" then return v end
+        return nil
+    end
+    local left, right = geo("GetLeft"), geo("GetRight")
+    local top, bottom = geo("GetTop"), geo("GetBottom")
+    if not left or not right or not top or not bottom then return false end
+    local sw = (type(GetScreenWidth) == "function" and GetScreenWidth()) or 0
+    local sh = (type(GetScreenHeight) == "function" and GetScreenHeight()) or 0
+    if type(sw) ~= "number" or type(sh) ~= "number" or sw <= 0 or sh <= 0 then return false end
+    local gap = 8
+    local rightSide
+    if right + gap + tw <= sw then
+        rightSide = true
+    elseif left - gap - tw >= 0 then
+        rightSide = false
+    else
+        return false
+    end
+    -- вниз, если от верхней кромки есть место до низа экрана; иначе вверх
+    local fitsDown = (top - th >= 0)
+    local fitsUp = (bottom + th <= sh)
+    local vertical = "TOP"
+    if not fitsDown and fitsUp then vertical = "BOTTOM" end
+    local point = vertical .. (rightSide and "LEFT" or "RIGHT")
+    local rel = vertical .. (rightSide and "RIGHT" or "LEFT")
+    local xOff = rightSide and gap or -gap
+    if GameTooltip.ClearAllPoints then pcall(GameTooltip.ClearAllPoints, GameTooltip) end
+    GameTooltip:SetPoint(point, frame, rel, xOff, 0)
+    GameTooltip:Show()
+    return true
+end
+
 function CARD.ShowItemTooltip(anchorFrame, db, id, retry, anchorMode)
     if not GameTooltip or not anchorFrame then return end
     id = tonumber(id)
@@ -500,6 +550,10 @@ function CARD.ShowItemTooltip(anchorFrame, db, id, retry, anchorMode)
     end
     GameTooltip:AddLine(CARD.IsFavItem(db, id) and L("CARD_FAV_DEL") or L("CARD_FAV_ADD"), 0.5, 0.72, 0.55, true)
     GameTooltip:Show()
+    -- Подсказка ставится РЯДОМ со строкой, а не поверх неё (08.12.2026: «навожу на
+    -- избранную вещь, а попап её перекрывает»). У ANCHOR_CURSOR подсказка висит
+    -- у курсора, а курсор — над самой строкой, поэтому она её и накрывала.
+    pcall(CARD.PlaceTooltip, anchorFrame)
 
     -- Данные предмета приходят асинхронно: без запроса родной тултип покажет
     -- «Получение сведений о предмете» без характеристик. Ретрай ОДИН: иначе
