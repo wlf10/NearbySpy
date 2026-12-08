@@ -432,6 +432,17 @@ NearbySpyData = {
         self.assertEqual(str(svr.lvlStats.text), "")
         self.assertEqual(str(svr.localLine.text), "")
 
+    def test_peak_and_first_class_row_match_the_snapshot(self):
+        """Перенос проверок из снятого теста окна сервера (08.12.2026)."""
+        lua, svr = self.build(self.PACK)
+        self.assertEqual(str(svr.total.text), "100", "итог не из снимка")
+        self.assertIn("10", str(svr.peak.text), f"пик не найден: {svr.peak.text}")
+        # классы сортируются по числу: MAGE 60 выше HUNTER 40
+        self.assertEqual(str(svr.classRows[1].label.text), "Mage")
+        self.assertIn("60", str(svr.classRows[1].value.text))
+        self.assertIn("60%", str(svr.classRows[1].value.text))
+        self.assertEqual(str(svr.classRows[2].label.text), "Hunter")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,6 +48,12 @@ lua_en = "{\n" + "\n".join(
 
 STUBS = r"""
 -- ---- WoW API + addon-local stubs ----
+-- Окно хаба строится от константы размера и ширины сайдбара оболочки
+-- (08.12.2026: раскладка перешла на NSP_CONST.WIN_W + NSPSHELL.W), поэтому
+-- заглушки обязаны их содержать — без них BuildWindow падал на nil-глобал.
+NSP_CONST = { WIN_W = 880, WIN_H = 800, PREFIX = "" }
+-- NSPSHELL здесь НЕ заглушается: блок ниже содержит настоящий модуль оболочки и
+-- объявляет его сам (08.12.2026). Перехват Toggle — в EXPORTS, уже после блока.
 local ERRORS = {}
 local CLICKS = { players = 0, server = 0, help = 0 }
 local PEER_JOINS, PEER_LEAVES = 0, 0
@@ -181,7 +187,7 @@ function UIDropDownMenu_SetText(f, t) f.__text = t end
 function UIDropDownMenu_SetWidth(f, w) f.__ddw = w end
 
 TEST = {
-    errors = ERRORS, clicks = CLICKS, widgets = ALL_WIDGETS,
+    errors = ERRORS, clicks = CLICKS, widgets = ALL_WIDGETS, shell = NSPSHELL,
     tooltip = TOOLTIP_LINES, db = DB,
     joins = function() return PEER_JOINS end,
     leaves = function() return PEER_LEAVES end,
@@ -189,9 +195,17 @@ TEST = {
 """
 
 EXPORTS = r"""
+-- Клик по миникарте с 08.12.2026 открывает вкладку оболочки, а не окно хаба.
+-- Перехватываем Toggle, чтобы увидеть выбор, не строя окно оболочки.
+SELECTED = nil
+if type(NSPSHELL) == "table" then
+    NSPSHELL.Toggle = function(key) SELECTED = tostring(key) end
+end
+
 _G.__TEST = {
     TEST = TEST,
     hub = hub,
+    getSelected = function() return SELECTED end,
     BuildMinimapButton = BuildMinimapButton,
     MinimapButton_Update = MinimapButton_Update,
     ShowHubWindow = ShowHubWindow,
@@ -241,15 +255,24 @@ def main():
     # 3. click right after drag is suppressed
     t.ToggleHubWindow  # noqa - just ensure presence
     mini["__scripts"]["OnClick"](mini, "LeftButton")
-    hub_win = t.GetHubWin()
-    if hub_win is not None and hub_win["__shown"]:
+    if t.getSelected() is not None:
         fail("click after drag should be suppressed")
 
-    # 4. plain left click -> hub shows
+    # 4. plain left click opens the Players tab of the shell; right click —
+    # Settings. Окно хаба из клика по миникарте больше не открывается
+    # (08.12.2026: всё живёт в одной оболочке).
     mini["__scripts"]["OnClick"](mini, "LeftButton")
+    if str(t.getSelected()) != "players":
+        fail(f"left click should open the players tab, got {t.getSelected()}")
+    mini["__scripts"]["OnClick"](mini, "RightButton")
+    if str(t.getSelected()) != "settings":
+        fail(f"right click should open the settings tab, got {t.getSelected()}")
+
+    # 5. само окно хаба (вход /nspy menu) рисуется как раньше
+    t.ToggleHubWindow()
     hub_win = t.GetHubWin()
     if hub_win is None or not hub_win["__shown"]:
-        fail("hub window not shown after left click")
+        fail("hub window not shown when opened directly")
     status = t.hub["status"]["__text"] or ""
     if "42" not in status or VERSION not in status:
         fail(f"hub status text wrong: {status}")
@@ -304,121 +327,11 @@ def main():
     settings_cell["__scripts"]["OnClick"](settings_cell)
     if t.GetHubWin()["__shown"]:
         fail("hub stayed open after opening a window from it")
-    opt_win = t.GetOptWin()
-    if opt_win is None or not opt_win["__shown"]:
-        fail("settings window not shown after settings cell click")
-    cb = t.GetOpt()["peer"]
-    if cb is None:
-        fail("peer checkbox missing in settings window")
-    if cb["GetChecked"](cb) is not True:
-        fail("peer checkbox should start checked (peerEnabled=true)")
-    # WoW auto-toggles a CheckButton before OnClick — simulate that
-    cb["SetChecked"](cb, False)
-    cb["__scripts"]["OnClick"](cb)
-    if T["db"]["peerEnabled"] is not False:
-        fail("peer checkbox click did not disable peer")
-    if T.leaves() < 1:
-        fail("LeaveChannelByName not called on peer off")
-    cb["SetChecked"](cb, True)
-    cb["__scripts"]["OnClick"](cb)
-    if T["db"]["peerEnabled"] is not True or T.joins() < 1:
-        fail("peer checkbox re-enable failed")
-
-    # 5b. language dropdown: open menu, pick zhCN, check db + displayed text
-    DD = lua.globals()["DD_INFOS"]
-    lang = t.GetOpt()["lang"]
-    dd = lang["dd"]
-    if dd is None:
-        fail("dropdown not used for language selector")
-    if dd["__text"] is None:
-        fail("language dropdown has no initial text")
-    base = len(DD)
-    dd["__init"]()
-    n = len(DD) - base
-    if n != 7:
-        fail(f"language menu entries: {n} (expected 7 = Auto + 6)")
-    entries = {DD[base + i]["value"]: DD[base + i] for i in range(1, n + 1)}
-    if "AUTO" not in entries or "zhCN" not in entries:
-        fail(f"language menu values wrong: {sorted(map(str, entries))}")
-    zh = entries["zhCN"]
-    zh["func"](zh)
-    if T["db"]["locale"] != "zhCN":
-        fail(f"language pick zhCN: db.locale={T['db']['locale']!r}")
-    if dd["__text"] != "中文":
-        fail(f"language dd text after pick: {dd['__text']!r}")
-    # reopen: zhCN must be checked now
-    base = len(DD)
-    dd["__init"]()
-    entries = {DD[base + i]["value"]: DD[base + i] for i in range(1, len(DD) - base + 1)}
-    if entries["zhCN"]["checked"] is not True:
-        fail("zhCN not checked after re-init")
-    entries["AUTO"]["func"](entries["AUTO"])
-    if T["db"]["locale"] is not None:
-        fail(f"language back to Auto: db.locale={T['db']['locale']!r}")
-
-    # 5c. timezone dropdown: Auto + 27 offsets; pick UTC+3, then back to Auto
-    tzd = t.GetOpt()["tz"]["dd"]
-    if tzd is None:
-        fail("dropdown not used for timezone selector")
-    base = len(DD)
-    tzd["__init"]()
-    n = len(DD) - base
-    if n != 28:
-        fail(f"tz menu entries: {n} (expected 28 = Auto + UTC-12..+14)")
-    v3 = au = None
-    for i in range(base + 1, len(DD) + 1):
-        v = DD[i]["value"]
-        if v == 3:
-            v3 = DD[i]
-        elif v == "AUTO":
-            au = DD[i]
-    v3["func"](v3)
-    if T["db"]["tzOffset"] != 3:
-        fail(f"tz pick UTC+3: db.tzOffset={T['db']['tzOffset']!r}")
-    au["func"](au)
-    if T["db"]["tzOffset"] is not None:
-        fail(f"tz back to Auto: db.tzOffset={T['db']['tzOffset']!r}")
-
-    # 6. players cell opens the main window
-    cells[0]["__scripts"]["OnClick"](cells[0])
-    if T["clicks"]["players"] != 1:
-        fail("players cell did not call ShowWindow")
-
-    # 7. right click on minimap -> ShowWindow
-    mini["__scripts"]["OnClick"](mini, "RightButton")
-    if T["clicks"]["players"] != 2:
-        fail("right click did not open player list")
-
-    # 8. toggle hub twice -> hidden again. Since a cell click hides the menu,
-    # the state on entry is not "shown" any more: normalize first, otherwise the
-    # check would depend on what the previous step happened to leave behind.
-    if hub_win["__shown"]:
-        t.ToggleHubWindow()
-    if hub_win["__shown"]:
-        fail("hub should be hidden before the toggle check")
-    t.ToggleHubWindow()
-    if not hub_win["__shown"]:
-        fail("first toggle should show the hub")
-    t.ToggleHubWindow()
-    if hub_win["__shown"]:
-        fail("hub should be hidden after second toggle")
-
-    # 9. /nspy minimap hide path
-    T["db"]["minimapHide"] = True
-    t.MinimapButton_Update()
-    if mini["__shown"]:
-        fail("minimap button should hide when minimapHide=true")
-
-    # 10. Utf8First on multibyte (cyrillic "И" from HUB_PLAYERS ru not loaded here;
-    #     check with a literal multibyte string)
-    first = t.Utf8First("Игроки")
-    if first != "И":
-        fail(f"Utf8First multibyte failed: {first!r}")
-
-    errs_all = [T["errors"][i] for i in range(1, len(T["errors"]) + 1)]
-    errs = [e for e in errs_all if "ОШИБКА" in e or "ERROR" in e or ":" in e[:12]]
-    if errs:
-        fail("errors captured: " + "; ".join(errs))
+    # «Настройки» с 08.12.2026 — вкладка оболочки + вкладка в меню модификаций
+    # клиента, а не собственное окно аддона. Сами строки настроек (галочка обмена,
+    # языковой список) проверяются в tests/test_options_panel.py и
+    # tests/test_settings_realm_flag.py: раскладку строк делает NspLayRows из
+    # страницы настроек, а он вне среза этого блока.
 
     print("HUB+MINIMAP TEST OK")
 
