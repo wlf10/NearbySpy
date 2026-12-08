@@ -136,8 +136,8 @@ BUILD(PAGE)
         # зазоры одинаковые, карточки не наезжают друг на друга
         self.assertGreaterEqual(xs[1], xs[0] + widths[0] + 6, "нет зазора между карточками")
 
-    def test_side_paddings_left_6_blocks_7_list_12(self):
-        """Поля страницы: слева 6, у блоков справа 7, у списка справа 12.
+    def test_side_paddings_left_6_blocks_7_list_24(self):
+        """Поля страницы: слева 6, у блоков справа 7, у списка справа 24.
 
         Разные правые поля — просьба владельца 08.12.2026: список читается как
         таблица, ему нужен воздух у полосы прокрутки, а верхним блокам — нет.
@@ -158,8 +158,8 @@ end
 """)
         self.assertEqual(float(lua.eval("SF.points[1][2]")), 6,
                          "левое поле списка не 6 px")
-        self.assertEqual(float(lua.eval("SF.points[2][2]")), -12,
-                         "правое поле списка не 12 px")
+        self.assertEqual(float(lua.eval("SF.points[2][2]")), -24,
+                         "правое поле списка не 24 px")
 
     def test_block_sits_at_the_top_of_the_page(self):
         """Верхнее поле — 7 px (владелец: «а сверху сколько? увеличь на 1px»)."""
@@ -205,9 +205,9 @@ end
         left = float(lua.eval("SF.points[1][2]"))
         right = float(lua.eval("SF.points[2][2]"))
         self.assertEqual(left, card_x, "левый отступ списка не как у карточек")
-        self.assertEqual(right, -12, "правый отступ списка не 12 px")
-        # ширина строки: страница минус левое поле 6, правое 12 и жёлоб 22
-        self.assertEqual(float(lua.eval("tactical.listW")), 876 - 6 - 12 - 22,
+        self.assertEqual(right, -24, "правый отступ списка не 24 px")
+        # ширина строки: страница минус левое поле 6, правое 24 и жёлоб 22
+        self.assertEqual(float(lua.eval("tactical.listW")), 876 - 6 - 24 - 22,
                          "строка не тянется по ширине страницы")
         # «Контакт» прижат к правому краю строки
         seen_x = float(lua.eval("tactical.seenX"))

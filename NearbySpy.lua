@@ -10381,7 +10381,7 @@ local function NspBuildPlayersContent(parent)
     local x0, topY, gap = 6, -7, 8
     -- Правые поля разные (владелец, 08.12.2026): у верхних блоков 7 px, у списка
     -- 12 px — список читается как таблица и ему нужен воздух у полосы прокрутки.
-    local xrBlocks, xrList = 7, 12
+    local xrBlocks, xrList = 7, 24
     local cardH = 74
     local totalW = math.max(360, pageW - x0 - xrBlocks)
     local cardW = math.floor((totalW - 2 * gap) / 3)
