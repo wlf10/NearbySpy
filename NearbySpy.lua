@@ -9178,16 +9178,30 @@ local TACTICAL_ROW_H = 36
 local TACTICAL_FRESH = 300
 local TacticalUpdate
 
+-- Панель-карточка: ровный фон и тонкий контур по всем четырём сторонам.
+-- Раньше слева висела акцентная полоса 2 px — владелец просил либо убрать её,
+-- либо сделать окантовку получше (08.12.2026: «слева полоса у блока»). Полоса
+-- спорила с содержимым и читалась как обрезанный край, поэтому вместо неё —
+-- контур 1 px: блок выглядит карточкой, а не «куском с полоской».
 local function TacticalPanel(parent)
     local panel = CreateFrame("Frame", nil, parent)
     local bg = panel:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
-    bg:SetColorTexture(0.075, 0.06, 0.04, 0.97)
-    local accent = panel:CreateTexture(nil, "BORDER")
-    accent:SetPoint("TOPLEFT")
-    accent:SetPoint("BOTTOMLEFT")
-    accent:SetWidth(2)
-    accent:SetColorTexture(0.55, 0.42, 0.18, 0.95)
+    bg:SetColorTexture(0.085, 0.07, 0.05, 0.97)
+    local edges = {
+        { "TOPLEFT", "TOPRIGHT", "SetHeight" },
+        { "BOTTOMLEFT", "BOTTOMRIGHT", "SetHeight" },
+        { "TOPLEFT", "BOTTOMLEFT", "SetWidth" },
+        { "TOPRIGHT", "BOTTOMRIGHT", "SetWidth" },
+    }
+    for i = 1, #edges do
+        local e = edges[i]
+        local line = panel:CreateTexture(nil, "BORDER")
+        line:SetPoint(e[1])
+        line:SetPoint(e[2])
+        line[e[3]](line, 1)
+        line:SetColorTexture(0.30, 0.24, 0.11, 0.95)
+    end
     return panel
 end
 
@@ -10100,6 +10114,12 @@ local function TacticalMetric(parent, x, y, width, height, label)
     card.label = NewText(card, 10, 0.62, 0.55, 0.4)
     card.label:SetPoint("TOPLEFT", 12, -9)
     card.label:SetText(label)
+    -- Тонкая линия под подписью: отделяет «шапку» карточки от числа.
+    card.rule = card:CreateTexture(nil, "ARTWORK")
+    card.rule:SetPoint("TOPLEFT", 10, -28)
+    card.rule:SetPoint("TOPRIGHT", -10, -28)
+    card.rule:SetHeight(1)
+    card.rule:SetColorTexture(0.24, 0.19, 0.10, 1)
     card.value = NewText(card, 22, 0.95, 0.92, 0.85)
     card.value:SetPoint("BOTTOMLEFT", 12, 9)
     card.detail = NewText(card, 10, 0.75, 0.6, 0.3)

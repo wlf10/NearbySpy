@@ -28,13 +28,16 @@ SRC = SOURCE.read_text(encoding="utf-8")
 
 
 def layout_block() -> str:
-    """TacticalMetric + NspBuildPlayersContent — настоящий код раскладки."""
+    """TacticalPanel + TacticalMetric + NspBuildPlayersContent — настоящий код."""
+    panel_start = SRC.index("local function TacticalPanel(parent)")
+    panel_end = SRC.index("\nend\n", panel_start) + len("\nend\n")
+    panel = SRC[panel_start:panel_end]
     start = SRC.index("local function TacticalMetric(parent, x, y, width, height, label)")
     end = SRC.index("local function NspBuildPlayersContent(parent)", start)
     metric = SRC[start:end]
     b_start = end
     b_end = SRC.index("\nend\n", b_start) + len("\nend\n")
-    return metric + SRC[b_start:b_end]
+    return panel + metric + SRC[b_start:b_end]
 
 
 PRELUDE = r"""
@@ -77,7 +80,12 @@ function framePool(kind)
     function f:SetTexture() end
     function f:SetScrollChild(child) self.scrollChild = child end
     function f:GetVerticalScroll() return 0 end
-    function f:CreateTexture() return framePool("Texture") end
+    function f:CreateTexture()
+        local t = framePool("Texture")
+        self.textures = self.textures or {}
+        self.textures[#self.textures + 1] = t
+        return t
+    end
     function f:Show() end
     function f:Hide() end
     MADE[#MADE + 1] = f
@@ -95,11 +103,7 @@ function TacticalFilter(parent, key, x)
     b:SetPoint("LEFT", parent, "LEFT", x, 0)
     tactical.filters[key] = b
 end
-function TacticalPanel(parent)
-    -- Без собственного SetPoint: тест читает ПЕРВУЮ точку карточки, а её ставит
-    -- TacticalMetric — иначе проверялась бы точка из мока.
-    return framePool("Frame")
-end
+
 """
 
 
@@ -151,6 +155,31 @@ BUILD(PAGE)
         self.assertAlmostEqual(card_bottom, -80, delta=1,
                                msg="низ карточек не там, где ожидает цепочка ниже")
         self.assertIsNotNone(g.tactical.chartLabel)
+
+
+    def test_cards_have_a_border_instead_of_a_left_stripe(self):
+        """Окантовка по кругу вместо акцентной полосы слева (08.12.2026)."""
+        lua, g = self.build(876, 817)
+        card = g.tactical.total
+        n = int(lua.eval("function(f) return #f.textures end")(card))
+        self.assertGreaterEqual(n, 5, f"у карточки нет окантовки: {n} текстур")
+        # сигнатура старой полосы — текстура шириной 2 px у левого края
+        for i in range(1, n + 1):
+            tex = lua.eval("function(f, i) return f.textures[i] end")(card, i)
+            w = tex.w
+            self.assertNotEqual(w, 2, "вернулась акцентная полоса 2 px слева")
+        # контур: четыре линии толщиной 1
+        thin = 0
+        for i in range(1, n + 1):
+            tex = lua.eval("function(f, i) return f.textures[i] end")(card, i)
+            if float(tex.w or 1) == 1:
+                thin += 1
+        self.assertGreaterEqual(thin, 3, f"контур нарисован не по всем сторонам: {thin}")
+
+    def test_card_has_a_rule_under_the_label(self):
+        lua, g = self.build(876, 817)
+        self.assertIsNotNone(lua.eval("tactical.total.rule"),
+                             "под подписью карточки нет разделителя")
 
     def test_narrow_page_keeps_cards_inside(self):
         lua, g = self.build(620, 600)
