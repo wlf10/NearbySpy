@@ -10755,8 +10755,14 @@ function NspBuildServerContent(parent, W, H, top, heading)
     ct:SetText(L("SVR_CLASSES"))
     local classRowH = math.max(14, math.min(24, math.floor((colH - 26) / 9) - 1))
     local classRowW = colW - 16
-    local classBarLeft = 74
-    local classBarW = math.max(40, classRowW - classBarLeft - 66)
+    -- 96, а не 74: подпись класса по-русски («Чернокнижник») занимает ~76 px,
+    -- при 74 она упиралась в полосу
+    local classBarLeft = 96
+    -- Ширина под число 86 px (а не 60): строка «36 284 (14%)» шире, и число
+    -- наезжало на полосу (замечание владельца 08.12.2026). Значение прижато к
+    -- правому краю строки, полоса заканчивается перед ним.
+    local classValueW = 86
+    local classBarW = math.max(40, classRowW - classBarLeft - classValueW - 6)
     svr.classRows = {}
     for i = 1, 9 do
         local row = CreateFrame("Frame", nil, classPanel)
@@ -10774,8 +10780,8 @@ function NspBuildServerContent(parent, W, H, top, heading)
             barBg:SetColorTexture(0.1, 0.08, 0.05, 1)
             row.bar = bar
             row.value = NewText(row, 9, 0.95, 0.93, 0.88)
-            row.value:SetPoint("LEFT", bar, "RIGHT", 4, 0)
-            row.value:SetWidth(60); row.value:SetJustifyH("LEFT")
+            row.value:SetPoint("RIGHT", -2, 0)
+            row.value:SetWidth(classValueW); row.value:SetJustifyH("RIGHT")
         else
             if bar and bar.Hide then bar:Hide() end
             local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", classBarLeft, 0)
@@ -10783,8 +10789,8 @@ function NspBuildServerContent(parent, W, H, top, heading)
             row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", classBarLeft, 0)
             row.fill:SetHeight(7); row.fill:SetWidth(1)
             row.barW = classBarW
-            row.value = NewText(row, 9); row.value:SetPoint("LEFT", classBarLeft + classBarW + 4, 0)
-            row.value:SetWidth(60)
+            row.value = NewText(row, 9); row.value:SetPoint("RIGHT", -2, 0)
+            row.value:SetWidth(classValueW); row.value:SetJustifyH("RIGHT")
         end
         svr.classRows[i] = row
     end
@@ -10799,7 +10805,9 @@ function NspBuildServerContent(parent, W, H, top, heading)
     svr.lvlStats:SetJustifyH("LEFT")
     local lvlRowW = colW - 16
     local lvlBarLeft = 52
-    local lvlBarW = math.max(40, lvlRowW - lvlBarLeft - 56)
+    -- «12 345  12%» — под число нужно 96 px, иначе оно налезало на полосу
+    local lvlValueW = 96
+    local lvlBarW = math.max(40, lvlRowW - lvlBarLeft - lvlValueW - 6)
     svr.lvlRows = {}
     local lvlTop = -46
     for i = 1, 6 do
@@ -10818,8 +10826,8 @@ function NspBuildServerContent(parent, W, H, top, heading)
             barBg:SetColorTexture(0.1, 0.08, 0.05, 1)
             row.bar = bar
             row.value = NewText(row, 9, 0.9, 0.86, 0.76)
-            row.value:SetPoint("LEFT", bar, "RIGHT", 4, 0)
-            row.value:SetWidth(52)
+            row.value:SetPoint("RIGHT", -2, 0)
+            row.value:SetWidth(lvlValueW); row.value:SetJustifyH("RIGHT")
         else
             if bar and bar.Hide then bar:Hide() end
             local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", lvlBarLeft, 0)
@@ -10827,8 +10835,8 @@ function NspBuildServerContent(parent, W, H, top, heading)
             row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", lvlBarLeft, 0)
             row.fill:SetHeight(7); row.fill:SetWidth(1)
             row.barW = lvlBarW
-            row.value = NewText(row, 9); row.value:SetPoint("LEFT", lvlBarLeft + lvlBarW + 4, 0)
-            row.value:SetWidth(52)
+            row.value = NewText(row, 9); row.value:SetPoint("RIGHT", -2, 0)
+            row.value:SetWidth(lvlValueW); row.value:SetJustifyH("RIGHT")
         end
         svr.lvlRows[i] = row
     end
@@ -10839,7 +10847,8 @@ function NspBuildServerContent(parent, W, H, top, heading)
     zt:SetText(L("SVR_ZONES"))
     local zoneRowW = panelW - 16
     local zoneBarLeft = 250
-    local zoneBarW = math.max(60, zoneRowW - zoneBarLeft - 70)
+    local zoneValueW = 78
+    local zoneBarW = math.max(60, zoneRowW - zoneBarLeft - zoneValueW - 6)
     svr.zoneRows = {}
     for i = 1, zoneRows do
         local row = CreateFrame("Frame", nil, zonePanel)
@@ -10857,8 +10866,8 @@ function NspBuildServerContent(parent, W, H, top, heading)
             barBg:SetColorTexture(0.1, 0.08, 0.05, 1)
             row.bar = bar
             row.value = NewText(row, 9, 0.9, 0.86, 0.76)
-            row.value:SetPoint("LEFT", bar, "RIGHT", 4, 0)
-            row.value:SetWidth(64)
+            row.value:SetPoint("RIGHT", -2, 0)
+            row.value:SetWidth(zoneValueW); row.value:SetJustifyH("RIGHT")
         else
             if bar and bar.Hide then bar:Hide() end
             local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", zoneBarLeft, 0)
@@ -10866,8 +10875,8 @@ function NspBuildServerContent(parent, W, H, top, heading)
             row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", zoneBarLeft, 0)
             row.fill:SetHeight(7); row.fill:SetWidth(1)
             row.barW = zoneBarW
-            row.value = NewText(row, 9); row.value:SetPoint("LEFT", zoneBarLeft + zoneBarW + 4, 0)
-            row.value:SetWidth(64)
+            row.value = NewText(row, 9); row.value:SetPoint("RIGHT", -2, 0)
+            row.value:SetWidth(zoneValueW); row.value:SetJustifyH("RIGHT")
         end
         svr.zoneRows[i] = row
     end

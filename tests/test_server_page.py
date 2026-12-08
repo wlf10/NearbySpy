@@ -294,6 +294,33 @@ NspBuildServerContent(ROOT, {W}, {H}, -8, true)
         self.assertEqual(len(svr.zoneRows), 10, "зон должно быть десять строк")
         self.assertIsNotNone(svr.localLine, "нет строки локальной базы")
 
+    def _no_overlap(self, rows, row_w):
+        """Число прижато к правому краю строки, полоса кончается перед ним."""
+        for i, row in enumerate(rows, start=1):
+            bar = getattr(row, "bar", None)
+            if bar is None:
+                continue
+            value = row.value
+            self.assertEqual(value.points[1][1], "RIGHT",
+                             f"строка {i}: число не прижато к правому краю")
+            left = float(bar.points[1][2])
+            width = float(bar.w)
+            value_w = float(value.w)
+            self.assertLessEqual(left + width, row_w - value_w - 2,
+                                 f"строка {i}: полоса налезает на число")
+
+    def test_numbers_do_not_overlap_bars_in_classes(self):
+        _, svr = self.build(876, 809)
+        self._no_overlap([svr.classRows[i] for i in range(1, 10)], 402)
+
+    def test_numbers_do_not_overlap_bars_in_levels(self):
+        _, svr = self.build(876, 809)
+        self._no_overlap([svr.lvlRows[i] for i in range(1, 7)], 402)
+
+    def test_numbers_do_not_overlap_bars_in_zones(self):
+        _, svr = self.build(876, 809)
+        self._no_overlap([svr.zoneRows[i] for i in range(1, 11)], 828)
+
 
 FILL_PRELUDE = r"""
 -- тексты с ПЛЕЙСХОЛДЕРАМИ: проверяем не «какая строка подставилась», а числа
