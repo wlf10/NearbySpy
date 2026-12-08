@@ -163,8 +163,11 @@ class FavContentGeometryTests(unittest.TestCase):
         row = lua.eval("favRows.players[1]")
         self.assertIsNotNone(row.icon, "у строки игрока нет иконки класса")
         self.assertIsNotNone(row.crest, "у строки игрока нет герба фракции")
-        self.assertEqual(float(row.icon.w), 18, "иконка класса не того размера")
-        self.assertEqual(float(row.crest.w), 12, "герб не того размера")
+        self.assertEqual(float(row.icon.w), 22, "иконка класса не того размера")
+        self.assertEqual(float(row.crest.w), 14, "герб не того размера")
+        self.assertEqual(str(row.label.style), "large",
+                         "имя игрока не крупным шрифтом")
+        self.assertEqual(float(row.h), 26, "строка игрока осталась мелкой")
         # имя сдвинуто вправо, чтобы иконки не наезжали на текст
         point = row.label.points[1]   # {"LEFT", x, y}
         self.assertGreaterEqual(float(point[2]), 30,
@@ -325,6 +328,21 @@ class FavWiringTests(unittest.TestCase):
         block = CARD_SRC[start:start + 400]
         self.assertIn("FavPageShown", block,
                       "перерисовка избранного не видит страницу оболочки")
+
+
+    def test_item_tooltip_follows_the_cursor(self):
+        """Подсказка предмета в избранном идёт за курсором, а не к боку окна."""
+        start = CARD_SRC.index('function CARD.ShowItemTooltip')
+        block = CARD_SRC[start:start + 700]
+        self.assertIn("anchorMode", block,
+                      "у ShowItemTooltip нет режима привязки — подсказка снова уедет к окну")
+        self.assertIn('anchorMode or "ANCHOR_RIGHT"', block,
+                      "режим по умолчанию для слотов карточки потерян")
+        # строка предмета в избранном просит именно курсор
+        row_call = CARD_SRC[CARD_SRC.index("btn:SetScript(\"OnEnter\""):
+                            CARD_SRC.index("btn:SetScript(\"OnEnter\"") + 400]
+        self.assertIn("ANCHOR_CURSOR", row_call,
+                      "строка предмета показывает подсказку не по курсору")
 
     def test_favourites_window_code_is_gone(self):
         """Этап 7: своего окна избранного в коде больше нет."""

@@ -473,11 +473,15 @@ end
 -- с игрой), а НИЖЕ наши строки: откуда берётся и что делает клик.
 -- `GameTooltip:SetItemByID` в этом клиенте есть (используется Mastercraft,
 -- Auctionator — 24 вызова), поэтому характеристики не выдумываются.
-function CARD.ShowItemTooltip(anchorFrame, db, id, retry)
+function CARD.ShowItemTooltip(anchorFrame, db, id, retry, anchorMode)
     if not GameTooltip or not anchorFrame then return end
     id = tonumber(id)
     if not id then return end
-    GameTooltip:SetOwner(anchorFrame, "ANCHOR_RIGHT")
+    -- anchorMode: в списке избранного подсказка идёт ЗА КУРСОРОМ (08.12.2026:
+    -- «показывать рядом с иконкой или рядом с мышкой, сейчас сбоку у окна»).
+    -- Для слотов карточки остаётся ANCHOR_RIGHT — там подсказка должна стоять
+    -- рядом с ячейкой, а не бегать за мышью.
+    GameTooltip:SetOwner(anchorFrame, anchorMode or "ANCHOR_RIGHT")
     local native = false
     if GameTooltip.SetItemByID then
         native = pcall(GameTooltip.SetItemByID, GameTooltip, id) and true or false
@@ -508,7 +512,7 @@ function CARD.ShowItemTooltip(anchorFrame, db, id, retry)
                 if not GameTooltip.IsShown or not GameTooltip:IsShown() then return end
                 local ok, owner = pcall(GameTooltip.GetOwner, GameTooltip)
                 if ok and owner == anchorFrame then
-                    CARD.ShowItemTooltip(anchorFrame, db, id, true)
+                    CARD.ShowItemTooltip(anchorFrame, db, id, true, anchorMode)
                 end
             end)
         end
@@ -656,7 +660,9 @@ local function Build()
         st:Hide()
         btn.star = st
         btn:SetScript("OnEnter", function(self)
-            if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID) end
+            if self.itemID then
+                CARD.ShowItemTooltip(self, DB(), self.itemID, nil, "ANCHOR_CURSOR")
+            end
         end)
         btn:SetScript("OnLeave", function()
             if GameTooltip then GameTooltip:Hide() end
@@ -954,8 +960,8 @@ end
 -- предметов — крупная иконка и крупный шрифт (30). Раньше обе колонки жили на
 -- 22 px, и предметы читались как мелкая сноска (замечание владельца 08.12.2026).
 local favMeta = { width = W, playersMax = FAV_LIST_MAX, itemsMax = FAV_LIST_MAX,
-    step = 24, itemStep = 30, playerRowH = 22, itemRowH = 28,
-    playerIcon = 18, itemIcon = 26 }
+    step = 28, itemStep = 30, playerRowH = 26, itemRowH = 28,
+    playerIcon = 22, itemIcon = 26, crestW = 14, crestH = 16 }
 
 function CARD.BuildFavContent(parent, width, height, top, minRows)
     if type(parent) ~= "table" then return end
@@ -1010,12 +1016,14 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
         btn.icon:SetPoint("LEFT", 0, 0)
         btn.icon:Hide()
         btn.crest = btn:CreateTexture(nil, "ARTWORK")
-        btn.crest:SetSize(12, 14)
+        btn.crest:SetSize(favMeta.crestW, favMeta.crestH)
         btn.crest:SetPoint("LEFT", iconW + 4, 0)
         btn.crest:Hide()
-        btn.label = NewLine(btn, "normal", 0.92, 0.88, 0.78)
-        btn.label:SetPoint("LEFT", iconW + 22, 0)
-        btn.label:SetWidth(w - 46 - iconW - 22 - 28)   -- место под иконки и крестик
+        -- Имя крупным шрифтом (08.12.2026: «список избранных игроков крупнее»):
+        -- normal на 26 px строке читался как мелкая сноска.
+        btn.label = NewLine(btn, "large", 0.94, 0.9, 0.8)
+        btn.label:SetPoint("LEFT", iconW + favMeta.crestW + 8, 0)
+        btn.label:SetWidth(w - 46 - iconW - favMeta.crestW - 8 - 30)
         btn:SetScript("OnClick", function(self)
             if not self.rec then return end
             CARD.Open(self.rec)
@@ -1081,7 +1089,7 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
         -- крестик справа (08.12.2026).
         btn:SetScript("OnClick", function(self)
             if self.itemID and CARD.ShowItemTooltip then
-                CARD.ShowItemTooltip(self, DB(), self.itemID)
+                CARD.ShowItemTooltip(self, DB(), self.itemID, nil, "ANCHOR_CURSOR")
             end
         end)
         local del = CreateFrame("Button", nil, btn)
