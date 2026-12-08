@@ -10374,10 +10374,17 @@ local function NspBuildPlayersContent(parent)
     -- Ширины считаются от родителя (страница ~876 px), а не вписаны числами:
     -- иначе на новой странице карточки занимали 684 px и стояли с отступом.
     local pageW = (parent.GetWidth and parent:GetWidth()) or NSP_CONST.WIN_W
-    local x0, topY, gap = 16, -6, 8
+    -- Поля 8 px, а не 16 (замечание владельца 08.12.2026: «отступы всё ещё
+    -- большие, можно сказать в два раза»). Одно число задаёт рамку всей
+    -- страницы: карточки, график, классы, тулбар, шапка и список берут его же,
+    -- поэтому поля не могут разъехаться между блоками.
+    local x0, topY, gap = 8, -6, 8
     local cardH = 74
     local totalW = math.max(360, pageW - 2 * x0)
     local cardW = math.floor((totalW - 2 * gap) / 3)
+    -- Остаток от деления на три отдаём третьей карточке, иначе ряд кончается на
+    -- 1-2 px раньше правого поля, и это видно как неровный край (08.12.2026).
+    local cardLastW = totalW - 2 * (cardW + gap)
     -- Ширина всей нижней части — ровно как у верхних карточек (замечание
     -- владельца 08.12.2026: «уменьшить отступы слева и справа, чтобы было как
     -- сверху»). Раньше строки были 812 при тулбаре 848 и правом отступе 32:
@@ -10391,7 +10398,7 @@ local function NspBuildPlayersContent(parent)
     tactical.seenX = tactical.listW - NSP_CONST.COL_SEEN_W - 8
     tactical.total = TacticalMetric(parent, x0, topY, cardW, cardH, L("UI_DETECTED"))
     tactical.fresh = TacticalMetric(parent, x0 + cardW + gap, topY, cardW, cardH, L("UI_ACTIVE5"))
-    tactical.factions = TacticalMetric(parent, x0 + 2 * (cardW + gap), topY, cardW, cardH,
+    tactical.factions = TacticalMetric(parent, x0 + 2 * (cardW + gap), topY, cardLastW, cardH,
         L("UI_FACTIONS"))
     ApplyFont(tactical.factions.value, 12)
     tactical.topY, tactical.cardH = topY, cardH
@@ -10403,7 +10410,7 @@ local function NspBuildPlayersContent(parent)
     -- ширину третьей и начинается там же, где карточка «Фракции».
     local chartW = cardW * 2 + gap
     local classesX = x0 + 2 * (cardW + gap)
-    local classesW = cardW
+    local classesW = cardLastW
     tactical.chartW, tactical.classesW, tactical.classesX = chartW, classesW, classesX
     local chart = TacticalPanel(parent)
     chart:SetPoint("TOPLEFT", x0, chartTop); chart:SetSize(chartW, 100)
@@ -10594,9 +10601,9 @@ local function NspBuildPlayersContent(parent)
         content:SetScript("OnMouseWheel", wheel)
     end)
 
-    tactical.status = NewText(parent, 9, 0.55, 0.5, 0.4); tactical.status:SetPoint("BOTTOMLEFT", 17, 20)
+    tactical.status = NewText(parent, 9, 0.55, 0.5, 0.4); tactical.status:SetPoint("BOTTOMLEFT", x0 + 1, 20)
     local hint = NewText(parent, 9, 0.4, 0.36, 0.28)
-    hint:SetPoint("BOTTOMLEFT", 17, 7)
+    hint:SetPoint("BOTTOMLEFT", x0 + 1, 7)
     hint:SetText(L("WIN_HINT"))
 end
 

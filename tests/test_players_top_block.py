@@ -124,7 +124,10 @@ BUILD(PAGE)
         lua, g = self.build(876, 817)
         widths = [float(lua.eval(f"tactical.{k}.w")) for k in ("total", "fresh", "factions")]
         xs = [float(lua.eval(f"tactical.{k}.points[1][2]")) for k in ("total", "fresh", "factions")]
-        self.assertEqual(len(set(widths)), 1, f"карточки разной ширины: {widths}")
+        # остаток от деления на три отдаётся третьей карточке, иначе ряд кончается
+        # на 1-2 px раньше правого поля
+        self.assertLessEqual(max(widths) - min(widths), 2,
+                             f"карточки заметно разной ширины: {widths}")
         left = xs[0]
         right = xs[-1] + widths[-1]
         self.assertLessEqual(left, 16.5, f"блок не прижат к левому полю: {left}")
@@ -132,6 +135,17 @@ BUILD(PAGE)
                                 f"блок не растянут до правого поля: {right} из 876")
         # зазоры одинаковые, карточки не наезжают друг на друга
         self.assertGreaterEqual(xs[1], xs[0] + widths[0] + 6, "нет зазора между карточками")
+
+    def test_side_padding_is_eight(self):
+        """Поля страницы — 8 px (владелец: «отступы всё ещё большие, вдвое»)."""
+        lua, g = self.build(876, 817)
+        width = float(lua.eval("tactical.total.w"))
+        xs = [float(lua.eval(f"tactical.{k}.points[1][2]"))
+              for k in ("total", "fresh", "factions")]
+        last_w = float(lua.eval("tactical.factions.w"))
+        self.assertEqual(xs[0], 8, f"левое поле не 8 px: {xs[0]}")
+        self.assertEqual(xs[-1] + last_w, 876 - 8,
+                         "правый край карточек не на поле 8 px")
 
     def test_block_sits_at_the_top_of_the_page(self):
         lua, g = self.build(876, 817)
@@ -243,12 +257,14 @@ end
     def test_second_row_does_not_overlap(self):
         """График и классы не налезают друг на друга."""
         lua, g = self.build(876, 817)
-        chart_right = 16 + float(lua.eval("tactical.chartW"))
+        # поле берём у карточек, а не литералом: оно одно на всю страницу
+        card_x = float(lua.eval("tactical.total.points[1][2]"))
+        chart_right = card_x + float(lua.eval("tactical.chartW"))
         classes_x = float(lua.eval("tactical.classesX"))
         self.assertGreaterEqual(classes_x, chart_right,
                                 "панель классов налезает на график")
         right = classes_x + float(lua.eval("tactical.classesW"))
-        self.assertLessEqual(right, 876 - 12,
+        self.assertLessEqual(right, 876 - card_x,
                              f"второй ряд выходит за правое поле: {right}")
 
     def test_narrow_page_keeps_cards_inside(self):
