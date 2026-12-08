@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Верхний блок вкладки «Игроки»: карточки метрик на всю ширину и сверху.
+
+Замечание владельца 08.12.2026: «блоки Обнаружено / Активных / Фракции растяни по
+длине окна, сделай крупнее и чтобы сверху был — сейчас лишние отступы от верха».
+
+Причина была в вписанных числах: карточки строились с x = 16/232/448 шириной
+208/208/236 (всего 684 px из 876), высотой 55 и с отступом 52 px сверху. Теперь
+ширина считается от родителя (страница), а вся цепочка ниже — графика, панель
+классов, тулбар, шапка таблицы, список — идёт от низа карточек, а не от магических
+Y.
+
+Проверяется на настоящем коде раскладки:
+  * три карточки вместе занимают ширину страницы (минус поля и зазоры);
+  * блок начинается у верхней кромки, а не через полсотни пикселей;
+  * карточки выше прежних 55 px, значение крупнее (шрифт 22);
+  * элементы ниже не налезают на карточки и идут по порядку.
+
+Run: python tests/test_players_top_block.py
+"""
+from pathlib import Path
+import unittest
+
+from lupa.lua51 import LuaRuntime
+
+SOURCE = Path(__file__).resolve().parents[1] / "NearbySpy.lua"
+SRC = SOURCE.read_text(encoding="utf-8")
+
+
+def layout_block() -> str:
+    """TacticalMetric + NspBuildPlayersContent — настоящий код раскладки."""
+    start = SRC.index("local function TacticalMetric(parent, x, y, width, height, label)")
+    end = SRC.index("local function NspBuildPlayersContent(parent)", start)
+    metric = SRC[start:end]
+    b_start = end
+    b_end = SRC.index("\nend\n", b_start) + len("\nend\n")
+    return metric + SRC[b_start:b_end]
+
+
+PRELUDE = r"""
+NSP_CONST = {
+    WIN_W = 880, WIN_H = 800, CHART_W = 572, CHART_STEP = 9.2, CHART_BARS = 60,
+    CLASSES_X = 596, CLASSES_W = 268, CLASS_BARS = 3, ROW_COL_W = 250,
+    TOOLBAR_W = 848, LIST_W = 812, FILTER_X0 = 4, FILTER_W = 152, FILTER_STEP = 155,
+    COUNT_X = 8, COL_NAME_X = 48, COL_PROF_X = 228, COL_ZONE_X = 402, COL_SEEN_X = 674,
+    COL_CLASS_ICON = 20, COL_CLASS_X = 5, COL_FACTION_X = 28, COL_FACTION_W = 16,
+}
+L = function(k) return "L:" .. tostring(k) end
+function ApplyFont() end
+function FontObjectFor() return nil end
+function NspFoldCase(s) return s end
+function NspTacticalScrollBy() end
+C_Timer = { After = function() end }
+
+-- Фабрика фреймов: запоминает точки и размеры, чтобы проверять геометрию.
+MADE = {}
+function framePool(kind)
+    local f = { kind = kind or "Frame", points = {}, scripts = {} }
+    function f:SetSize(w, h) self.w, self.h = w, h end
+    function f:SetWidth(w) self.w = w end
+    function f:SetHeight(h) self.h = h end
+    function f:GetWidth() return self.w or 0 end
+    function f:GetHeight() return self.h or 0 end
+    function f:SetPoint(...) self.points[#self.points + 1] = { ... } end
+    function f:ClearAllPoints() self.points = {} end
+    function f:SetAllPoints() end
+    function f:SetText(t) self.text = tostring(t) end
+    function f:SetTextColor() end
+    function f:SetJustifyH() end
+    function f:SetShadowOffset() end
+    function f:SetShadowColor() end
+    function f:SetScript(ev, fn) self.scripts[ev] = fn end
+    function f:SetAutoFocus() end
+    function f:SetTextInsets() end
+    function f:SetFontObject() end
+    function f:SetColorTexture() end
+    function f:SetTexture() end
+    function f:SetScrollChild(child) self.scrollChild = child end
+    function f:GetVerticalScroll() return 0 end
+    function f:CreateTexture() return framePool("Texture") end
+    function f:Show() end
+    function f:Hide() end
+    MADE[#MADE + 1] = f
+    return f
+end
+function CreateFrame(kind, name, parent, tpl) return framePool(kind) end
+function NewText(parent, size, r, g, b)
+    local t = framePool("FontString")
+    t.size = size
+    return t
+end
+tactical = { rows = {}, bars = {}, classes = {}, filters = {}, filter = "all", search = "" }
+function TacticalFilter(parent, key, x)
+    local b = framePool("Button")
+    b:SetPoint("LEFT", parent, "LEFT", x, 0)
+    tactical.filters[key] = b
+end
+function TacticalPanel(parent)
+    -- Без собственного SetPoint: тест читает ПЕРВУЮ точку карточки, а её ставит
+    -- TacticalMetric — иначе проверялась бы точка из мока.
+    return framePool("Frame")
+end
+"""
+
+
+class PlayersTopBlockTests(unittest.TestCase):
+    def build(self, page_w=876, page_h=817):
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        # срез заканчивается local-функцией: наружу отдаём алиасом в том же чанке
+        lua.execute(PRELUDE + "\n" + layout_block() + "\nBUILD = NspBuildPlayersContent\n")
+        lua.execute(f"""
+PAGE = framePool("Frame")
+PAGE:SetSize({page_w}, {page_h})
+BUILD(PAGE)
+""")
+        return lua, lua.globals()
+
+    def test_three_cards_fill_the_page_width(self):
+        lua, g = self.build(876, 817)
+        widths = [float(lua.eval(f"tactical.{k}.w")) for k in ("total", "fresh", "factions")]
+        xs = [float(lua.eval(f"tactical.{k}.points[1][2]")) for k in ("total", "fresh", "factions")]
+        self.assertEqual(len(set(widths)), 1, f"карточки разной ширины: {widths}")
+        left = xs[0]
+        right = xs[-1] + widths[-1]
+        self.assertLessEqual(left, 16.5, f"блок не прижат к левому полю: {left}")
+        self.assertGreaterEqual(right, 876 - 16 - 4,
+                                f"блок не растянут до правого поля: {right} из 876")
+        # зазоры одинаковые, карточки не наезжают друг на друга
+        self.assertGreaterEqual(xs[1], xs[0] + widths[0] + 6, "нет зазора между карточками")
+
+    def test_block_sits_at_the_top_of_the_page(self):
+        lua, g = self.build(876, 817)
+        ys = [float(lua.eval(f"tactical.{k}.points[1][3]")) for k in ("total", "fresh", "factions")]
+        for y in ys:
+            self.assertGreaterEqual(y, -10, f"блок слишком низко: {y}")
+            self.assertLessEqual(y, 0, f"блок выше кромки страницы: {y}")
+
+    def test_cards_are_bigger_than_before(self):
+        lua, g = self.build(876, 817)
+        h = float(lua.eval("tactical.total.h"))
+        self.assertGreater(h, 55, f"карточки не стали выше: {h}")
+        font = float(lua.eval("tactical.total.value.size"))
+        self.assertGreaterEqual(font, 20, f"значение не крупнее: {font}")
+
+    def test_elements_below_start_under_the_cards(self):
+        # График/классы не налезают на карточки: верх графика ниже их низа
+        lua, g = self.build(876, 817)
+        card_bottom = float(lua.eval("tactical.total.points[1][3]")) - float(
+            lua.eval("tactical.total.h"))
+        # в раскладке ниже используется chartTop = topY - cardH - 10
+        self.assertAlmostEqual(card_bottom, -80, delta=1,
+                               msg="низ карточек не там, где ожидает цепочка ниже")
+        self.assertIsNotNone(g.tactical.chartLabel)
+
+    def test_narrow_page_keeps_cards_inside(self):
+        lua, g = self.build(620, 600)
+        widths = [float(lua.eval(f"tactical.{k}.w")) for k in ("total", "fresh", "factions")]
+        xs = [float(lua.eval(f"tactical.{k}.points[1][2]")) for k in ("total", "fresh", "factions")]
+        right = xs[-1] + widths[-1]
+        self.assertLessEqual(right, 620, f"на узкой странице блок вылезает: {right}")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10089,17 +10089,21 @@ end
 -- Разрезы по мирам, классам и уровням делает сайт, где есть вся база; окно
 -- показывает только список последних встреч.
 
-local function TacticalMetric(parent, x, width, label)
+-- Карточка метрики. Геометрия и шрифты — ПАРАМЕТРЫ (08.12.2026: «растяни по
+-- длине окна, сделай крупнее и чтобы сверху был»): раньше внутри были вписаны
+-- -52 и 55, из-за чего три карточки занимали 684 px из 876 и висели в середине
+-- с пустым отступом сверху.
+local function TacticalMetric(parent, x, y, width, height, label)
     local card = TacticalPanel(parent)
-    card:SetPoint("TOPLEFT", x, -52)
-    card:SetSize(width, 55)
-    card.label = NewText(card, 9, 0.62, 0.55, 0.4)
-    card.label:SetPoint("TOPLEFT", 10, -7)
+    card:SetPoint("TOPLEFT", x, y)
+    card:SetSize(width, height)
+    card.label = NewText(card, 10, 0.62, 0.55, 0.4)
+    card.label:SetPoint("TOPLEFT", 12, -9)
     card.label:SetText(label)
-    card.value = NewText(card, 17, 0.95, 0.92, 0.85)
-    card.value:SetPoint("BOTTOMLEFT", 10, 8)
-    card.detail = NewText(card, 9, 0.75, 0.6, 0.3)
-    card.detail:SetPoint("BOTTOMRIGHT", -9, 9)
+    card.value = NewText(card, 22, 0.95, 0.92, 0.85)
+    card.value:SetPoint("BOTTOMLEFT", 12, 9)
+    card.detail = NewText(card, 10, 0.75, 0.6, 0.3)
+    card.detail:SetPoint("BOTTOMRIGHT", -11, 11)
     return card
 end
 
@@ -10283,13 +10287,25 @@ function NspRequestRepaint()
 end
 
 local function NspBuildPlayersContent(parent)
-    tactical.total = TacticalMetric(parent, 16, 208, L("UI_DETECTED"))
-    tactical.fresh = TacticalMetric(parent, 232, 208, L("UI_ACTIVE5"))
-    tactical.factions = TacticalMetric(parent, 448, 236, L("UI_FACTIONS"))
-    ApplyFont(tactical.factions.value, 11)
+    -- Верхний блок: три карточки на всю ширину страницы, с самого верха.
+    -- Ширины считаются от родителя (страница ~876 px), а не вписаны числами:
+    -- иначе на новой странице карточки занимали 684 px и стояли с отступом.
+    local pageW = (parent.GetWidth and parent:GetWidth()) or NSP_CONST.WIN_W
+    local x0, topY, gap = 16, -6, 8
+    local cardH = 74
+    local totalW = math.max(360, pageW - 2 * x0)
+    local cardW = math.floor((totalW - 2 * gap) / 3)
+    tactical.total = TacticalMetric(parent, x0, topY, cardW, cardH, L("UI_DETECTED"))
+    tactical.fresh = TacticalMetric(parent, x0 + cardW + gap, topY, cardW, cardH, L("UI_ACTIVE5"))
+    tactical.factions = TacticalMetric(parent, x0 + 2 * (cardW + gap), topY, cardW, cardH,
+        L("UI_FACTIONS"))
+    ApplyFont(tactical.factions.value, 12)
+    tactical.topY, tactical.cardH = topY, cardH
 
+    -- ниже — цепочка от низа карточек: график, классы, тулбар, шапка, список
+    local chartTop = topY - cardH - 10
     local chart = TacticalPanel(parent)
-    chart:SetPoint("TOPLEFT", 16, -116); chart:SetSize(NSP_CONST.CHART_W, 100)
+    chart:SetPoint("TOPLEFT", x0, chartTop); chart:SetSize(NSP_CONST.CHART_W, 100)
     tactical.chartLabel = NewText(chart, 9, 0.62, 0.55, 0.42)
     tactical.chartLabel:SetPoint("TOPLEFT", 9, -7)
     for level = 1, 60 do
@@ -10306,7 +10322,7 @@ local function NspBuildPlayersContent(parent)
     axis:SetSize(NSP_CONST.CHART_W - 21, 1); axis:SetColorTexture(0.3, 0.24, 0.12, 1)
 
     local classes = TacticalPanel(parent)
-    classes:SetPoint("TOPLEFT", NSP_CONST.CLASSES_X, -116)
+    classes:SetPoint("TOPLEFT", NSP_CONST.CLASSES_X, chartTop)
     classes:SetSize(NSP_CONST.CLASSES_W, 100)
     local classTitle = NewText(classes, 9, 0.62, 0.55, 0.42)
     classTitle:SetPoint("TOPLEFT", 9, -7); classTitle:SetText(L("UI_CLASSES"))
@@ -10352,7 +10368,8 @@ local function NspBuildPlayersContent(parent)
     end
 
     local toolbar = TacticalPanel(parent)
-    toolbar:SetPoint("TOPLEFT", 16, -224); toolbar:SetSize(NSP_CONST.TOOLBAR_W, 31)
+    local toolbarTop = chartTop - 112
+    toolbar:SetPoint("TOPLEFT", x0, toolbarTop); toolbar:SetSize(NSP_CONST.TOOLBAR_W, 31)
     -- Четыре таба одной строкой. Позиции считаются из констант, а не вписаны
     -- числами: при смене ширины окна или подписи достаточно поправить
     -- FILTER_X0 / FILTER_W / FILTER_STEP, и ряд остаётся ровным.
@@ -10443,7 +10460,8 @@ local function NspBuildPlayersContent(parent)
     -- по вертикали — таблица, заголовок и скролл подняты на столько же, иначе
     -- осталась бы пустая полоса.
     local tableHeader = CreateFrame("Frame", nil, parent)
-    tableHeader:SetPoint("TOPLEFT", 16, -256); tableHeader:SetSize(NSP_CONST.TOOLBAR_W, 24)
+    local headerTop = toolbarTop - 33
+    tableHeader:SetPoint("TOPLEFT", x0, headerTop); tableHeader:SetSize(NSP_CONST.TOOLBAR_W, 24)
     local thBg = tableHeader:CreateTexture(nil, "BACKGROUND"); thBg:SetAllPoints(); thBg:SetColorTexture(0.07, 0.055, 0.035, 1)
     -- Заголовки берут X из тех же констант, что и строки: при смене ширины
     -- окна они не могут разъехаться с данными.
@@ -10454,7 +10472,7 @@ local function NspBuildPlayersContent(parent)
 
     local okSf, sf = pcall(CreateFrame, "ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
     if not okSf or not sf then sf = CreateFrame("ScrollFrame", nil, parent) end
-    sf:SetPoint("TOPLEFT", 16, -280); sf:SetPoint("BOTTOMRIGHT", -32, 43)
+    sf:SetPoint("TOPLEFT", x0, headerTop - 24); sf:SetPoint("BOTTOMRIGHT", -32, 43)
     local content = CreateFrame("Frame", nil, sf)
     content:SetSize(NSP_CONST.LIST_W, 1)
     sf:SetScrollChild(content)
@@ -10974,8 +10992,9 @@ NSPSHELL = { tabs = {}, pages = {}, current = nil, nativePlayers = true,
     -- геометрия: ширина сайдбара и шаг вкладок (поля таблицы, а не local —
     -- главный чанк стоит на пределе 200 локалов)
     W = 168, TAB_H = 38, TAB_GAP = 50, TAB_TOP = 22,
-    -- отступ содержимого от полосы заголовка (08.12.2026: «всё прижато вверх»)
-    PAD_TOP = 34, PAD_LEFT = 12 }
+    -- отступ содержимого от полосы заголовка: 24 — это высота полосы (26) без
+    -- лишнего зазора. Было 34, и владелец видел «лишние отступы от верха».
+    PAD_TOP = 24, PAD_LEFT = 12 }
 
 -- Единое оформление оболочки СВОИМИ текстурами.
 --
