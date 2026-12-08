@@ -136,8 +136,8 @@ BUILD(PAGE)
         # зазоры одинаковые, карточки не наезжают друг на друга
         self.assertGreaterEqual(xs[1], xs[0] + widths[0] + 6, "нет зазора между карточками")
 
-    def test_side_paddings_left_8_blocks_7_list_12(self):
-        """Поля страницы: слева 8, у блоков справа 7, у списка справа 12.
+    def test_side_paddings_left_6_blocks_7_list_12(self):
+        """Поля страницы: слева 6, у блоков справа 7, у списка справа 12.
 
         Разные правые поля — просьба владельца 08.12.2026: список читается как
         таблица, ему нужен воздух у полосы прокрутки, а верхним блокам — нет.
@@ -146,7 +146,7 @@ BUILD(PAGE)
         xs = [float(lua.eval(f"tactical.{k}.points[1][2]"))
               for k in ("total", "fresh", "factions")]
         last_w = float(lua.eval("tactical.factions.w"))
-        self.assertEqual(xs[0], 8, f"левое поле не 8 px: {xs[0]}")
+        self.assertEqual(xs[0], 6, f"левое поле не 6 px: {xs[0]}")
         self.assertEqual(xs[-1] + last_w, 876 - 7,
                          "правый край карточек не на поле 7 px")
         lua.execute("""
@@ -156,8 +156,8 @@ for i = 1, #MADE do
     if f.kind == "ScrollFrame" then SF = f end
 end
 """)
-        self.assertEqual(float(lua.eval("SF.points[1][2]")), 8,
-                         "левое поле списка не 8 px")
+        self.assertEqual(float(lua.eval("SF.points[1][2]")), 6,
+                         "левое поле списка не 6 px")
         self.assertEqual(float(lua.eval("SF.points[2][2]")), -12,
                          "правое поле списка не 12 px")
 
@@ -206,8 +206,8 @@ end
         right = float(lua.eval("SF.points[2][2]"))
         self.assertEqual(left, card_x, "левый отступ списка не как у карточек")
         self.assertEqual(right, -12, "правый отступ списка не 12 px")
-        # ширина строки: страница минус левое поле 8, правое 12 и жёлоб 22
-        self.assertEqual(float(lua.eval("tactical.listW")), 876 - 8 - 12 - 22,
+        # ширина строки: страница минус левое поле 6, правое 12 и жёлоб 22
+        self.assertEqual(float(lua.eval("tactical.listW")), 876 - 6 - 12 - 22,
                          "строка не тянется по ширине страницы")
         # «Контакт» прижат к правому краю строки
         seen_x = float(lua.eval("tactical.seenX"))
