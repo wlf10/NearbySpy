@@ -46,6 +46,7 @@ NSP_CONST = {
     CLASSES_X = 596, CLASSES_W = 268, CLASS_BARS = 3, ROW_COL_W = 250,
     TOOLBAR_W = 848, LIST_W = 812, FILTER_X0 = 4, FILTER_W = 152, FILTER_STEP = 155,
     COUNT_X = 8, COL_NAME_X = 48, COL_PROF_X = 228, COL_ZONE_X = 402, COL_SEEN_X = 674,
+    COL_SEEN_W = 132, COL_ZONE_W = 268,
     COL_CLASS_ICON = 20, COL_CLASS_X = 5, COL_FACTION_X = 28, COL_FACTION_W = 16,
 }
 L = function(k) return "L:" .. tostring(k) end
@@ -156,6 +157,34 @@ BUILD(PAGE)
                                msg="низ карточек не там, где ожидает цепочка ниже")
         self.assertIsNotNone(g.tactical.chartLabel)
 
+
+    def test_the_list_matches_the_cards_side_insets(self):
+        """Список стоит по тем же полям, что верхние карточки (08.12.2026).
+
+        Было: строки 812 px, тулбар 848, правый отступ у списка 32 — список
+        выглядел уже карточек и с дыркой справа.
+        """
+        lua, g = self.build(876, 817)
+        lua.execute("""
+SF = nil
+for i = 1, #MADE do
+    local f = MADE[i]
+    if f.kind == "ScrollFrame" then SF = f end
+end
+""")
+        self.assertIsNotNone(g.SF, "список не построен")
+        card_x = float(lua.eval("tactical.total.points[1][2]"))
+        left = float(lua.eval("SF.points[1][2]"))
+        right = float(lua.eval("SF.points[2][2]"))
+        self.assertEqual(left, card_x, "левый отступ списка не как у карточек")
+        self.assertEqual(right, -card_x, "правый отступ списка не как у карточек")
+        # ширина строки: страница минус два поля минус жёлоб полосы прокрутки
+        self.assertEqual(float(lua.eval("tactical.listW")), 876 - 2 * card_x - 22,
+                         "строка не тянется по ширине страницы")
+        # «Контакт» прижат к правому краю строки
+        seen_x = float(lua.eval("tactical.seenX"))
+        self.assertAlmostEqual(seen_x + 132, float(lua.eval("tactical.listW")) - 8, delta=1,
+                               msg="колонка контакта не прижата к правому краю")
 
     def test_cards_have_a_border_instead_of_a_left_stripe(self):
         """Окантовка по кругу вместо акцентной полосы слева (08.12.2026)."""

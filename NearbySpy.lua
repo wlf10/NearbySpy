@@ -9528,7 +9528,10 @@ end
 
 local function TacticalRow(parent, index)
     local row = CreateFrame("Frame", nil, parent)
-    row:SetSize(NSP_CONST.LIST_W, TACTICAL_ROW_H)
+    -- Ширина от страницы (tactical.listW), а не константа окна: иначе на широкой
+    -- странице строка не доходила до правого края, и список выглядел уже карточек.
+    row:SetSize((type(tactical) == "table" and tactical.listW) or NSP_CONST.LIST_W,
+        TACTICAL_ROW_H)
     -- Позиция задаётся ЗДЕСЬ и только здесь: индекс строки неизменен, поэтому
     -- ставить точку при каждой перерисовке (было ClearAllPoints + SetPoint на
     -- 500 строк = 1000 вызовов клиента впустую) незачем.
@@ -9575,12 +9578,16 @@ local function TacticalRow(parent, index)
     row.profile:SetPoint("LEFT", NSP_CONST.COL_PROF_X, 0)
     row.profile:SetWidth(NSP_CONST.COL_PROF_W)
     row.profile:SetJustifyH("LEFT")
+    -- «Контакт» прижат к правому краю строки, зона тянется до него: иначе при
+    -- ширине от страницы последняя колонка уезжала от края и таблица выглядела
+    -- обрезанной справа. X берётся из tactical.seenX (его же читает шапка).
+    local seenX = (type(tactical) == "table" and tactical.seenX) or NSP_CONST.COL_SEEN_X
     row.zone = NewText(row, 15, 0.6, 0.55, 0.45)
     row.zone:SetPoint("LEFT", NSP_CONST.COL_ZONE_X, 0)
-    row.zone:SetWidth(NSP_CONST.COL_ZONE_W)
+    row.zone:SetWidth(math.max(60, seenX - NSP_CONST.COL_ZONE_X - 8))
     row.zone:SetJustifyH("LEFT")
     row.seen = NewText(row, 15, 0.45, 0.5, 0.5)
-    row.seen:SetPoint("LEFT", NSP_CONST.COL_SEEN_X, 0)
+    row.seen:SetPoint("LEFT", seenX, 0)
     row.seen:SetWidth(NSP_CONST.COL_SEEN_W)
     row.seen:SetJustifyH("LEFT")
     -- Звезда «игрок в избранном»: прижата к правому краю строки. Показывается
@@ -10371,6 +10378,17 @@ local function NspBuildPlayersContent(parent)
     local cardH = 74
     local totalW = math.max(360, pageW - 2 * x0)
     local cardW = math.floor((totalW - 2 * gap) / 3)
+    -- Ширина всей нижней части — ровно как у верхних карточек (замечание
+    -- владельца 08.12.2026: «уменьшить отступы слева и справа, чтобы было как
+    -- сверху»). Раньше строки были 812 при тулбаре 848 и правом отступе 32:
+    -- список стоял уже карточек и с дыркой справа. 22 px внутри — жёлоб под
+    -- полосу прокрутки шаблона: она живёт ВНУТРИ области списка и не должна
+    -- налезать на последнюю колонку.
+    local listW = math.max(360, pageW - 2 * x0)
+    tactical.listW = listW - 22
+    -- Правая колонка («Контакт») — от правого края строки, а не от константы
+    -- окна: список теперь шире прежних 812 px.
+    tactical.seenX = tactical.listW - NSP_CONST.COL_SEEN_W - 8
     tactical.total = TacticalMetric(parent, x0, topY, cardW, cardH, L("UI_DETECTED"))
     tactical.fresh = TacticalMetric(parent, x0 + cardW + gap, topY, cardW, cardH, L("UI_ACTIVE5"))
     tactical.factions = TacticalMetric(parent, x0 + 2 * (cardW + gap), topY, cardW, cardH,
@@ -10458,7 +10476,7 @@ local function NspBuildPlayersContent(parent)
 
     local toolbar = TacticalPanel(parent)
     local toolbarTop = chartTop - 112
-    toolbar:SetPoint("TOPLEFT", x0, toolbarTop); toolbar:SetSize(NSP_CONST.TOOLBAR_W, 31)
+    toolbar:SetPoint("TOPLEFT", x0, toolbarTop); toolbar:SetSize(listW, 31)
     -- Четыре таба одной строкой. Позиции считаются из констант, а не вписаны
     -- числами: при смене ширины окна или подписи достаточно поправить
     -- FILTER_X0 / FILTER_W / FILTER_STEP, и ряд остаётся ровным.
@@ -10550,20 +10568,20 @@ local function NspBuildPlayersContent(parent)
     -- осталась бы пустая полоса.
     local tableHeader = CreateFrame("Frame", nil, parent)
     local headerTop = toolbarTop - 33
-    tableHeader:SetPoint("TOPLEFT", x0, headerTop); tableHeader:SetSize(NSP_CONST.TOOLBAR_W, 24)
+    tableHeader:SetPoint("TOPLEFT", x0, headerTop); tableHeader:SetSize(listW, 24)
     local thBg = tableHeader:CreateTexture(nil, "BACKGROUND"); thBg:SetAllPoints(); thBg:SetColorTexture(0.07, 0.055, 0.035, 1)
     -- Заголовки берут X из тех же констант, что и строки: при смене ширины
     -- окна они не могут разъехаться с данными.
     local h1 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h1:SetPoint("LEFT", NSP_CONST.COL_NAME_X, 0); h1:SetText(L("UI_PLAYER"))
     local h2 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h2:SetPoint("LEFT", NSP_CONST.COL_PROF_X, 0); h2:SetText(L("UI_PROFILE"))
     local h3 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h3:SetPoint("LEFT", NSP_CONST.COL_ZONE_X, 0); h3:SetText(L("UI_ZONE"))
-    local h4 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h4:SetPoint("LEFT", NSP_CONST.COL_SEEN_X, 0); h4:SetText(L("UI_CONTACT"))
+    local h4 = NewText(tableHeader, 9, 0.62, 0.55, 0.4); h4:SetPoint("LEFT", tactical.seenX, 0); h4:SetText(L("UI_CONTACT"))
 
     local okSf, sf = pcall(CreateFrame, "ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
     if not okSf or not sf then sf = CreateFrame("ScrollFrame", nil, parent) end
-    sf:SetPoint("TOPLEFT", x0, headerTop - 24); sf:SetPoint("BOTTOMRIGHT", -32, 43)
+    sf:SetPoint("TOPLEFT", x0, headerTop - 24); sf:SetPoint("BOTTOMRIGHT", -x0, 43)
     local content = CreateFrame("Frame", nil, sf)
-    content:SetSize(NSP_CONST.LIST_W, 1)
+    content:SetSize(tactical.listW or NSP_CONST.LIST_W, 1)
     sf:SetScrollChild(content)
     tactical.listHost = content
     -- Прокрутка списка (04.12.2026): строки в пуле переезжают, поэтому на любое

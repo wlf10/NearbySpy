@@ -136,15 +136,28 @@ class NoHardcodedLayoutTests(unittest.TestCase):
         for key in ("COL_NAME_X", "COL_PROF_X", "COL_ZONE_X", "COL_SEEN_X"):
             self.assertIn("NSP_CONST.%s" % key, src, "%s не используется" % key)
         # строки берут ширины из тех же констант
-        for key in ("COL_NAME_W", "COL_PROF_W", "COL_ZONE_W", "COL_SEEN_W"):
+        for key in ("COL_NAME_W", "COL_PROF_W", "COL_SEEN_W"):
             self.assertIn("NSP_CONST.%s" % key, src, "%s не используется" % key)
+        # Зона больше не константа по ширине: она тянется до колонки «Контакт»,
+        # которая прижата к правому краю строки (08.12.2026).
+        self.assertIn("seenX - NSP_CONST.COL_ZONE_X", src,
+                      "ширина зоны не считается от колонки контакта")
 
-    def test_row_width_uses_the_constant(self):
+    def test_row_width_comes_from_the_page(self):
+        """Строка и контент тянутся по ширине страницы (08.12.2026).
+
+        Раньше ширина бралась из константы окна (812), и на странице 876 список
+        стоял уже верхних карточек и с дыркой справа.
+        """
         src = SOURCE.read_text(encoding="utf-8")
-        self.assertIn("row:SetSize(NSP_CONST.LIST_W", src,
-                      "ширина строки задана числом, а не константой")
-        self.assertIn("content:SetSize(NSP_CONST.LIST_W", src,
-                      "ширина контента задана числом, а не константой")
+        self.assertIn("tactical.listW = listW - 22", src,
+                      "ширина списка не считается от страницы")
+        self.assertIn("row:SetSize((type(tactical) == \"table\" and tactical.listW)",
+                      src, "строка не берёт ширину страницы")
+        self.assertIn("content:SetSize(tactical.listW or NSP_CONST.LIST_W", src,
+                      "контент не берёт ширину страницы")
+        self.assertNotIn("row:SetSize(NSP_CONST.LIST_W", src,
+                         "осталась жёсткая ширина строки")
 
 
 if __name__ == "__main__":
