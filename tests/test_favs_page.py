@@ -40,16 +40,21 @@ MAIN_SRC = MAIN.read_text(encoding="utf-8")
 def content_block() -> str:
     """От объявления favMeta до конца CARD.BuildFavContent."""
     start = CARD_SRC.index("local favMeta = { width = W")
-    end = CARD_SRC.index("    favHead.rowsTop, favHead.itemsTop = rowsTop, itemsTop\n    return w, h\nend\n", start)
-    end += len("    favHead.rowsTop, favHead.itemsTop = rowsTop, itemsTop\n    return w, h\nend\n")
-    return CARD_SRC[start:end]
+    tail = "\n    return w, h\nend\n"
+    end = CARD_SRC.index(tail, start) + len(tail)
+    # сразу за построителем объявлен переключатель под-вкладок — он нужен тестам
+    tab_at = CARD_SRC.index("function CARD.FavTab(key)", end)
+    tab_end = CARD_SRC.index("\nend\n", tab_at) + len("\nend\n")
+    return CARD_SRC[start:end] + "\n" + CARD_SRC[tab_at:tab_end]
 
 
 def fill_block() -> str:
-    """Тело FillFavorites: заголовок + два списка + пустое состояние."""
+    """Тело FillFavorites: два списка + пустые состояния разделов."""
     start = CARD_SRC.index("local function FillFavorites()")
-    sentinel = "        favEmpty:Hide()\n    end\nend\n"
-    end = CARD_SRC.index(sentinel, start) + len(sentinel)
+    sentinel = "\nend\n"
+    # конец функции — первая строка "end" в нулевой колонке после favEmpty.items
+    tail_at = CARD_SRC.index("favEmpty.items:Hide()", start)
+    end = CARD_SRC.index(sentinel, tail_at) + len(sentinel)
     return CARD_SRC[start:end]
 
 
@@ -113,6 +118,9 @@ CARD = {}
 FAV_LIST_MAX = 9
 favRows = { players = {}, items = {} }
 favHead = {}
+favEmpty = {}
+favTab = "players"
+favTabs, favSections = {}, {}
 favMeta = nil
 """
 
@@ -138,7 +146,7 @@ class FavContentGeometryTests(unittest.TestCase):
         window_max = int(window.eval("FAV_META.playersMax"))
         self.assertGreater(page_max, window_max,
                            f"на странице строк не больше, чем в окне: {page_max} vs {window_max}")
-        self.assertEqual(window_max, 9, "путь отката потерял свои 9 строк")
+        self.assertGreaterEqual(window_max, 9, "путь отката потерял свои 9 строк")
 
     def test_rows_are_built_for_every_visible_slot(self):
         lua = self.build(876, 809, -4)
@@ -184,6 +192,47 @@ class FavContentGeometryTests(unittest.TestCase):
         self.assertGreater(float(lua.eval("FAV_META.itemStep")),
                            float(lua.eval("FAV_META.step")))
 
+
+    def test_two_sub_tabs_split_players_and_items(self):
+        """Сверху два таба, под ними один список — замечание владельца 08.12.2026."""
+        lua = self.build(876, 809, -4)
+        n = int(lua.eval("(function() local c = 0 for _ in pairs(favTabs) do c = c + 1 end return c end)()"))
+        self.assertEqual(n, 2, "под-вкладок должно быть две")
+        self.assertTrue(bool(lua.eval("favTabs.players ~= nil and favTabs.items ~= nil")))
+        self.assertEqual(str(lua.eval("favTabs.players.label.text")), "L:FAV_PLAYERS")
+        self.assertEqual(str(lua.eval("favTabs.items.label.text")), "L:FAV_ITEMS")
+        # по умолчанию виден раздел игроков, предметы скрыты
+        self.assertTrue(bool(lua.eval("favSections.players:IsShown()")),
+                        "раздел игроков не показан по умолчанию")
+        self.assertFalse(bool(lua.eval("favSections.items:IsShown()")),
+                         "раздел предметов показан одновременно с игроками")
+
+    def test_switching_the_sub_tab_shows_the_other_list(self):
+        lua = self.build(876, 809, -4)
+        self.assertTrue(bool(lua.eval("CARD.FavTab('items')")))
+        self.assertTrue(bool(lua.eval("favSections.items:IsShown()")),
+                        "таб «Предметы» не показал список предметов")
+        self.assertFalse(bool(lua.eval("favSections.players:IsShown()")),
+                         "список игроков остался видимым на табе предметов")
+        # «+ из чата» относится к игрокам: на предметах кнопка скрыта
+        self.assertFalse(bool(lua.eval("favAdd:IsShown()")),
+                         "кнопка ловли ника видна на разделе предметов")
+        self.assertTrue(bool(lua.eval("CARD.FavTab('players')")))
+        self.assertTrue(bool(lua.eval("favSections.players:IsShown()")))
+        self.assertTrue(bool(lua.eval("favAdd:IsShown()")),
+                        "кнопка ловли ника не вернулась на разделе игроков")
+        self.assertFalse(bool(lua.eval("CARD.FavTab('nonsense')")),
+                         "неизвестный таб не должен переключать разделы")
+
+    def test_each_section_uses_the_full_height(self):
+        """Список раздела тянется до низа страницы, а не половину, как раньше."""
+        lua = self.build(876, 809, -4)
+        sec_h = float(lua.eval("favSections.players.h"))
+        self.assertGreater(sec_h, 600, f"секция списка слишком низкая: {sec_h}")
+        # строк помещается заметно больше прежних 9
+        self.assertGreater(int(lua.eval("FAV_META.playersMax")), 20,
+                           "в раздел влезает слишком мало строк")
+
     def test_content_stays_inside_the_host_height(self):
         lua = self.build(876, 809, -4)
         last_y = float(lua.eval("(function()"
@@ -192,7 +241,7 @@ class FavContentGeometryTests(unittest.TestCase):
         self.assertGreaterEqual(last_y, -809,
                                 f"последняя строка ниже содержимого: {last_y}")
         # пустое состояние не должно уехать за край
-        empty_y = float(lua.eval("favEmpty.points[1][3]"))
+        empty_y = float(lua.eval("favEmpty.items.points[1][3]"))
         self.assertGreaterEqual(empty_y, -809)
 
 
@@ -268,8 +317,7 @@ CARD = {}
 favWin = nil
 favHead = { players = framePool("FontString"), items = framePool("FontString") }
 favRows = { players = {}, items = {} }
-favEmpty = framePool("FontString")
-favEmpty.shown = false
+favEmpty = { players = framePool("FontString"), items = framePool("FontString") }
 FAV_LIST_MAX = 999
 function DB() return {} end
 function FavTable(db, includeItems) return { p = {}, i = {} } end
@@ -290,9 +338,9 @@ CARD.ShowItemTooltip = function() end
 
     def test_fill_works_without_the_window(self):
         g = self.run_fill()
-        self.assertEqual(str(g.favEmpty.text), "L:FAV_EMPTY",
-                         "пустое состояние не нарисовано при отсутствии окна")
-        self.assertTrue(bool(g.favEmpty.shown), "текст пустого состояния скрыт")
+        self.assertEqual(str(g.favEmpty.players.text), "L:FAV_EMPTY",
+                         "пустое состояние игроков не нарисовано")
+        self.assertTrue(bool(g.favEmpty.players.shown), "текст пустого состояния скрыт")
 
 
 class FavWiringTests(unittest.TestCase):

@@ -925,7 +925,12 @@ local favRows = { players = {}, items = {} }
 local favAdd                 -- кнопка «+ из чата»
 local favCatch = false       -- режим ловли: следующий клик по нику в чате = добавить
 local favHead = {}
-local favEmpty
+local favEmpty = {}          -- пустое состояние своё у каждого раздела
+-- Две под-вкладки (08.12.2026: «раздели по-красивому Игроки и Предметы»):
+-- сверху два таба, под ними список выбранного раздела на всю высоту. Раньше оба
+-- списка делили высоту пополам, и на странице это читалось как две ленты по 16 строк.
+local favTab = "players"
+local favTabs, favSections = {}, {}
 
 local function FindPlayerByKey(db, key)
     if type(db) ~= "table" or type(db.players) ~= "table" or type(key) ~= "string" then return nil end
@@ -971,32 +976,33 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
     local itemStep, itemRowH = favMeta.itemStep, favMeta.itemRowH
     local iconW, itemIconW = favMeta.playerIcon, favMeta.itemIcon
     local y = tonumber(top) or -8
-    -- два заголовка по 26, зазор между разделами 12, отступ снизу 14
-    local usable = h + y - 2 * 26 - 12 - 14
-    local half = math.max(step, math.floor(usable / 2))
-    -- minRows — сколько строк обязано быть на самом маленьком хозяине: прежнее
-    -- окно держало 9 строк на раздел, и путь отката не должен их потерять.
-    local playersMax = math.max(tonumber(minRows) or 1,
-        math.min(40, math.floor(half / step)))
-    local itemsMax = math.max(tonumber(minRows) or 1,
-        math.min(40, math.floor(half / itemStep)))
-    favMeta.width, favMeta.playersMax, favMeta.itemsMax = w, playersMax, itemsMax
 
-    local rowsTop = y - 24                          -- строки первого раздела
-    local itemsHeadY = rowsTop - playersMax * step - 14
-    local itemsTop = itemsHeadY - 22
-
-    favHead.players = NewLine(parent, "large", 1, 0.82, 0.2)
-    favHead.players:SetPoint("TOPLEFT", 12, y)
-    favHead.players:SetWidth(w - 40)
-    favHead.items = NewLine(parent, "large", 1, 0.82, 0.2)
-    favHead.items:SetPoint("TOPLEFT", 12, itemsHeadY)
-    favHead.items:SetWidth(w - 40)
+    -- ── Под-вкладки «Игроки / Предметы» (08.12.2026) ─────────────────────────
+    -- Раньше оба списка делили высоту пополам; теперь сверху два таба, а под
+    -- ними ОДИН список на всю высоту — так видно втрое больше строк.
+    local tabW, tabH, tabGap = 150, 26, 8
+    favTabs = {}
+    for i, def in ipairs({ { key = "players", label = "FAV_PLAYERS" },
+                           { key = "items", label = "FAV_ITEMS" } }) do
+        local b = CreateFrame("Button", nil, parent)
+        b:SetSize(tabW, tabH)
+        b:SetPoint("TOPLEFT", 12 + (i - 1) * (tabW + tabGap), y)
+        b.bg = b:CreateTexture(nil, "BACKGROUND")
+        b.bg:SetAllPoints()
+        b.bg:SetColorTexture(0.10, 0.078, 0.05, 1)
+        b.label = NewLine(b, "large", 0.86, 0.82, 0.72)
+        b.label:SetPoint("CENTER", 0, 0)
+        b.label:SetText(L(def.label))
+        b.key = def.key
+        b:SetScript("OnClick", function(self) CARD.FavTab(self.key) end)
+        favTabs[def.key] = b
+    end
     -- Кнопка «поймать ник из чата»: нажал — следующий клик по нику в чате
-    -- добавляет игрока, режим гаснет сам.
+    -- добавляет игрока, режим гаснет сам. Живёт справа от табов и видна на
+    -- разделе игроков (к предметам она не относится).
     local addBtn = CreateFrame("Button", nil, parent)
-    addBtn:SetSize(150, 20)
-    addBtn:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -14, y + 2)
+    addBtn:SetSize(150, 24)
+    addBtn:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -14, y - 1)
     addBtn.label = NewLine(addBtn, "small", 1, 0.82, 0.2)
     addBtn.label:SetPoint("RIGHT", -4, 0)
     addBtn:SetScript("OnClick", function()
@@ -1004,10 +1010,42 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
     end)
     favAdd = addBtn
 
+    -- ── Секции: свой контейнер у каждого раздела ────────────────────────────
+    local secTop = y - tabH - 8
+    local secH = math.max(80, h + secTop - 14)
+    favSections = {}
+    for _, key in ipairs({ "players", "items" }) do
+        local sec = CreateFrame("Frame", nil, parent)
+        sec:SetPoint("TOPLEFT", 12, secTop)
+        sec:SetSize(w - 24, secH)
+        favSections[key] = sec
+    end
+    -- сколько строк помещается в секцию: заголовок раздела 26, отступ снизу 10
+    local usable = secH - 26 - 10
+    -- minRows — сколько строк обязано быть на самом маленьком хозяине: прежнее
+    -- окно держало 9 строк на раздел, и путь отката не должен их потерять.
+    local playersMax = math.max(tonumber(minRows) or 1,
+        math.min(40, math.floor(usable / step)))
+    local itemsMax = math.max(tonumber(minRows) or 1,
+        math.min(40, math.floor(usable / itemStep)))
+    favMeta.width, favMeta.playersMax, favMeta.itemsMax = w, playersMax, itemsMax
+    favMeta.tab = favTab
+
+    local playersSec, itemsSec = favSections.players, favSections.items
+    local rowsTop = -26                              -- под заголовком раздела
+    local itemsTop = -26
+
+    favHead.players = NewLine(playersSec, "large", 1, 0.82, 0.2)
+    favHead.players:SetPoint("TOPLEFT", 0, -6)
+    favHead.players:SetWidth(w - 64)
+    favHead.items = NewLine(itemsSec, "large", 1, 0.82, 0.2)
+    favHead.items:SetPoint("TOPLEFT", 0, -6)
+    favHead.items:SetWidth(w - 64)
+
     for i = 1, playersMax do
-        local btn = CreateFrame("Button", nil, parent)
+        local btn = CreateFrame("Button", nil, playersSec)
         btn:SetSize(w - 46, rowH)
-        btn:SetPoint("TOPLEFT", 12, rowsTop - (i - 1) * step)
+        btn:SetPoint("TOPLEFT", 0, rowsTop - (i - 1) * step)
         -- Иконки как в списке игроков (08.12.2026): класс и фракция рисуются
         -- родными текстурами клиента; место под них зарезервировано ВСЕГДА,
         -- иначе строки прыгают при смене игрока.
@@ -1066,9 +1104,9 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
     end
 
     for i = 1, itemsMax do
-        local btn = CreateFrame("Button", nil, parent)
+        local btn = CreateFrame("Button", nil, itemsSec)
         btn:SetSize(w - 46, itemRowH)
-        btn:SetPoint("TOPLEFT", 12, itemsTop - (i - 1) * itemStep)
+        btn:SetPoint("TOPLEFT", 0, itemsTop - (i - 1) * itemStep)
         -- Иконка и шрифт крупнее (08.12.2026: «для предметов увеличить иконки и
         -- шрифт»): 16 px и normal читались как сноска.
         local icon = btn:CreateTexture(nil, "ARTWORK")
@@ -1127,11 +1165,45 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
     end
 
 
-    favEmpty = NewLine(parent, "small", 0.72, 0.68, 0.56)
-    favEmpty:SetPoint("TOPLEFT", 12, itemsTop - itemsMax * itemStep - 6)
-    favEmpty:SetWidth(w - 40)
+    favEmpty.players = NewLine(playersSec, "small", 0.72, 0.68, 0.56)
+    favEmpty.players:SetPoint("TOPLEFT", 0, -46)
+    favEmpty.players:SetWidth(w - 70)
+    favEmpty.items = NewLine(itemsSec, "small", 0.72, 0.68, 0.56)
+    favEmpty.items:SetPoint("TOPLEFT", 0, -46)
+    favEmpty.items:SetWidth(w - 70)
     favHead.rowsTop, favHead.itemsTop = rowsTop, itemsTop
+    -- Показать активный раздел: по умолчанию «Игроки», состояние переживает
+    -- перестройку страницы.
+    if type(CARD.FavTab) == "function" then pcall(CARD.FavTab, favTab) end
     return w, h
+end
+
+-- Переключение под-вкладки «Избранного»: подсветка таба + показ нужной секции.
+function CARD.FavTab(key)
+    if key ~= "players" and key ~= "items" then return false end
+    favTab = key
+    for k, b in pairs(favTabs or {}) do
+        local on = (k == key)
+        if b.bg then
+            if on then b.bg:SetColorTexture(0.22, 0.17, 0.07, 1)
+            else b.bg:SetColorTexture(0.10, 0.078, 0.05, 1) end
+        end
+        if b.label and b.label.SetTextColor then
+            if on then b.label:SetTextColor(1, 0.88, 0.5)
+            else b.label:SetTextColor(0.86, 0.82, 0.72) end
+        end
+    end
+    for k, sec in pairs(favSections or {}) do
+        if sec.Show and sec.Hide then
+            if k == key then sec:Show() else sec:Hide() end
+        end
+    end
+    -- «+ из чата» относится только к игрокам
+    if favAdd then
+        if key == "players" and favAdd.Show then favAdd:Show()
+        elseif favAdd.Hide then favAdd:Hide() end
+    end
+    return true
 end
 
 local function FillFavorites()
@@ -1233,11 +1305,23 @@ local function FillFavorites()
         end
     end
 
-    if #pkeys == 0 and #ilist == 0 then
-        favEmpty:SetText(L("FAV_EMPTY"))
-        favEmpty:Show()
-    else
-        favEmpty:Hide()
+    -- Пустое состояние у каждого раздела своё: разделы теперь отдельные вкладки,
+    -- и «нет игроков» не должно прятать подсказку про предметы.
+    if favEmpty.players then
+        if #pkeys == 0 then
+            favEmpty.players:SetText(L("FAV_EMPTY"))
+            favEmpty.players:Show()
+        else
+            favEmpty.players:Hide()
+        end
+    end
+    if favEmpty.items then
+        if #ilist == 0 then
+            favEmpty.items:SetText(L("FAV_EMPTY_ITEMS"))
+            favEmpty.items:Show()
+        else
+            favEmpty.items:Hide()
+        end
     end
 end
 
