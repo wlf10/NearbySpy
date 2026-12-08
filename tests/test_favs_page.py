@@ -200,6 +200,31 @@ class FavContentGeometryTests(unittest.TestCase):
                            float(lua.eval("FAV_META.step")))
 
 
+    def test_hovering_the_icon_calls_the_tooltip_and_the_row_does_not(self):
+        """Поведение: подсказку показывает ТОЛЬКО наведение на иконку.
+
+        Проверяется вызов обработчика, а не текст исходника: иначе «мёртвое»
+        условие в OnEnter проходило бы проверку.
+        """
+        lua = self.build(876, 809, -4)
+        lua.execute("""
+CALLS = {}
+CARD.ShowItemTooltip = function(owner, db, id)
+    CALLS[#CALLS + 1] = { owner = owner, id = id }
+end
+favRows.items[1].itemID = 1234
+""")
+        # наведение на иконку — подсказка вызывается, владелец — рамка иконки
+        lua.execute("favRows.items[1].iconHit.scripts.OnEnter(favRows.items[1].iconHit)")
+        calls = lua.eval("CALLS")
+        self.assertEqual(len(calls), 1, "наведение на иконку не показало подсказку")
+        self.assertTrue(bool(lua.eval("CALLS[1].owner == favRows.items[1].iconHit")),
+                        "подсказка привязана не к иконке")
+        self.assertEqual(int(lua.eval("CALLS[1].id")), 1234)
+        # наведение на строку — обработчика нет вовсе
+        self.assertIsNone(lua.eval("favRows.items[1].scripts.OnEnter"),
+                          "у строки предмета остался обработчик наведения")
+
     def test_item_tooltip_is_anchored_to_the_icon(self):
         """Подсказка вещи отсчитывается от иконки, а не от конца строки.
 
@@ -468,16 +493,19 @@ class FavWiringTests(unittest.TestCase):
         # именно ОБРАБОТЧИК НАВЕДЕНИЯ, а не клик — в прошлый раз правка попала
         # в OnClick, и наведение осталось старым
         items_at = CARD_SRC.index("for i = 1, itemsMax do")
-        items_block = CARD_SRC[items_at:items_at + 2500]
-        enter_at = items_block.index('btn:SetScript("OnEnter"')
-        leave_at = items_block.index('btn:SetScript("OnLeave"')
-        enter = items_block[enter_at:leave_at]
-        # 08.12.2026 режим сменился: подсказка вещи отсчитывается от ИКОНКИ
-        # (курсор ставил её поверх строки, а конец строки — далеко от вещи)
-        self.assertIn("ANCHOR_RIGHT", enter,
-                      "наведение на строку предмета не просит подсказку у иконки")
-        self.assertIn("self.iconHit", enter,
-                      "подсказка строки предмета не привязана к якорю иконки")
+        items_block = CARD_SRC[items_at:items_at + 2600]
+        # строки у строки предмета обработчика наведения больше нет: подсказку
+        # показывает только иконка (08.12.2026)
+        self.assertNotIn('btn:SetScript("OnEnter"', items_block,
+                         "у строки предмета снова есть обработчик наведения")
+        icon_at = items_block.index('btn.iconHit:SetScript("OnEnter"')
+        icon_enter = items_block[icon_at:icon_at + 400]
+        self.assertIn("ANCHOR_RIGHT", icon_enter,
+                      "наведение на иконку не просит подсказку")
+        self.assertIn("ShowItemTooltip", icon_enter,
+                      "наведение на иконку не показывает подсказку")
+        self.assertIn("EnableMouse", items_block,
+                      "рамка иконки не ловит мышь — наведение на неё не сработает")
 
         # слоты карточки игрока не должны просить курсор: там подсказка у ячейки
         slot_at = CARD_SRC.index("local function SlotCell")

@@ -1189,16 +1189,28 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
         btn.iconHit = CreateFrame("Frame", nil, btn)
         btn.iconHit:SetPoint("TOPLEFT", icon, "TOPLEFT", 0, 0)
         btn.iconHit:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", 0, 0)
+        -- Подсказка живёт ТОЛЬКО на иконке (08.12.2026: «показывай при наведении
+        -- только на иконку»): рамка ловит мышь сама и стоит выше строки, иначе
+        -- OnEnter не дошёл бы до неё.
+        if btn.iconHit.EnableMouse then pcall(btn.iconHit.EnableMouse, btn.iconHit, true) end
+        if btn.iconHit.SetFrameLevel and btn.GetFrameLevel then
+            pcall(btn.iconHit.SetFrameLevel, btn.iconHit, (btn:GetFrameLevel() or 1) + 3)
+        end
+        btn.iconHit:SetScript("OnEnter", function(self)
+            if btn.itemID then
+                CARD.ShowItemTooltip(self, DB(), btn.itemID, nil, "ANCHOR_RIGHT")
+            end
+        end)
+        btn.iconHit:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
         btn.label = NewLine(btn, "large", 0.95, 0.92, 0.84)
         btn.label:SetPoint("LEFT", icon, "RIGHT", 8, 0)
         btn.label:SetWidth(w - 46 - itemIconW - 8 - 28)
-        btn:SetScript("OnEnter", function(self)
-            -- Подсказка ставится у ИКОНКИ вещи: CARD.PlaceTooltip выбирает сторону
-            -- (справа/слева) и вертикаль по месту на экране, но отсчёт идёт от
-            -- иконки, а не от правого конца строки.
-            if self.itemID then
-                CARD.ShowItemTooltip(self.iconHit or self, DB(), self.itemID, nil, "ANCHOR_RIGHT")
-            end
+        -- Наведение на строку подсказку НЕ показывает: она привязана к иконке.
+        -- OnLeave оставлен, чтобы закрывать подсказку после клика по строке.
+        btn:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
         end)
         btn:SetScript("OnLeave", function()
             if GameTooltip then GameTooltip:Hide() end
