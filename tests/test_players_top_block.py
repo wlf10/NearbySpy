@@ -162,11 +162,11 @@ end
                          "правое поле списка не 12 px")
 
     def test_block_sits_at_the_top_of_the_page(self):
+        """Верхнее поле — 7 px (владелец: «а сверху сколько? увеличь на 1px»)."""
         lua, g = self.build(876, 817)
         ys = [float(lua.eval(f"tactical.{k}.points[1][3]")) for k in ("total", "fresh", "factions")]
         for y in ys:
-            self.assertGreaterEqual(y, -10, f"блок слишком низко: {y}")
-            self.assertLessEqual(y, 0, f"блок выше кромки страницы: {y}")
+            self.assertEqual(y, -7, f"верхнее поле блока не 7 px: {y}")
 
     def test_cards_are_bigger_than_before(self):
         lua, g = self.build(876, 817)
