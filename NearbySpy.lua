@@ -11565,6 +11565,13 @@ function NSPSHELL.Geom()
         parts[#parts + 1] = "row1Shown=" .. tostring(
             tactical.rows and tactical.rows[1] and tactical.rows[1].IsShown
                 and tactical.rows[1]:IsShown())
+        -- Сколько строк пула реально видимы: row1Shown отвечает только про первую,
+        -- а «список пустой» и «первая строка скрыта» — разные вещи.
+        local vis = 0
+        for _, rr in pairs(tactical.rows or {}) do
+            if rr and rr.IsShown and rr:IsShown() then vis = vis + 1 end
+        end
+        parts[#parts + 1] = "rowsShown=" .. tostring(vis)
         parts[#parts + 1] = "shownCount=" .. tostring(tactical.shownCount)
     end
     return table.concat(parts, " | ")
