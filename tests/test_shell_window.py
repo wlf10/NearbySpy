@@ -191,6 +191,18 @@ end
 """)
         self.g = self.lua.globals()
 
+    def test_sidebar_tab_labels_are_readable(self):
+        """Подписи вкладок 15 pt (владелец: «текст в сайдбаре покрупнее»)."""
+        self.g.TestShell.Build()
+        for i in range(1, 5):
+            label = self.g.TestShell.tabs[i].label
+            self.assertGreaterEqual(float(label.size), 15,
+                                    f"подпись вкладки {i} мелкая: {label.size}")
+            # подпись остаётся слева и не вылезает за сайдбар
+            x = float(label.points[1][2])
+            self.assertGreaterEqual(x, 12, f"подпись вкладки {i} прижата к краю: {x}")
+            self.assertLess(x, 40, f"подпись вкладки {i} съехала вправо: {x}")
+
     def test_four_tabs_with_labels(self):
         self.g.TestShell.Build()
         tabs = self.g.TestShell.tabs["players"], self.g.TestShell.tabs["server"], \

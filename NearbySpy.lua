@@ -11564,8 +11564,11 @@ function NSPSHELL.BuildTabs(side)
         b.bar = b:CreateTexture(nil, "ARTWORK")
         b.bar:SetPoint("TOPLEFT", 0, 0)
         b.bar:SetPoint("BOTTOMLEFT", 0, 0)
-        b.bar:SetWidth(4)
-        b.label = NewText(b, 13, unpack(NSPSHELL.STYLE.tabLabel))
+        b.bar:SetWidth(5)
+        -- 15, а не 13: подписи вкладок читались как сноска (замечание владельца
+        -- 08.12.2026: «текст в сайдбаре давай покрупнее»). Высота вкладки 38 и
+        -- шаг 50 держат 15 pt с запасом, поэтому раскладка не едет.
+        b.label = NewText(b, 15, unpack(NSPSHELL.STYLE.tabLabel))
         b.label:SetPoint("LEFT", 16, 0)
         b.label:SetText(L(def.label))
         b.key = def.key
