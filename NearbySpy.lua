@@ -9840,14 +9840,13 @@ local function TacticalRows()
         if age <= 300 then NspSetColor(row, "seen", row.seen, 0.3, 0.9, 0.62)
         elseif age <= 3600 then NspSetColor(row, "seen", row.seen, 0.88, 0.72, 0.32)
         else NspSetColor(row, "seen", row.seen, 0.45, 0.5, 0.5) end
-            -- Флаг — мемо «строка уже показана». Проверяем ещё и фактическую
-            -- видимость: строку могли погасить снаружи (например, страница
-            -- вкладки при переключении таба), и тогда одного флага мало —
-            -- список возвращался пустым.
-            if not row._nspShown or (row.IsShown and not row:IsShown()) then
-                row._nspShown = true
-                row:Show()
-            end
+            -- Показываем строку ВСЕГДА, а не «по мемо» (08.12.2026). Мемо
+            -- `_nspShown` экономил вызовы, но стоил дорого: любую внешнюю
+            -- причину скрыть строку (уход с вкладки, пересборка контейнера,
+            -- закрытие окна) он не видел, и список оставался пустым до щелчка
+            -- по табу. Строк в пуле всего ~16 — показ стоит ноль.
+            row._nspShown = true
+            if row.IsShown and not row:IsShown() then row:Show() end
         end
     end
     -- Высота холста — по ВСЕМУ списку: полоса прокрутки обязана отражать реальную
@@ -11629,22 +11628,22 @@ function NSPSHELL.BuildPlayersPage()
             self.frame = page
             if page and page.Show then pcall(page.Show, page) end
             if self.root and self.root.Show then pcall(self.root.Show, self.root) end
-        end,
-        hide = function(self)
-            -- Контейнер гасит и метрики, и график, и тулбар, и список разом.
-            if self.root and self.root.Hide then pcall(self.root.Hide, self.root) end
-            if type(tactical) ~= "table" or not tactical.rows then return end
-            for _, row in pairs(tactical.rows) do
-                if row and row.Hide then
-                    -- ⚠️ Флаг `_nspShown` гасится ВМЕСТЕ со строкой: он мемо для
-                    -- «уже показана», и если оставить его взведённым, на возврате
-                    -- на вкладку TacticalRows не вызовет Show() — список пропадает
-                    -- до следующего пересоздания строк (живой дефект 08.12.2026:
-                    -- «список пропал после переключения таба»).
-                    row._nspShown = false
-                    pcall(row.Hide, row)
+            -- Вся цепочка списка: ScrollFrame и его канвас могли остаться
+            -- скрытыми с прошлого визита, и тогда строки «нарисованы», но не
+            -- видны (08.12.2026: окно открывается пустым до клика по табу).
+            if type(tactical) == "table" then
+                if tactical.sf and tactical.sf.Show then pcall(tactical.sf.Show, tactical.sf) end
+                if tactical.listHost and tactical.listHost.Show then
+                    pcall(tactical.listHost.Show, tactical.listHost)
                 end
             end
+        end,
+        hide = function(self)
+            -- Гасим ТОЛЬКО контейнер: он уносит с собой метрики, график, тулбар и
+            -- список. Строки пула трогать нельзя — построчное гашение уже дважды
+            -- давало «список пуст» (08.12.2026): строка оставалась скрытой, а
+            -- рендер считал её уже показанной.
+            if self.root and self.root.Hide then pcall(self.root.Hide, self.root) end
         end,
         refresh = function(self)
             NspPlayersRefresh()

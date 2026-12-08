@@ -365,8 +365,9 @@ class RepaintCostTests(unittest.TestCase):
         уходе, и если флаг остался взведённым, список возвращался пустым
         (живой дефект 08.12.2026 «список пропал после переключения таба»).
         """
-        self.assertIn("if not row._nspShown or (row.IsShown and not row:IsShown()) then",
-                      self.body)
+        # Показ строки БЕЗУСЛОВНЫЙ: мемо больше не решает, видна ли строка
+        self.assertIn("row._nspShown = true", self.body)
+        self.assertIn("if row.IsShown and not row:IsShown() then row:Show() end", self.body)
         self.assertNotIn("if not row._nspShown then", self.body)
         # Мемо обновляется до Show(): иначе при исключении в Show() флаг
         # останется false и строка будет показана повторно — не ошибка, но
@@ -398,11 +399,13 @@ class PlayersPageHideTests(unittest.TestCase):
         end = self.src.index("function NSPSHELL.InitPages()", start)
         self.block = self.src[start:end]
 
-    def test_hide_resets_the_shown_memo(self):
+    def test_hide_does_not_touch_pool_rows(self):
+        """Страница гасит контейнер, а не строки: построчный Hide дал баг пустого списка."""
         hide = self.block[self.block.index("hide = function(self)"):]
         hide = hide[:hide.index("end,")]
-        self.assertIn("row._nspShown = false", hide)
-        self.assertLess(hide.index("row._nspShown = false"), hide.index("pcall(row.Hide, row)"))
+        self.assertNotIn("pcall(row.Hide, row)", hide,
+                         "строки снова гасятся по одной — вернётся пустой список")
+        self.assertIn("self.root.Hide", hide, "контейнер не гасится")
 
 
 class RealmBucketCacheTests(unittest.TestCase):

@@ -268,20 +268,17 @@ end
         self.g.TestShell.Select("players")
         self.assertTrue(root.IsShown(root), "контейнер «Игроков» не вернулся на своей вкладке")
 
-    def test_switching_away_and_back_keeps_the_player_list(self):
-        """Список игроков не исчезает после переключения вкладки.
+    def test_switching_away_does_not_hide_pool_rows(self):
+        """Уход с вкладки не гасит строки пула — их уносит контейнер.
 
-        `hide()` страницы «Игроки» гасит строки пула по одной, поэтому обязан
-        сбрасывать мемо `_nspShown`: иначе на возврат TacticalRows видит «уже
-        показана» и не вызывает Show() — список пропадает до пересоздания строк
-        (живой дефект 08.12.2026: «список пропал после переключения таба»).
+        Построчное гашение дважды давало «список пуст»: строка оставалась
+        скрытой, а рендер считал её уже показанной (живой дефект 08.12.2026).
         """
         self.lua.execute("""
 tactical = { rows = {} }
 for i = 1, 3 do
     tactical.rows[i] = {
-        _nspShown = true,
-        hidden = false,
+        _nspShown = true, hidden = false,
         Hide = function(self) self.hidden = true end,
         Show = function(self) self.hidden = false end,
         IsShown = function(self) return not self.hidden end,
@@ -293,9 +290,12 @@ end
         self.g.TestShell.Select("server")
         for i in (1, 2, 3):
             row = self.g.tactical.rows[i]
-            self.assertTrue(row.hidden, f"строка {i} не погашена при уходе с вкладки")
-            self.assertFalse(bool(row._nspShown),
-                             f"у строки {i} осталось взведённым _nspShown — список не вернётся")
+            self.assertFalse(row.hidden,
+                             f"строка {i} погашена при уходе с вкладки — вернётся пустой список")
+        self.g.TestShell.Select("players")
+        for i in (1, 2, 3):
+            self.assertFalse(self.g.tactical.rows[i].hidden,
+                             f"строка {i} осталась скрытой после возврата")
 
     def test_sidebar_divider_survives_the_tabs(self):
         """Линию «сайдбар/страница» не затирают кнопки вкладок.
@@ -344,6 +344,25 @@ end
         handlers["OnShow"](win)
         self.assertTrue(bool(self.g.REFRESH_AFTER_SHOW),
                         "после повторного показа окна список не перерисован")
+
+    def test_returning_to_players_shows_the_scroll_chain(self):
+        """Возврат на вкладку показывает ScrollFrame и канвас списка.
+
+        Их могли погасить с прошлого визита, и тогда строки «нарисованы», но не
+        видны — окно открывалось пустым до клика по табу (08.12.2026).
+        """
+        self.lua.execute("""
+tactical = { rows = {} }
+SF = { shown = false, Show = function(self) self.shown = true end }
+HOST = { shown = false, Show = function(self) self.shown = true end }
+tactical.sf, tactical.listHost = SF, HOST
+""")
+        self.g.TestShell.Build()
+        self.g.TestShell.Select("server")
+        self.g.SF.shown, self.g.HOST.shown = False, False
+        self.g.TestShell.Select("players")
+        self.assertTrue(bool(self.g.SF.shown), "ScrollFrame списка остался скрытым")
+        self.assertTrue(bool(self.g.HOST.shown), "канвас списка остался скрытым")
 
     def test_escape_and_close_hide_the_shell(self):
         win = self.g.TestShell.Build()
