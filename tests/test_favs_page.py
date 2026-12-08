@@ -331,18 +331,35 @@ class FavWiringTests(unittest.TestCase):
 
 
     def test_item_tooltip_follows_the_cursor(self):
-        """Подсказка предмета в избранном идёт за курсором, а не к боку окна."""
-        start = CARD_SRC.index('function CARD.ShowItemTooltip')
+        """Наведение на предмет в избранном — подсказка у курсора, а не у окна.
+
+        Проверяются РАЗНЫЕ места отдельно: в прошлый раз правка попала в слоты
+        карточки вместо строки списка, и наведение осталось старым.
+        """
+        # сама функция умеет режим и по умолчанию держится ячейки
+        start = CARD_SRC.index("function CARD.ShowItemTooltip")
         block = CARD_SRC[start:start + 700]
         self.assertIn("anchorMode", block,
                       "у ShowItemTooltip нет режима привязки — подсказка снова уедет к окну")
         self.assertIn('anchorMode or "ANCHOR_RIGHT"', block,
                       "режим по умолчанию для слотов карточки потерян")
-        # строка предмета в избранном просит именно курсор
-        row_call = CARD_SRC[CARD_SRC.index("btn:SetScript(\"OnEnter\""):
-                            CARD_SRC.index("btn:SetScript(\"OnEnter\"") + 400]
-        self.assertIn("ANCHOR_CURSOR", row_call,
-                      "строка предмета показывает подсказку не по курсору")
+
+        # строки предметов в избранном (второй цикл BuildFavContent):
+        # именно ОБРАБОТЧИК НАВЕДЕНИЯ, а не клик — в прошлый раз правка попала
+        # в OnClick, и наведение осталось старым
+        items_at = CARD_SRC.index("for i = 1, itemsMax do")
+        items_block = CARD_SRC[items_at:items_at + 2500]
+        enter_at = items_block.index('btn:SetScript("OnEnter"')
+        leave_at = items_block.index('btn:SetScript("OnLeave"')
+        enter = items_block[enter_at:leave_at]
+        self.assertIn("ANCHOR_CURSOR", enter,
+                      "наведение на строку предмета не просит подсказку по курсору")
+
+        # слоты карточки игрока не должны просить курсор: там подсказка у ячейки
+        slot_at = CARD_SRC.index("local function SlotCell")
+        slot_block = CARD_SRC[slot_at:slot_at + 2500]
+        self.assertNotIn("ANCHOR_CURSOR", slot_block,
+                         "подсказка слотов карточки снова привязана к курсору")
 
     def test_favourites_window_code_is_gone(self):
         """Этап 7: своего окна избранного в коде больше нет."""

@@ -660,9 +660,9 @@ local function Build()
         st:Hide()
         btn.star = st
         btn:SetScript("OnEnter", function(self)
-            if self.itemID then
-                CARD.ShowItemTooltip(self, DB(), self.itemID, nil, "ANCHOR_CURSOR")
-            end
+            -- Ячейка карточки: подсказка стоит РЯДОМ С НЕЙ (ANCHOR_RIGHT), а не
+            -- бегает за мышью — так видно, к какой вещи она относится.
+            if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID) end
         end)
         btn:SetScript("OnLeave", function()
             if GameTooltip then GameTooltip:Hide() end
@@ -1079,7 +1079,11 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
         btn.label:SetPoint("LEFT", icon, "RIGHT", 8, 0)
         btn.label:SetWidth(w - 46 - itemIconW - 8 - 28)
         btn:SetScript("OnEnter", function(self)
-            if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID) end
+            -- Строка списка: подсказка у КУРСОРА (08.12.2026: «при наведении
+            -- показывать рядом с мышкой, а не сбоку у окна»).
+            if self.itemID then
+                CARD.ShowItemTooltip(self, DB(), self.itemID, nil, "ANCHOR_CURSOR")
+            end
         end)
         btn:SetScript("OnLeave", function()
             if GameTooltip then GameTooltip:Hide() end
