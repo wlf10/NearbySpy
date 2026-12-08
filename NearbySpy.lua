@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.6.17
+    NearbySpy 1.7.0
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -5963,7 +5963,11 @@ NSP_DEBUG_PRUNE_VERSION = 2
 -- и следующая проверка SV показывает мёртвое сообщение: так 04.12 в файле жили
 -- `peerStats (a nil value)` с 01.12, хотя фикс лежал в клиенте. Сброс разовый на
 -- версию: новые ошибки запишутся сами, а старые не будут выдавать себя за живые.
-NSP_ERR_RESET_VERSION = 1
+-- Версия сброса «протухших» записей об ошибках. 2 (08.12.2026): сбрасываем и
+-- errLast — он жил дольше счётчиков, и после починки бага в SV оставалась старая
+-- строка (живой файл: три записи при пустом кольце и нулевых счётчиках), то есть
+-- по errLast нельзя было ответить, есть ли ошибки СЕЙЧАС.
+NSP_ERR_RESET_VERSION = 2
 
 function NspClearStaleErrors(db)
     if type(db) ~= "table" then return 0 end
@@ -5973,6 +5977,7 @@ function NspClearStaleErrors(db)
         db.debug.err = nil
         db.debug.errAt = nil
         db.debug.errCount = nil
+        db.debug.errLast = nil
         db.debug.errCleared = (tonumber(db.debug.errCleared) or 0) + 1
     end
     return 1

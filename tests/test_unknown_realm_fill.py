@@ -41,7 +41,7 @@ SOURCE = ADDON / "NearbySpy.lua"
 
 FILL_START = "function NspFillUnknownRealm(db, name, realm)"
 FILL_END = "-- ── Реалм игрока: определение"
-ERR_START = "NSP_ERR_RESET_VERSION = 1"
+ERR_START = "-- Версия сброса «протухших» записей об ошибках."
 ERR_END = "function NspPruneDebug(db)"
 
 
@@ -188,6 +188,11 @@ class StaleErrorResetTests(unittest.TestCase):
         self.assertIsNone(db["debug"]["err"])
         self.assertIsNone(db["debug"]["errAt"])
         self.assertIsNone(db["debug"]["errCount"])
+        # errLast жил дольше счётчиков: в живом SV 08.12.2026 он показывал три
+        # старые ошибки при пустом кольце, и «есть ли ошибки сейчас» по нему
+        # ответить было нельзя
+        self.assertIsNone(db["debug"]["errLast"],
+                          "errLast не сброшен — старые ошибки не отличить от свежих")
         self.assertEqual(1, db["debug"]["errCleared"])
 
     def test_new_errors_survive_the_second_call(self):
