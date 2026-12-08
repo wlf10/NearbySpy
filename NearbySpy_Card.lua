@@ -1182,14 +1182,22 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
         icon:SetSize(itemIconW, itemIconW)
         icon:SetPoint("LEFT", 0, 0)
         btn.icon = icon
+        -- Якорь подсказки — ИКОНКА, а не вся строка (08.12.2026: «привяжи к иконке,
+        -- сейчас он в конце длинной строки и выглядит плохо»). У текстуры нет
+        -- GetLeft/GetTop, поэтому над иконкой лежит невидимый фрейм того же
+        -- размера — он и служит владельцем подсказки.
+        btn.iconHit = CreateFrame("Frame", nil, btn)
+        btn.iconHit:SetPoint("TOPLEFT", icon, "TOPLEFT", 0, 0)
+        btn.iconHit:SetPoint("BOTTOMRIGHT", icon, "BOTTOMRIGHT", 0, 0)
         btn.label = NewLine(btn, "large", 0.95, 0.92, 0.84)
         btn.label:SetPoint("LEFT", icon, "RIGHT", 8, 0)
         btn.label:SetWidth(w - 46 - itemIconW - 8 - 28)
         btn:SetScript("OnEnter", function(self)
-            -- Строка списка: подсказка у КУРСОРА (08.12.2026: «при наведении
-            -- показывать рядом с мышкой, а не сбоку у окна»).
+            -- Подсказка ставится у ИКОНКИ вещи: CARD.PlaceTooltip выбирает сторону
+            -- (справа/слева) и вертикаль по месту на экране, но отсчёт идёт от
+            -- иконки, а не от правого конца строки.
             if self.itemID then
-                CARD.ShowItemTooltip(self, DB(), self.itemID, nil, "ANCHOR_CURSOR")
+                CARD.ShowItemTooltip(self.iconHit or self, DB(), self.itemID, nil, "ANCHOR_RIGHT")
             end
         end)
         btn:SetScript("OnLeave", function()
@@ -1200,7 +1208,7 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
         -- крестик справа (08.12.2026).
         btn:SetScript("OnClick", function(self)
             if self.itemID and CARD.ShowItemTooltip then
-                CARD.ShowItemTooltip(self, DB(), self.itemID, nil, "ANCHOR_CURSOR")
+                CARD.ShowItemTooltip(self.iconHit or self, DB(), self.itemID, nil, "ANCHOR_RIGHT")
             end
         end)
         local del = CreateFrame("Button", nil, btn)

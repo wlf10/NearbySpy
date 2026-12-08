@@ -200,6 +200,28 @@ class FavContentGeometryTests(unittest.TestCase):
                            float(lua.eval("FAV_META.step")))
 
 
+    def test_item_tooltip_is_anchored_to_the_icon(self):
+        """Подсказка вещи отсчитывается от иконки, а не от конца строки.
+
+        Живой дефект 08.12.2026: «сейчас он в конце длинной строки и выглядит
+        плохо» — владельцем подсказки была вся строка шириной почти во всё окно.
+        """
+        lua = self.build(876, 809, -4)
+        self.assertTrue(bool(lua.eval("favRows.items[1].iconHit ~= nil")),
+                        "у строки вещи нет якоря подсказки над иконкой")
+        # ОБЕ точки якоря привязаны к иконке: если хоть одна цепляется к строке,
+        # подсказка снова уезжает к её правому концу
+        for n in (1, 2):
+            self.assertTrue(
+                bool(lua.eval(f"favRows.items[1].iconHit.points[{n}][2] == "
+                              "favRows.items[1].icon")),
+                f"точка {n} якоря подсказки привязана не к иконке")
+        # вызовы подсказки идут через якорь иконки, курсорный режим убран
+        for marker in ("CARD.ShowItemTooltip(self.iconHit or self, DB(), self.itemID, nil, \"ANCHOR_RIGHT\")",):
+            self.assertIn(marker, CARD_SRC, "подсказка вещи не привязана к иконке")
+        self.assertNotIn('CARD.ShowItemTooltip(self, DB(), self.itemID, nil, "ANCHOR_CURSOR")',
+                         CARD_SRC, "остался вызов подсказки от строки")
+
     def test_two_sub_tabs_split_players_and_items(self):
         """Сверху два таба, под ними один список — замечание владельца 08.12.2026."""
         lua = self.build(876, 809, -4)
@@ -450,8 +472,12 @@ class FavWiringTests(unittest.TestCase):
         enter_at = items_block.index('btn:SetScript("OnEnter"')
         leave_at = items_block.index('btn:SetScript("OnLeave"')
         enter = items_block[enter_at:leave_at]
-        self.assertIn("ANCHOR_CURSOR", enter,
-                      "наведение на строку предмета не просит подсказку по курсору")
+        # 08.12.2026 режим сменился: подсказка вещи отсчитывается от ИКОНКИ
+        # (курсор ставил её поверх строки, а конец строки — далеко от вещи)
+        self.assertIn("ANCHOR_RIGHT", enter,
+                      "наведение на строку предмета не просит подсказку у иконки")
+        self.assertIn("self.iconHit", enter,
+                      "подсказка строки предмета не привязана к якорю иконки")
 
         # слоты карточки игрока не должны просить курсор: там подсказка у ячейки
         slot_at = CARD_SRC.index("local function SlotCell")
