@@ -11018,8 +11018,6 @@ end
 NSPSHELL.STYLE = {
     frameExtraW = 24,
     frameExtraH = 60,
-    -- ширина колонки настроек на странице (окно настроек было 380 px)
-    settingsColW = 420,
     frameLevel = 400,
     bg = { 0.055, 0.05, 0.04, 0.98 },
     edge = { 0.42, 0.32, 0.14, 1 },
@@ -11595,22 +11593,38 @@ function NSPSHELL.BuildSettingsPage()
                     self.built = true
                     return self.frame
                 end
+                local pw = (page.GetWidth and page:GetWidth()) or 0
                 local ph = (page.GetHeight and page:GetHeight()) or 0
                 local root = CreateFrame("Frame", nil, page)
-                -- Контейнер = КОЛОНКА настроек: чекбокс держится правого края
-                -- родителя, и на всю ширину страницы строка растягивалась бы
-                -- через экран (окно настроек было 380 px).
+                -- Страница занимает ВСЮ площадь вкладки (08.12.2026: «настройки
+                -- тоже расширить на весь экран»): колонка 420 px оставляла
+                -- пустую половину.
                 root:SetPoint("TOPLEFT", page, "TOPLEFT", 4, -4)
-                root:SetSize(NSPSHELL.STYLE.settingsColW, math.max(1, ph - 8))
+                root:SetSize(math.max(360, pw - 8), math.max(320, ph - 8))
                 if root.SetFrameLevel and page.GetFrameLevel then
                     pcall(root.SetFrameLevel, root, (page:GetFrameLevel() or 1) + 1)
                 end
                 self.root = root
-                local title = NewText(root, 12, 0.86, 0.82, 0.72)
-                title:SetPoint("TOPLEFT", 16, -4)
+                local title = NewText(root, 13, 0.86, 0.82, 0.72)
+                title:SetPoint("TOPLEFT", 16, -6)
                 title:SetText(L("HUB_SETTINGS"))
                 self.title = title
-                self.lastY = NspLayRows(root, -30, self.store, "Page")
+                -- Две колонки: галочки слева, выпадающие списки справа. Ширина
+                -- колонки — половина страницы, поэтому контролы остаются
+                -- читаемыми (не разъезжаются по краям на 880 px), а место
+                -- используется целиком.
+                local rw = (root.GetWidth and root:GetWidth()) or math.max(360, pw - 8)
+                local gap = 16
+                local colW = math.floor((rw - 32 - gap) / 2)
+                local left = CreateFrame("Frame", nil, root)
+                left:SetPoint("TOPLEFT", 8, -30)
+                left:SetSize(colW, 10)
+                local right = CreateFrame("Frame", nil, root)
+                right:SetPoint("TOPLEFT", left, "TOPRIGHT", gap, 0)
+                right:SetSize(colW, 10)
+                self.columns = { left, right }
+                self.lastY = NspLayRows(left, -6, self.store, "Page", "check")
+                self.lastY2 = NspLayRows(right, -6, self.store, "Page", "select")
                 self.built = true
             end
             if self.show then self:show() end
@@ -12102,12 +12116,15 @@ end
 -- клиента и языка, и жёсткие 52 px накладывали длинные строки друг на друга.
 -- nameSuffix нужен потому, что у дропдаунов есть ИМЕНА: два фрейма с одним
 -- именем в WoW — ошибка «duplicate name», поэтому панель клиента получает свои.
-function NspLayRows(parent, startY, store, nameSuffix)
+-- only = "check" | "select" — разложить только строки этого вида: так страница
+-- настроек раскладывает галочки в левую колонку, а выпадающие списки в правую.
+function NspLayRows(parent, startY, store, nameSuffix, only)
     local rows = NspSetRows()
     local y = startY or -16
     local suffix = nameSuffix or ""
     for i = 1, #rows do
         local row = rows[i]
+        if not only or row.kind == only then
         if row.kind == "select" then
             local sel = OptSelect(parent, y, row.ddName .. suffix, row.label, row.desc,
                 row.width, row.entries, row.getter, row.setter)
@@ -12120,6 +12137,7 @@ function NspLayRows(parent, startY, store, nameSuffix)
             store[row.key .. "Label"] = label
             store[row.key .. "Desc"] = desc
             y = y - (4 + OptTextHeight(label, 14) + 3 + OptTextHeight(desc, 22)) - 16
+        end
         end
     end
     return y
@@ -13889,6 +13907,9 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         if type(NSP_CARD) == "table" then
             NSP_CARD.L, NSP_CARD.GetDB = L, GetDB
             NSP_CARD.ClassColor, NSP_CARD.ClassName = ClassColorRGB, ClassDisplayName
+            -- Иконки строк избранного — те же, что в списке игроков (08.12.2026):
+            -- рисуются родными текстурами клиента по классу и фракции.
+            NSP_CARD.ClassIcon, NSP_CARD.FactionIcon = TacticalClassIcon, TacticalFactionIcon
             NSP_CARD.ZoneDisplay, NSP_CARD.Dbg = ZoneDisplay, D
             if type(NSP_INSPECT) == "table" then NSP_CARD.FindUnit = NSP_INSPECT.FindUnit end
         end

@@ -950,13 +950,20 @@ end
 -- разделе считается из высоты (сколько влезает, но не больше 40), ширина строк и
 -- обрезка подписей — из ширины. Та же функция строит и окно (путь отката), и
 -- страницу оболочки, поэтому раскладки не могут разъехаться.
-local favMeta = { width = W, playersMax = FAV_LIST_MAX, itemsMax = FAV_LIST_MAX, step = 22 }
+-- Шаг строк РАЗНЫЙ: у игроков строка с иконкой класса и фракции (24), у
+-- предметов — крупная иконка и крупный шрифт (30). Раньше обе колонки жили на
+-- 22 px, и предметы читались как мелкая сноска (замечание владельца 08.12.2026).
+local favMeta = { width = W, playersMax = FAV_LIST_MAX, itemsMax = FAV_LIST_MAX,
+    step = 24, itemStep = 30, playerRowH = 22, itemRowH = 28,
+    playerIcon = 18, itemIcon = 26 }
 
 function CARD.BuildFavContent(parent, width, height, top, minRows)
     if type(parent) ~= "table" then return end
     local w = math.max(360, tonumber(width) or W)
     local h = math.max(320, tonumber(height) or H)
-    local step, rowH = 22, 20
+    local step, rowH = favMeta.step, favMeta.playerRowH
+    local itemStep, itemRowH = favMeta.itemStep, favMeta.itemRowH
+    local iconW, itemIconW = favMeta.playerIcon, favMeta.itemIcon
     local y = tonumber(top) or -8
     -- два заголовка по 26, зазор между разделами 12, отступ снизу 14
     local usable = h + y - 2 * 26 - 12 - 14
@@ -965,8 +972,9 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
     -- окно держало 9 строк на раздел, и путь отката не должен их потерять.
     local playersMax = math.max(tonumber(minRows) or 1,
         math.min(40, math.floor(half / step)))
-    local itemsMax = playersMax
-    favMeta.width, favMeta.playersMax, favMeta.itemsMax, favMeta.step = w, playersMax, itemsMax, step
+    local itemsMax = math.max(tonumber(minRows) or 1,
+        math.min(40, math.floor(half / itemStep)))
+    favMeta.width, favMeta.playersMax, favMeta.itemsMax = w, playersMax, itemsMax
 
     local rowsTop = y - 24                          -- строки первого раздела
     local itemsHeadY = rowsTop - playersMax * step - 14
@@ -994,9 +1002,20 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
         local btn = CreateFrame("Button", nil, parent)
         btn:SetSize(w - 46, rowH)
         btn:SetPoint("TOPLEFT", 12, rowsTop - (i - 1) * step)
+        -- Иконки как в списке игроков (08.12.2026): класс и фракция рисуются
+        -- родными текстурами клиента; место под них зарезервировано ВСЕГДА,
+        -- иначе строки прыгают при смене игрока.
+        btn.icon = btn:CreateTexture(nil, "ARTWORK")
+        btn.icon:SetSize(iconW, iconW)
+        btn.icon:SetPoint("LEFT", 0, 0)
+        btn.icon:Hide()
+        btn.crest = btn:CreateTexture(nil, "ARTWORK")
+        btn.crest:SetSize(12, 14)
+        btn.crest:SetPoint("LEFT", iconW + 4, 0)
+        btn.crest:Hide()
         btn.label = NewLine(btn, "normal", 0.92, 0.88, 0.78)
-        btn.label:SetPoint("LEFT", 0, 0)
-        btn.label:SetWidth(w - 86)   -- −26 px под крестик удаления
+        btn.label:SetPoint("LEFT", iconW + 22, 0)
+        btn.label:SetWidth(w - 46 - iconW - 22 - 28)   -- место под иконки и крестик
         btn:SetScript("OnClick", function(self)
             if not self.rec then return end
             CARD.Open(self.rec)
@@ -1040,15 +1059,17 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
 
     for i = 1, itemsMax do
         local btn = CreateFrame("Button", nil, parent)
-        btn:SetSize(w - 46, rowH)
-        btn:SetPoint("TOPLEFT", 12, itemsTop - (i - 1) * step)
+        btn:SetSize(w - 46, itemRowH)
+        btn:SetPoint("TOPLEFT", 12, itemsTop - (i - 1) * itemStep)
+        -- Иконка и шрифт крупнее (08.12.2026: «для предметов увеличить иконки и
+        -- шрифт»): 16 px и normal читались как сноска.
         local icon = btn:CreateTexture(nil, "ARTWORK")
-        icon:SetSize(16, 16)
+        icon:SetSize(itemIconW, itemIconW)
         icon:SetPoint("LEFT", 0, 0)
         btn.icon = icon
-        btn.label = NewLine(btn, "normal", 0.92, 0.88, 0.78)
-        btn.label:SetPoint("LEFT", icon, "RIGHT", 5, 0)
-        btn.label:SetWidth(w - 106)   -- −26 px под крестик удаления
+        btn.label = NewLine(btn, "large", 0.95, 0.92, 0.84)
+        btn.label:SetPoint("LEFT", icon, "RIGHT", 8, 0)
+        btn.label:SetWidth(w - 46 - itemIconW - 8 - 28)
         btn:SetScript("OnEnter", function(self)
             if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID) end
         end)
@@ -1095,7 +1116,7 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
 
 
     favEmpty = NewLine(parent, "small", 0.72, 0.68, 0.56)
-    favEmpty:SetPoint("TOPLEFT", 12, itemsTop - itemsMax * step - 6)
+    favEmpty:SetPoint("TOPLEFT", 12, itemsTop - itemsMax * itemStep - 6)
     favEmpty:SetWidth(w - 40)
     favHead.rowsTop, favHead.itemsTop = rowsTop, itemsTop
     return w, h
@@ -1128,6 +1149,21 @@ local function FillFavorites()
             row.rec = rec
             -- ключ избранного: по нему крестик удаляет именно эту запись
             row.favKey = entry.key
+            -- Иконки строки: класс и герб фракции, как в списке игроков.
+            -- Для записи, которой ещё не встречали, места под них остаются
+            -- пустыми, а не исчезают (иначе строки прыгают).
+            if rec and rec.class and row.icon and type(CARD.ClassIcon) == "function" then
+                pcall(CARD.ClassIcon, row.icon, rec.class)
+                row.icon:Show()
+            elseif row.icon then
+                row.icon:Hide()
+            end
+            if rec and rec.faction and row.crest and type(CARD.FactionIcon) == "function" then
+                local okC, drew = pcall(CARD.FactionIcon, row.crest, rec.faction)
+                if okC and drew ~= false then row.crest:Show() else row.crest:Hide() end
+            elseif row.crest then
+                row.crest:Hide()
+            end
             local name = rec and tostring(rec.name or entry.key) or tostring(entry.key)
             local tail = ""
             if not rec then tail = "  -  " .. L("FAV_UNSEEN") end
@@ -1144,7 +1180,13 @@ local function FillFavorites()
                 if ls > 0 then bits[#bits + 1] = L("UI_CONTACT") .. ": " .. When(ls) end
                 if #bits > 0 then tail = "  -  " .. table.concat(bits, " - ") end
             end
-            row.label:SetText(Fit(row.label, name .. tail, fitW - 60))
+            row.label:SetText(Fit(row.label, name .. tail, fitW - 46 - 40))
+            if rec and rec.class and type(CARD.ClassColor) == "function" then
+                local okCol, cr, cg, cb = pcall(CARD.ClassColor, rec.class)
+                if okCol then row.label:SetTextColor(cr or 1, cg or 1, cb or 1) end
+            elseif row.label.SetTextColor then
+                row.label:SetTextColor(0.92, 0.88, 0.78)
+            end
             row.itemID = nil
             row:Show()
         else
@@ -1171,7 +1213,7 @@ local function FillFavorites()
             local nm = (id and ItemName(db, id)) or ("?" .. tostring(entry.key))
             local src = id and CARD.SourceLines(db, id) or {}
             local tail = (#src > 0) and ("  -  " .. src[1]) or ("  -  " .. L("SRC_UNKNOWN_SHORT"))
-            row.label:SetText(Fit(row.label, nm .. tail, fitW - 80))
+            row.label:SetText(Fit(row.label, nm .. tail, fitW - 46 - (favMeta.itemIcon or 26) - 8 - 28))
             row:Show()
         else
             row.itemID = nil

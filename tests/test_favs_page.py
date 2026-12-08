@@ -156,6 +156,31 @@ class FavContentGeometryTests(unittest.TestCase):
         self.assertGreater(w_wide, w_narrow, "ширина строк не тянется за шириной хозяина")
         self.assertTrue(bool(wide.eval("FAV_META.width == 876")))
 
+
+    def test_player_rows_have_class_and_faction_icons(self):
+        """Иконки строк — как в списке игроков (08.12.2026)."""
+        lua = self.build(876, 809, -4)
+        row = lua.eval("favRows.players[1]")
+        self.assertIsNotNone(row.icon, "у строки игрока нет иконки класса")
+        self.assertIsNotNone(row.crest, "у строки игрока нет герба фракции")
+        self.assertEqual(float(row.icon.w), 18, "иконка класса не того размера")
+        self.assertEqual(float(row.crest.w), 12, "герб не того размера")
+        # имя сдвинуто вправо, чтобы иконки не наезжали на текст
+        point = row.label.points[1]   # {"LEFT", x, y}
+        self.assertGreaterEqual(float(point[2]), 30,
+                                "имя начинается прямо на иконке")
+
+    def test_item_rows_use_a_bigger_icon_and_font(self):
+        """Предметы: крупная иконка и крупный шрифт (замечание владельца)."""
+        lua = self.build(876, 809, -4)
+        row = lua.eval("favRows.items[1]")
+        self.assertEqual(float(row.icon.w), 26, "иконка предмета не увеличена")
+        self.assertEqual(str(row.label.style), "large", "шрифт предмета не увеличен")
+        self.assertEqual(float(row.h), 28, "строка предмета не стала выше")
+        # и строки предметов идут с большим шагом, чем строки игроков
+        self.assertGreater(float(lua.eval("FAV_META.itemStep")),
+                           float(lua.eval("FAV_META.step")))
+
     def test_content_stays_inside_the_host_height(self):
         lua = self.build(876, 809, -4)
         last_y = float(lua.eval("(function()"
@@ -284,6 +309,16 @@ class FavWiringTests(unittest.TestCase):
                       "открытие избранного не переключает вкладку оболочки")
         self.assertNotIn("OpenFavWindow", block,
                          "вкладка не должна открывать отдельное окно избранного")
+
+
+    def test_fill_draws_icons_and_class_colour(self):
+        """Заполнение рисует иконки класса/фракции и красит имя по классу."""
+        start = CARD_SRC.index("local function FillFavorites()")
+        block = CARD_SRC[start:CARD_SRC.index("local function InstallCatchHook", start)]
+        for call in ("CARD.ClassIcon", "CARD.FactionIcon", "CARD.ClassColor"):
+            self.assertIn(call, block, f"строки избранного не используют {call}")
+        self.assertIn("row.crest:Hide()", block,
+                      "при отсутствии фракции герб не гасится — останется чужой")
 
     def test_refresh_covers_the_shell_page(self):
         start = CARD_SRC.index("function CARD.Refresh()")

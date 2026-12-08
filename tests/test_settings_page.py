@@ -163,15 +163,40 @@ function NspRelabelRows(store) RELABEL_STORE = store end
         self.assertEqual(int(self.g.OPEN_OPTIONS), 0,
                          "вкладка пошла прежним путём (NspOpenOptions) вместо страницы")
 
-    def test_rows_are_laid_into_the_page_container(self):
+    def test_rows_are_laid_into_two_columns_of_the_page(self):
+        """Страница настроек занимает всю площадь: галочки слева, списки справа."""
         self.g.TestShell.Build()
         self.g.TestShell.Select("settings")
         page = self.g.TestShell.pages.settings
+        self.assertIsNotNone(page.root, "у страницы нет контейнера")
         self.assertTrue(self.lua.eval(
-            "LAY_PARENT ~= nil and LAY_PARENT == NSPSHELL.pages.settings.root"),
-            "строки настроек разложены не в контейнере страницы")
-        self.assertTrue(self.lua.eval("LAY_PARENT ~= NSPSHELL.page"),
-                        "строки разложены прямо в общую страницу оболочки")
+            "NSPSHELL.pages.settings.root ~= NSPSHELL.page"),
+            "контейнер совпал со страницей — содержимое останется на всех табах")
+        cols = page.columns
+        self.assertIsNotNone(cols, "у страницы нет двух колонок")
+        n = int(self.lua.eval("function(t) return #t end")(cols))
+        self.assertEqual(n, 2, "ожидались две колонки (галочки и списки)")
+        self.assertTrue(self.lua.eval(
+            "LAY_PARENT ~= nil and (LAY_PARENT == NSPSHELL.pages.settings.columns[1]"
+            " or LAY_PARENT == NSPSHELL.pages.settings.columns[2])"),
+            "строки разложены не в колонках страницы")
+        # оба вида строк (галочки и дропдауны) разложены — вызовов было два
+        self.assertTrue(self.lua.eval(
+            "NSPSHELL.pages.settings.lastY ~= nil and NSPSHELL.pages.settings.lastY2 ~= nil"),
+            "разложен только один вид строк")
+
+    def test_page_uses_the_full_width(self):
+        """Колонки делят ширину страницы, а не сидят в полосе 420 px."""
+        self.g.TestShell.Build()
+        self.g.TestShell.Select("settings")
+        page = self.g.TestShell.pages.settings
+        root_w = float(self.lua.eval("function() return NSPSHELL.pages.settings.root.w end")())
+        col_w = float(self.lua.eval("function() return NSPSHELL.pages.settings.columns[1].w end")())
+        self.assertGreater(root_w, 700, f"контейнер не растянут: {root_w}")
+        self.assertGreater(col_w, 300, f"колонка слишком узкая: {col_w}")
+        # две колонки с зазором почти заполняют ширину
+        self.assertGreaterEqual(2 * col_w + 20, root_w - 60,
+                                f"колонки не занимают ширину страницы: {2*col_w} из {root_w}")
 
     def test_rows_get_their_own_name_suffix(self):
         self.g.TestShell.Build()
