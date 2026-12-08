@@ -251,34 +251,159 @@ NspBuildServerContent(ROOT, {W}, {H}, -8, true)
         self.assertTrue(bool(lua.eval("SVR.heatCells[1][23] ~= nil")))
         self.assertTrue(bool(lua.eval("SVR.heatCells[1][24] == nil")))
 
-    def test_class_rows_grow_with_the_window_height(self):
+    def test_class_rows_follow_the_column_width(self):
+        """Классы живут в половине панели: ширина строки следует за окном."""
         _, svr_big = self.build(876, 809)
         _, svr_small = self.build(460, 620)
         row_big = svr_big.classRows[1]
         row_small = svr_small.classRows[1]
-        self.assertGreater(float(row_big.h), float(row_small.h),
-                           "высота строк классов не тянется за окном")
         self.assertGreater(float(row_big.w), float(row_small.w),
                            "ширина строк классов не тянется за окном")
+        self.assertGreaterEqual(float(row_small.h), 14,
+                                "строка класса схлопнулась ниже читаемого")
 
-    def test_zone_strip_is_pinned_to_the_bottom(self):
-        _, svr = self.build(876, 809)
-        panel = svr.zones.parent0
+    def test_zone_panel_is_pinned_to_the_bottom(self):
+        """Зоны — десять строк у нижней кромки, под колонками."""
+        lua, svr = self.build(876, 809)
+        panel = svr.zoneRows[1].parent0
         y = float(panel.points[1][3])
-        self.assertAlmostEqual(y, -(809 - 16 - 56), places=1,
-                               msg="ряд зон не прижат к низу содержимого")
-        self.assertGreaterEqual(y - float(panel.h), -809,
-                                "содержимое вылезает за нижний край страницы")
+        # панель зон должна стоять ниже колонок и не вылезать за страницу
+        self.assertGreaterEqual(y - float(panel.h), -809 + 8,
+                                "панель зон вылезает за нижний край")
+        self.assertLessEqual(y, -400, f"панель зон слишком высоко: {y}")
+        self.assertEqual(int(lua.eval("#SVR.zoneRows")), 10,
+                         "в панели зон не десять строк")
 
-    def test_content_does_not_overlap_the_zone_strip(self):
+    def test_columns_do_not_overlap_the_zone_panel(self):
         _, svr = self.build(876, 809)
         class_panel = svr.classRows[1].parent0
         y = float(class_panel.points[1][3])
         bottom = y - float(class_panel.h)
-        zone_top = float(svr.zones.parent0.points[1][3])
+        zone_top = float(svr.zoneRows[1].parent0.points[1][3])
         # координаты отрицательные: «выше» = больше по значению
         self.assertGreaterEqual(bottom, zone_top - 0.01,
-                                "панель классов налезает на ряд зон")
+                                "колонка классов налезает на панель зон")
+
+    def test_new_blocks_exist(self):
+        """Фракции полосой, уровни с декадами, зоны и подвал с локальной базой."""
+        _, svr = self.build(876, 809)
+        self.assertIsNotNone(svr.facH, "нет полосы фракций")
+        self.assertIsNotNone(svr.facA, "нет второй половины полосы фракций")
+        self.assertIsNotNone(svr.lvlStats, "нет строки статистики уровней")
+        self.assertEqual(len(svr.lvlRows), 6, "декад должно быть шесть")
+        self.assertEqual(len(svr.zoneRows), 10, "зон должно быть десять строк")
+        self.assertIsNotNone(svr.localLine, "нет строки локальной базы")
+
+
+FILL_PRELUDE = r"""
+-- тексты с ПЛЕЙСХОЛДЕРАМИ: проверяем не «какая строка подставилась», а числа
+function L(key)
+    if key == "SVR_LVL_STATS" then return "%s|%s|%s" end
+    if key == "SVR_LOCAL" then return "rec=%s snap=%s" end
+    if key == "SVR_PEAK" then return "peak %s %s %s" end
+    return "L:" .. tostring(key)
+end
+function PlayerRealm() return "?" end
+DBOX = { game = "forever", nPlayers = 1234, gearRing = { "a", "b", "c" } }
+function GetDB() return DBOX end
+function date(fmt, ts) return "08.12.2026" end
+function time() return 1796745234 end
+BreakUpLargeNumbers = nil
+LOCALIZED_CLASS_NAMES_MALE = { MAGE = "Mage", HUNTER = "Hunter" }
+"""
+
+
+class ServerFillTests(unittest.TestCase):
+    """Заливка данных: проценты фракций, уровни, зоны, локальная база."""
+
+    def build(self, datapack="PACK"):
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(MOCK + FILL_PRELUDE)
+        # блок объявляет FillServerWindow локально: забираем его алиасом
+        src = server_block()
+        tail = "\nFILL = FillServerWindow\nNspBuild = NspBuildServerContent\nSVR = svr\n"
+        svr = lua.execute(MOCK + FILL_PRELUDE + src + tail + "return svr\n")
+        lua.execute("""
+ROOT = CreateFrame("Frame", nil, nil)
+ROOT:SetSize(876, 809)
+NspBuild(ROOT, 876, 809, -8, true)
+""")
+        lua.execute(datapack)
+        lua.execute("FILL()")
+        return lua, svr
+
+    PACK = r"""
+NearbySpyData = {
+    generated = 1796745234,
+    source = "realmstats.net",
+    games = {
+        ["forever"] = {
+            total = 100,
+            classes = { MAGE = 60, HUNTER = 40 },
+            factions = { Horde = 30, Alliance = 70 },
+            levels = (function()
+                local t = {}
+                for i = 1, 60 do t[i] = 0 end
+                t[10] = 50
+                t[30] = 50
+                return t
+            end)(),
+            zones = { { "Zone A", 50 }, { "Zone B", 30 }, { "Zone C", 20 } },
+            heat = { [1] = { [1] = 10 } },
+        },
+    },
+}
+"""
+
+    def test_faction_share_is_shown_with_percent(self):
+        lua, svr = self.build(self.PACK)
+        text = str(svr.facH and svr.factions.text or "")
+        self.assertIn("L:HORDE 30 (30%)", text, f"доля орды не посчитана: {text}")
+        self.assertIn("L:ALLIANCE 70 (70%)", text, f"доля альянса не посчитана: {text}")
+
+    def test_faction_bar_splits_by_share(self):
+        lua, svr = self.build(self.PACK)
+        bar_w = float(lua.eval("SVR.facBar.w"))
+        h_w = float(lua.eval("SVR.facH.w"))
+        a_w = float(lua.eval("SVR.facA.w"))
+        self.assertAlmostEqual(h_w, bar_w * 0.3, delta=2, msg="полоса орды не по доле")
+        self.assertAlmostEqual(h_w + a_w, bar_w, delta=2, msg="полосы не покрывают трек")
+
+    def test_level_stats_are_computed_from_the_snapshot(self):
+        # уровни: 50 на 10-м и 50 на 30-м → средний 20.0, медиана 10, на 60: 0%
+        lua, svr = self.build(self.PACK)
+        self.assertEqual(str(svr.lvlStats.text), "20.0|10|0",
+                         f"статистика уровней неверна: {svr.lvlStats.text}")
+
+    def test_decades_bucket_the_levels(self):
+        lua, svr = self.build(self.PACK)
+        first = svr.lvlRows[1]
+        third = svr.lvlRows[3]
+        self.assertEqual(str(first.label.text), "1-10")
+        self.assertEqual(str(third.label.text), "21-30")
+        self.assertIn("50", str(first.value.text))
+        self.assertIn("50", str(third.value.text))
+        self.assertIn("0", str(svr.lvlRows[2].value.text))
+
+    def test_zones_are_listed_ten_rows(self):
+        lua, svr = self.build(self.PACK)
+        self.assertEqual(str(svr.zoneRows[1].label.text), "Zone A")
+        self.assertEqual(str(svr.zoneRows[1].value.text), "50")
+        # третья зона на месте, дальше строки пустые и скрыты
+        self.assertEqual(str(svr.zoneRows[3].label.text), "Zone C")
+        self.assertFalse(bool(lua.eval("SVR.zoneRows[4]:IsShown()")),
+                         "пустая строка зон осталась видимой")
+
+    def test_local_base_line_counts_records_and_snapshots(self):
+        lua, svr = self.build(self.PACK)
+        self.assertEqual(str(svr.localLine.text), "rec=1234 snap=3",
+                         f"локальная база посчитана неверно: {svr.localLine.text}")
+
+    def test_no_datapack_reports_and_does_not_crash(self):
+        lua, svr = self.build("NearbySpyData = nil")
+        self.assertTrue(bool(lua.eval("SVR.nodata:IsShown()")), "нет сообщения об отсутствии данных")
+        self.assertEqual(str(svr.lvlStats.text), "")
+        self.assertEqual(str(svr.localLine.text), "")
 
 
 if __name__ == "__main__":

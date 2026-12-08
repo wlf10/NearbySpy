@@ -10657,27 +10657,51 @@ function NspBuildServerContent(parent, W, H, top, heading)
         y = y - 26
     end
 
+    -- ── Шапка: дата снимка, свежесть, всего игроков, фракции полосой ─────────
     svr.date = NewText(parent, 9, 0.62, 0.55, 0.42); svr.date:SetPoint("TOPLEFT", pad, y)
     svr.stale = NewText(parent, 9, 0.9, 0.6, 0.2); svr.stale:SetPoint("TOPRIGHT", -pad, y)
     svr.stale:SetJustifyH("RIGHT")
-    y = y - 24
-    svr.total = NewText(parent, 16, 0.93, 0.91, 0.87); svr.total:SetPoint("TOPLEFT", pad, y)
+    y = y - 22
+    svr.total = NewText(parent, 18, 0.93, 0.91, 0.87); svr.total:SetPoint("TOPLEFT", pad, y)
     svr.totalLbl = NewText(parent, 9, 0.62, 0.55, 0.42)
     svr.totalLbl:SetPoint("LEFT", svr.total, "RIGHT", 6, -3); svr.totalLbl:SetText(L("SVR_TOTAL"))
     y = y - 28
-    svr.factions = NewText(parent, 10, 0.8, 0.78, 0.7); svr.factions:SetPoint("TOPLEFT", pad, y)
-    y = y - 26
 
-    local function Panel(py, ph)
+    -- Фракции: полоса соотношения (орда слева, альянс справа) + подпись с долями.
+    -- Раньше была одна строка текстом — по ней не видно перекоса (08.12.2026).
+    local facW = panelW - 16
+    local facBar = CreateFrame("Frame", nil, parent)
+    facBar:SetPoint("TOPLEFT", pad, y); facBar:SetSize(facW, 10)
+    local facBg = facBar:CreateTexture(nil, "BACKGROUND")
+    facBg:SetAllPoints(); facBg:SetColorTexture(0.1, 0.08, 0.05, 1)
+    svr.facBar = facBar
+    svr.facH = facBar:CreateTexture(nil, "ARTWORK")
+    svr.facH:SetPoint("TOPLEFT", 0, 0); svr.facH:SetPoint("BOTTOMLEFT", 0, 0)
+    svr.facH:SetWidth(1); svr.facH:SetColorTexture(0.78, 0.3, 0.26, 1)
+    svr.facA = facBar:CreateTexture(nil, "ARTWORK")
+    svr.facA:SetPoint("TOPRIGHT", 0, 0); svr.facA:SetPoint("BOTTOMRIGHT", 0, 0)
+    svr.facA:SetWidth(1); svr.facA:SetColorTexture(0.36, 0.55, 0.9, 1)
+    y = y - 16
+    svr.factions = NewText(parent, 10, 0.8, 0.78, 0.7); svr.factions:SetPoint("TOPLEFT", pad, y)
+    y = y - 22
+
+    local function Panel(py, ph, pw, px)
         local panel = CreateFrame("Frame", nil, parent)
-        panel:SetPoint("TOPLEFT", pad, py); panel:SetSize(panelW, ph)
+        panel:SetPoint("TOPLEFT", px or pad, py); panel:SetSize(pw or panelW, ph)
         local bg = panel:CreateTexture(nil, "BACKGROUND"); bg:SetAllPoints()
         bg:SetColorTexture(0.07, 0.055, 0.035, 1)
+        local edge = { { "TOPLEFT", "TOPRIGHT", "SetHeight" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "SetHeight" },
+                       { "TOPLEFT", "BOTTOMLEFT", "SetWidth" }, { "TOPRIGHT", "BOTTOMRIGHT", "SetWidth" } }
+        for i = 1, #edge do
+            local e = edge[i]
+            local line = panel:CreateTexture(nil, "BORDER")
+            line:SetPoint(e[1]); line:SetPoint(e[2]); line[e[3]](line, 1)
+            line:SetColorTexture(0.24, 0.19, 0.1, 0.9)
+        end
         return panel
     end
 
-    -- heat grid: 7 days x 24 hours. Шаг считается от ширины панели, поэтому при
-    -- растягивании окна сетка занимает всю ширину, а не жмётся в 360 px.
+    -- ── Теплокарта 7×24 на всю ширину ───────────────────────────────────────
     local stepX = math.max(12, math.floor((panelW - 44) / 24))
     local cellW = math.max(8, stepX - 2)
     local stepY = math.max(12, math.min(26, math.floor(stepX * 0.8)))
@@ -10711,52 +10735,147 @@ function NspBuildServerContent(parent, W, H, top, heading)
     svr.peak = NewText(heatPanel, 8, 0.55, 0.47, 0.32); svr.peak:SetPoint("BOTTOMLEFT", 8, 6)
     y = y - heatH - 8
 
-    -- class bars: полоса и высота строки считаются от панели и остатка высоты —
-    -- иначе на высокой странице строки остаются по 19 px и низ пустует.
-    local rowW = panelW - 16
-    local barLeft, barRight = 96, 6
-    local barW = math.max(80, rowW - barLeft - barRight)
-    local zoneH = 56
-    local classH = math.max(120, H + y - zoneH - 8 - 16)
-    local rowH = math.max(16, math.min(30, math.floor((classH - 30) / 9)))
-    local classPanel = Panel(y, classH)
+    -- ── Две колонки: классы | уровни; ниже зоны и подвал с локальной базой ──
+    local colGap = 8
+    local colW = math.floor((panelW - colGap) / 2)
+    local zoneRows = 10
+    local zoneH = 24 + zoneRows * 20 + 6
+    local footerH = 16
+    -- Низ страницы: подвал прижат к кромке, панель зон стоит НАД подвалом,
+    -- колонки занимают остаток. Все три числа выводятся из высоты, иначе на
+    -- высокой странице панель зон уезжала за нижний край (08.12.2026).
+    local bottom = -(H - pad)
+    local footerY = bottom + footerH
+    local zonesTop = footerY + 6 + zoneH
+    local colH = math.max(110, y - zonesTop - 8)
+
+    -- Классы: все 9 с полосами и долями (было топ-3 без процентов)
+    local classPanel = Panel(y, colH, colW)
     local ct = NewText(classPanel, 9, 0.62, 0.55, 0.42); ct:SetPoint("TOPLEFT", 8, -7)
     ct:SetText(L("SVR_CLASSES"))
+    local classRowH = math.max(14, math.min(24, math.floor((colH - 26) / 9) - 1))
+    local classRowW = colW - 16
+    local classBarLeft = 74
+    local classBarW = math.max(40, classRowW - classBarLeft - 66)
     svr.classRows = {}
     for i = 1, 9 do
         local row = CreateFrame("Frame", nil, classPanel)
-        row:SetSize(rowW, rowH); row:SetPoint("TOPLEFT", 8, -22 - (i - 1) * (rowH + 1))
-        row.label = NewText(row, 10, 0.9, 0.88, 0.8); row.label:SetPoint("LEFT")
-        row.label:SetWidth(90); row.label:SetJustifyH("LEFT")
+        row:SetSize(classRowW, classRowH)
+        row:SetPoint("TOPLEFT", 8, -24 - (i - 1) * (classRowH + 1))
+        row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(14, 14); row.icon:SetPoint("LEFT")
+        row.label = NewText(row, 9, 0.9, 0.88, 0.8); row.label:SetPoint("LEFT", 18, 0)
+        row.label:SetWidth(classBarLeft - 20); row.label:SetJustifyH("LEFT")
         local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
         if okBar and bar and bar.SetMinMaxValues then
-            bar:SetPoint("LEFT", barLeft, 0); bar:SetSize(barW, math.max(9, rowH - 5))
+            bar:SetPoint("LEFT", classBarLeft, 0); bar:SetSize(classBarW, math.max(7, classRowH - 6))
             bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
             bar:SetMinMaxValues(0, 1); bar:SetValue(0)
             local barBg = bar:CreateTexture(nil, "BACKGROUND"); barBg:SetAllPoints()
             barBg:SetColorTexture(0.1, 0.08, 0.05, 1)
             row.bar = bar
-            row.value = NewText(bar, 9, 0.95, 0.93, 0.88); row.value:SetPoint("RIGHT", -4, 0)
-            row.value:SetShadowOffset(1, -1); row.value:SetShadowColor(0, 0, 0, 0.9)
+            row.value = NewText(row, 9, 0.95, 0.93, 0.88)
+            row.value:SetPoint("LEFT", bar, "RIGHT", 4, 0)
+            row.value:SetWidth(60); row.value:SetJustifyH("LEFT")
         else
             if bar and bar.Hide then bar:Hide() end
-            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", barLeft, 0)
-            track:SetSize(barW, 8); track:SetColorTexture(0.1, 0.08, 0.05, 1)
-            row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", barLeft, 0)
-            row.fill:SetHeight(8); row.fill:SetWidth(1)
-            row.barW = barW
-            row.value = NewText(row, 9); row.value:SetPoint("LEFT", barLeft + barW + 4, 0)
+            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", classBarLeft, 0)
+            track:SetSize(classBarW, 7); track:SetColorTexture(0.1, 0.08, 0.05, 1)
+            row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", classBarLeft, 0)
+            row.fill:SetHeight(7); row.fill:SetWidth(1)
+            row.barW = classBarW
+            row.value = NewText(row, 9); row.value:SetPoint("LEFT", classBarLeft + classBarW + 4, 0)
+            row.value:SetWidth(60)
         end
         svr.classRows[i] = row
     end
 
-    -- зоны — последняя полоса, прижатая к низу содержимого
-    local zoneY = -(H - 16 - zoneH)
-    local zonePanel = Panel(zoneY, zoneH)
+    -- Уровни: три числа (средний, медиана, доля 60-х) + шесть полос по декадам
+    local lvlPanel = Panel(y, colH, colW, pad + colW + colGap)
+    local lt = NewText(lvlPanel, 9, 0.62, 0.55, 0.42); lt:SetPoint("TOPLEFT", 8, -7)
+    lt:SetText(L("SVR_LEVELS"))
+    svr.lvlTitle = lt
+    svr.lvlStats = NewText(lvlPanel, 9, 0.85, 0.82, 0.75)
+    svr.lvlStats:SetPoint("TOPLEFT", 8, -24); svr.lvlStats:SetWidth(colW - 16)
+    svr.lvlStats:SetJustifyH("LEFT")
+    local lvlRowW = colW - 16
+    local lvlBarLeft = 52
+    local lvlBarW = math.max(40, lvlRowW - lvlBarLeft - 56)
+    svr.lvlRows = {}
+    local lvlTop = -46
+    for i = 1, 6 do
+        local row = CreateFrame("Frame", nil, lvlPanel)
+        row:SetSize(lvlRowW, 18)
+        row:SetPoint("TOPLEFT", 8, lvlTop - (i - 1) * 20)
+        row.label = NewText(row, 9, 0.8, 0.76, 0.66); row.label:SetPoint("LEFT")
+        row.label:SetWidth(lvlBarLeft - 6); row.label:SetJustifyH("LEFT")
+        local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
+        if okBar and bar and bar.SetMinMaxValues then
+            bar:SetPoint("LEFT", lvlBarLeft, 0); bar:SetSize(lvlBarW, 9)
+            bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
+            bar:SetMinMaxValues(0, 1); bar:SetValue(0)
+            bar:SetStatusBarColor(0.78, 0.62, 0.24, 0.95)
+            local barBg = bar:CreateTexture(nil, "BACKGROUND"); barBg:SetAllPoints()
+            barBg:SetColorTexture(0.1, 0.08, 0.05, 1)
+            row.bar = bar
+            row.value = NewText(row, 9, 0.9, 0.86, 0.76)
+            row.value:SetPoint("LEFT", bar, "RIGHT", 4, 0)
+            row.value:SetWidth(52)
+        else
+            if bar and bar.Hide then bar:Hide() end
+            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", lvlBarLeft, 0)
+            track:SetSize(lvlBarW, 7); track:SetColorTexture(0.1, 0.08, 0.05, 1)
+            row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", lvlBarLeft, 0)
+            row.fill:SetHeight(7); row.fill:SetWidth(1)
+            row.barW = lvlBarW
+            row.value = NewText(row, 9); row.value:SetPoint("LEFT", lvlBarLeft + lvlBarW + 4, 0)
+            row.value:SetWidth(52)
+        end
+        svr.lvlRows[i] = row
+    end
+
+    -- Зоны: десять строк с полосами (в датапаке их до десяти)
+    local zonePanel = Panel(zonesTop, zoneH)
     local zt = NewText(zonePanel, 9, 0.62, 0.55, 0.42); zt:SetPoint("TOPLEFT", 8, -7)
     zt:SetText(L("SVR_ZONES"))
-    svr.zones = NewText(zonePanel, 9, 0.85, 0.82, 0.75); svr.zones:SetPoint("TOPLEFT", 8, -21)
-    svr.zones:SetWidth(rowW); svr.zones:SetJustifyH("LEFT")
+    local zoneRowW = panelW - 16
+    local zoneBarLeft = 250
+    local zoneBarW = math.max(60, zoneRowW - zoneBarLeft - 70)
+    svr.zoneRows = {}
+    for i = 1, zoneRows do
+        local row = CreateFrame("Frame", nil, zonePanel)
+        row:SetSize(zoneRowW, 18)
+        row:SetPoint("TOPLEFT", 8, -24 - (i - 1) * 20)
+        row.label = NewText(row, 9, 0.85, 0.82, 0.75); row.label:SetPoint("LEFT")
+        row.label:SetWidth(zoneBarLeft - 8); row.label:SetJustifyH("LEFT")
+        local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
+        if okBar and bar and bar.SetMinMaxValues then
+            bar:SetPoint("LEFT", zoneBarLeft, 0); bar:SetSize(zoneBarW, 9)
+            bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
+            bar:SetMinMaxValues(0, 1); bar:SetValue(0)
+            bar:SetStatusBarColor(0.42, 0.62, 0.42, 0.95)
+            local barBg = bar:CreateTexture(nil, "BACKGROUND"); barBg:SetAllPoints()
+            barBg:SetColorTexture(0.1, 0.08, 0.05, 1)
+            row.bar = bar
+            row.value = NewText(row, 9, 0.9, 0.86, 0.76)
+            row.value:SetPoint("LEFT", bar, "RIGHT", 4, 0)
+            row.value:SetWidth(64)
+        else
+            if bar and bar.Hide then bar:Hide() end
+            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", zoneBarLeft, 0)
+            track:SetSize(zoneBarW, 7); track:SetColorTexture(0.1, 0.08, 0.05, 1)
+            row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", zoneBarLeft, 0)
+            row.fill:SetHeight(7); row.fill:SetWidth(1)
+            row.barW = zoneBarW
+            row.value = NewText(row, 9); row.value:SetPoint("LEFT", zoneBarLeft + zoneBarW + 4, 0)
+            row.value:SetWidth(64)
+        end
+        svr.zoneRows[i] = row
+    end
+
+    -- Подвал: локальная база (свои данные, не сайт)
+    svr.localLine = NewText(parent, 8, 0.55, 0.5, 0.4)
+    svr.localLine:SetPoint("BOTTOMLEFT", pad, -footerY)
+    svr.localLine:SetWidth(panelW); svr.localLine:SetJustifyH("LEFT")
 
     svr.nodata = NewText(parent, 11, 0.9, 0.85, 0.7)
     svr.nodata:SetPoint("CENTER"); svr.nodata:SetWidth(math.max(240, W - 80))
@@ -10803,7 +10922,25 @@ local function FillServerWindow()
         -- would claim data the module does not have
         if svr.heatTitle then svr.heatTitle:SetText(L("SVR_PRIME")) end
         svr.date:SetText(""); svr.stale:SetText(""); svr.total:SetText(""); svr.factions:SetText("")
-        svr.peak:SetText(""); svr.zones:SetText("")
+        svr.peak:SetText("")
+        if svr.lvlStats then svr.lvlStats:SetText("") end
+        if svr.localLine then svr.localLine:SetText("") end
+        for i = 1, #(svr.lvlRows or {}) do
+            local row = svr.lvlRows[i]
+            if row then
+                row.label:SetText(""); row.value:SetText("")
+                if row.bar then row.bar:SetValue(0) elseif row.fill then row.fill:SetWidth(1) end
+            end
+        end
+        for i = 1, #(svr.zoneRows or {}) do
+            local row = svr.zoneRows[i]
+            if row then
+                row.label:SetText(""); row.value:SetText("")
+                if row.bar then row.bar:SetValue(0) elseif row.fill then row.fill:SetWidth(1) end
+            end
+        end
+        if svr.facH then svr.facH:SetWidth(1) end
+        if svr.facA then svr.facA:SetWidth(1) end
         for d = 1, 7 do for h = 0, 23 do svr.heatCells[d][h]:SetColorTexture(0.94, 0.73, 0.04, 0.04) end end
         for i = 1, 9 do
             local row = svr.classRows[i]
@@ -10825,10 +10962,26 @@ local function FillServerWindow()
 
     svr.total:SetText(fmt(tonumber(g.total) or 0))
     local f = g.factions or {}
+    local nHorde, nAlli = tonumber(f.Horde) or 0, tonumber(f.Alliance) or 0
+    local sumFac = nHorde + nAlli
+    local function share(n) return sumFac > 0 and math.floor(n / sumFac * 100 + 0.5) or 0 end
     local fparts = {}
-    if tonumber(f.Alliance) then fparts[#fparts + 1] = "|cff6699ff" .. L("ALLIANCE") .. " " .. fmt(tonumber(f.Alliance)) .. "|r" end
-    if tonumber(f.Horde) then fparts[#fparts + 1] = "|cffff6666" .. L("HORDE") .. " " .. fmt(tonumber(f.Horde)) .. "|r" end
-    svr.factions:SetText(table.concat(fparts, " ; "))
+    if sumFac > 0 then
+        fparts[#fparts + 1] = "|cffff6666" .. L("HORDE") .. " " .. fmt(nHorde)
+            .. " (" .. share(nHorde) .. "%)|r"
+        fparts[#fparts + 1] = "|cff6699ff" .. L("ALLIANCE") .. " " .. fmt(nAlli)
+            .. " (" .. share(nAlli) .. "%)|r"
+    end
+    svr.factions:SetText(table.concat(fparts, "  -  "))
+    -- полоса: орда слева, альянс справа; ширины считаются от её реальной ширины
+    if svr.facBar and svr.facH and svr.facA then
+        local barW = (svr.facBar.GetWidth and svr.facBar:GetWidth()) or 0
+        if barW <= 0 then barW = 600 end
+        local hW = sumFac > 0 and math.floor(barW * nHorde / sumFac + 0.5) or 1
+        if hW < 1 then hW = 1 end
+        svr.facH:SetWidth(hW)
+        svr.facA:SetWidth(math.max(1, barW - hW))
+    end
 
     -- datapack heat is UTC; rotate into the display timezone (settings
     -- override, else system clock) so the map matches the site
@@ -10898,14 +11051,84 @@ local function FillServerWindow()
         end
     end
 
-    local zp = {}
-    for i, z in ipairs(g.zones or {}) do
-        if i > 5 then break end
-        if type(z) == "table" then
-            zp[#zp + 1] = tostring(z[1]) .. " " .. fmt(tonumber(z[2]) or 0)
+    -- ── Уровни: средний, медиана, доля 60-х и шесть полос по декадам ────────
+    local lv = {}
+    local lvN, lvSum = 0, 0
+    for i = 1, 60 do
+        local n = tonumber((g.levels or {})[i]) or 0
+        lv[i] = n
+        lvN = lvN + n
+        lvSum = lvSum + n * i
+    end
+    local lvAvg, lvMed, lvMax = 0, 0, lv[60] or 0
+    if lvN > 0 then
+        lvAvg = lvSum / lvN
+        local acc = 0
+        for i = 1, 60 do
+            acc = acc + (lv[i] or 0)
+            if acc * 2 >= lvN then lvMed = i break end
         end
     end
-    svr.zones:SetText(table.concat(zp, " ; "))
+    if svr.lvlStats then
+        svr.lvlStats:SetText(lvN > 0 and L("SVR_LVL_STATS"):format(
+            ("%.1f"):format(lvAvg), tostring(lvMed),
+            tostring(math.floor(lvMax / lvN * 100 + 0.5))) or "")
+    end
+    -- декады: 1-9, 10-19, ... 50-59 и 60 отдельно
+    local decade = {}
+    local decadeMax = 0
+    for i = 1, 6 do decade[i] = 0 end
+    for levelNum = 1, 60 do
+        local bucket = math.min(6, math.floor((levelNum - 1) / 10) + 1)
+        decade[bucket] = decade[bucket] + (lv[levelNum] or 0)
+    end
+    for i = 1, 6 do if decade[i] > decadeMax then decadeMax = decade[i] end end
+    for i = 1, #(svr.lvlRows or {}) do
+        local row, count = svr.lvlRows[i], decade[i] or 0
+        local lo = (i - 1) * 10 + 1
+        local hi = (i == 6) and 60 or (i * 10)
+        row.label:SetText(lo .. "-" .. hi)
+        row.value:SetText(fmt(count) .. (lvN > 0 and ("  " .. math.floor(count / lvN * 100 + 0.5) .. "%") or ""))
+        if row.bar then
+            row.bar:SetMinMaxValues(0, math.max(1, decadeMax)); row.bar:SetValue(count)
+        elseif row.fill then
+            row.fill:SetWidth(math.max(1, (row.barW or 100) * count / math.max(1, decadeMax)))
+        end
+    end
+
+    -- ── Зоны: десять строк с полосами ───────────────────────────────────────
+    local zonesList = {}
+    for i, z in ipairs(g.zones or {}) do
+        if type(z) == "table" then
+            zonesList[#zonesList + 1] = { name = tostring(z[1]), n = tonumber(z[2]) or 0 }
+        end
+    end
+    local zoneMax = 0
+    for i = 1, #zonesList do if zonesList[i].n > zoneMax then zoneMax = zonesList[i].n end end
+    for i = 1, #(svr.zoneRows or {}) do
+        local row, z = svr.zoneRows[i], zonesList[i]
+        if z then
+            row.label:SetText(z.name)
+            row.value:SetText(fmt(z.n))
+            if row.bar then
+                row.bar:SetMinMaxValues(0, math.max(1, zoneMax)); row.bar:SetValue(z.n)
+            elseif row.fill then
+                row.fill:SetWidth(math.max(1, (row.barW or 100) * z.n / math.max(1, zoneMax)))
+            end
+            row:Show()
+        else
+            row.label:SetText(""); row.value:SetText("")
+            if row.bar then row.bar:SetValue(0) elseif row.fill then row.fill:SetWidth(1) end
+            row:Hide()
+        end
+    end
+
+    -- ── Подвал: локальная база (свои данные, не снимок сайта) ───────────────
+    if svr.localLine then
+        local records = tonumber(db.nPlayers) or 0
+        local snaps = type(db.gearRing) == "table" and #db.gearRing or 0
+        svr.localLine:SetText(L("SVR_LOCAL"):format(fmt(records), fmt(snaps)))
+    end
 end
 
 -- Обновление «Сервера» живёт отдельно от окна: у содержимого два хозяина —
