@@ -10324,14 +10324,25 @@ local function NspBuildPlayersContent(parent)
 
     -- ниже — цепочка от низа карточек: график, классы, тулбар, шапка, список
     local chartTop = topY - cardH - 10
+    -- Второй ряд выровнен по верхним карточкам (замечание владельца 08.12.2026):
+    -- график занимает ширину ДВУХ карточек с зазором, панель классов — ровно
+    -- ширину третьей и начинается там же, где карточка «Фракции».
+    local chartW = cardW * 2 + gap
+    local classesX = x0 + 2 * (cardW + gap)
+    local classesW = cardW
+    tactical.chartW, tactical.classesW, tactical.classesX = chartW, classesW, classesX
     local chart = TacticalPanel(parent)
-    chart:SetPoint("TOPLEFT", x0, chartTop); chart:SetSize(NSP_CONST.CHART_W, 100)
+    chart:SetPoint("TOPLEFT", x0, chartTop); chart:SetSize(chartW, 100)
     tactical.chartLabel = NewText(chart, 9, 0.62, 0.55, 0.42)
     tactical.chartLabel:SetPoint("TOPLEFT", 9, -7)
+    -- Шаг столбцов считается от ширины панели: при выравнивании по карточкам
+    -- она изменилась, и константа оставляла бы дырку справа.
+    local chartStep = (chartW - 22) / 60
+    tactical.chartStep = chartStep
     for level = 1, 60 do
         local bar = chart:CreateTexture(nil, "ARTWORK")
-        bar:SetPoint("BOTTOMLEFT", 9 + (level - 1) * NSP_CONST.CHART_STEP, 10)
-        bar:SetWidth(NSP_CONST.CHART_STEP - 2.5); bar:SetHeight(1)
+        bar:SetPoint("BOTTOMLEFT", 9 + (level - 1) * chartStep, 10)
+        bar:SetWidth(math.max(2, chartStep - 1.5)); bar:SetHeight(1)
         tactical.bars[level] = bar
         -- ⚠️ Прозрачная кнопка-цель поверх столбца УБРАНА 26.11.2026: клик по
         -- уровню больше не фильтрует (фильтры только на сайте), а кнопка без
@@ -10339,23 +10350,25 @@ local function NspBuildPlayersContent(parent)
     end
     local axis = chart:CreateTexture(nil, "ARTWORK")
     axis:SetPoint("BOTTOMLEFT", 8, 9)
-    axis:SetSize(NSP_CONST.CHART_W - 21, 1); axis:SetColorTexture(0.3, 0.24, 0.12, 1)
+    axis:SetSize(chartW - 20, 1); axis:SetColorTexture(0.3, 0.24, 0.12, 1)
 
     local classes = TacticalPanel(parent)
-    classes:SetPoint("TOPLEFT", NSP_CONST.CLASSES_X, chartTop)
-    classes:SetSize(NSP_CONST.CLASSES_W, 100)
+    classes:SetPoint("TOPLEFT", classesX, chartTop)
+    classes:SetSize(classesW, 100)
+    local classRowW = classesW - 18
+    local classBarW = math.max(40, classRowW - 92 - 8)
     local classTitle = NewText(classes, 9, 0.62, 0.55, 0.42)
     classTitle:SetPoint("TOPLEFT", 9, -7); classTitle:SetText(L("UI_CLASSES"))
     for i = 1, NSP_CONST.CLASS_BARS do
         local row = CreateFrame("Button", nil, classes)
-        row:SetSize(NSP_CONST.ROW_COL_W, 20); row:SetPoint("TOPLEFT", 9, -23 - (i - 1) * 23)
+        row:SetSize(classRowW, 20); row:SetPoint("TOPLEFT", 9, -23 - (i - 1) * 23)
         row.icon = row:CreateTexture(nil, "ARTWORK"); row.icon:SetSize(18, 18); row.icon:SetPoint("LEFT")
         row.label = NewText(row, 9, 0.85, 0.82, 0.75); row.label:SetPoint("LEFT", 23, 0); row.label:SetWidth(68); row.label:SetJustifyH("LEFT")
         -- StatusBar is the native bar widget (min/max/value, it fills itself);
         -- texture fallback if the custom beta lacks the widget
         local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
         if okBar and bar and bar.SetMinMaxValues then
-            bar:SetPoint("LEFT", 92, 0); bar:SetSize(NSP_CONST.ROW_COL_W - 150, 13)
+            bar:SetPoint("LEFT", 92, 0); bar:SetSize(classBarW, 13)
             bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
             bar:SetMinMaxValues(0, 1); bar:SetValue(0)
             local bg = bar:CreateTexture(nil, "BACKGROUND")
@@ -10371,7 +10384,7 @@ local function NspBuildPlayersContent(parent)
             row.value:SetShadowColor(0, 0, 0, 0.9)
         else
             if bar and bar.Hide then bar:Hide() end
-            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", 92, 0); track:SetSize(NSP_CONST.ROW_COL_W - 150, 8); track:SetColorTexture(0.1, 0.08, 0.05, 1)
+            local track = row:CreateTexture(nil, "BACKGROUND"); track:SetPoint("LEFT", 92, 0); track:SetSize(classBarW, 8); track:SetColorTexture(0.1, 0.08, 0.05, 1)
             row.fill = row:CreateTexture(nil, "ARTWORK"); row.fill:SetPoint("LEFT", 92, 0); row.fill:SetHeight(8); row.fill:SetWidth(1)
             row.value = NewText(row, 9); row.value:SetPoint("RIGHT", -1, 0)
         end
