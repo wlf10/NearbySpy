@@ -212,15 +212,23 @@ function CARD.IsFavItem(db, id)
     return (fav and id and fav.i[id] ~= nil) and true or false
 end
 
-function CARD.ToggleFavItem(db, id)
+function CARD.ToggleFavItem(db, id, link)
     local fav = FavTable(db or DB(), true)
     id = tonumber(id)
     if not fav or not id then return false end
     if fav.i[id] then
         fav.i[id] = nil
+        -- ссылка живёт рядом: без удаления она осталась бы мусором в SV
+        if type(fav.il) == "table" then fav.il[id] = nil end
         return false
     end
     fav.i[id] = time and time() or 0
+    -- Ссылка экземпляра (суффикс/зачарование) — чтобы подсказка в «Избранном»
+    -- показывала статы надетой вещи, а не базового предмета.
+    if type(link) == "string" and link ~= "" then
+        if type(fav.il) ~= "table" then fav.il = {} end
+        fav.il[id] = link
+    end
     return true
 end
 
@@ -523,7 +531,7 @@ function CARD.PlaceTooltip(frame)
     return true
 end
 
-function CARD.ShowItemTooltip(anchorFrame, db, id, retry, anchorMode)
+function CARD.ShowItemTooltip(anchorFrame, db, id, retry, anchorMode, link)
     if not GameTooltip or not anchorFrame then return end
     id = tonumber(id)
     if not id then return end
@@ -533,7 +541,14 @@ function CARD.ShowItemTooltip(anchorFrame, db, id, retry, anchorMode)
     -- рядом с ячейкой, а не бегать за мышью.
     GameTooltip:SetOwner(anchorFrame, anchorMode or "ANCHOR_RIGHT")
     local native = false
-    if GameTooltip.SetItemByID then
+    -- Ссылка экземпляра важнее номера: у предметов со случайным зачарованием
+    -- («Базальтовое ожерелье», id 12028) базовый вид статов не имеет вообще —
+    -- статы принадлежат суффиксу конкретного экземпляра. SetHyperlink рисует
+    -- ровно то, что клиент показывает на надетой вещи (09.12.2026).
+    if type(link) == "string" and link ~= "" and GameTooltip.SetHyperlink then
+        native = pcall(GameTooltip.SetHyperlink, GameTooltip, link) and true or false
+    end
+    if not native and GameTooltip.SetItemByID then
         native = pcall(GameTooltip.SetItemByID, GameTooltip, id) and true or false
     end
     if not native then
@@ -566,7 +581,7 @@ function CARD.ShowItemTooltip(anchorFrame, db, id, retry, anchorMode)
                 if not GameTooltip.IsShown or not GameTooltip:IsShown() then return end
                 local ok, owner = pcall(GameTooltip.GetOwner, GameTooltip)
                 if ok and owner == anchorFrame then
-                    CARD.ShowItemTooltip(anchorFrame, db, id, true, anchorMode)
+                    CARD.ShowItemTooltip(anchorFrame, db, id, true, anchorMode, link)
                 end
             end)
         end
@@ -716,16 +731,16 @@ local function Build()
         btn:SetScript("OnEnter", function(self)
             -- Ячейка карточки: подсказка стоит РЯДОМ С НЕЙ (ANCHOR_RIGHT), а не
             -- бегает за мышью — так видно, к какой вещи она относится.
-            if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID) end
+            if self.itemID then CARD.ShowItemTooltip(self, DB(), self.itemID, nil, nil, self.link) end
         end)
         btn:SetScript("OnLeave", function()
             if GameTooltip then GameTooltip:Hide() end
         end)
         btn:SetScript("OnClick", function(self)
             if not self.itemID then return end
-            CARD.ToggleFavItem(DB(), self.itemID)
+            CARD.ToggleFavItem(DB(), self.itemID, self.link)
             CARD.Refresh()
-            CARD.ShowItemTooltip(self, DB(), self.itemID)
+            CARD.ShowItemTooltip(self, DB(), self.itemID, nil, nil, self.link)
         end)
         rowIcon[slot], rowBtn[slot] = icon, btn
     end
@@ -808,11 +823,17 @@ local function Fill(rec)
 
     -- ── Экипировка по слотам ────────────────────────────────────────────────
     local gear = type(rec.gear) == "table" and rec.gear or nil
-    local bySlot, found = {}, 0
+    local bySlot, linkBySlot, found = {}, {}, 0
     if gear and type(gear.ids) == "string" then
         for slot, id in gear.ids:gmatch("(%d+):(%d+)") do
             bySlot[tonumber(slot)] = tonumber(id)
             found = found + 1
+        end
+    end
+    -- Ссылки с суффиксом/зачарованием: «2=item:12028:0:0:0:0:1009:0;…»
+    if gear and type(gear.links) == "string" then
+        for slot, link in gear.links:gmatch("(%d+)=([^;]+)") do
+            linkBySlot[tonumber(slot)] = link
         end
     end
 
@@ -832,6 +853,7 @@ local function Fill(rec)
             btn.bg:SetColorTexture(0.12, 0.1, 0.06, 0.85)
             if btn.ghost then btn.ghost:Hide() end
             btn.itemID = id
+            btn.link = linkBySlot[slot]
             if CARD.IsFavItem(db, id) then
                 CARD.StarTexture(btn.star, true)
                 btn.star:Show()
@@ -844,6 +866,7 @@ local function Fill(rec)
             -- Пустой слот показывает силуэт типа предмета, как в клиенте
             if btn.ghost then btn.ghost:Show() end
             btn.itemID = nil
+            btn.link = nil
             btn.star:Hide()
         end
     end
@@ -1012,6 +1035,16 @@ local function FindPlayerByKey(db, key)
         end
     end
     return best
+end
+
+-- Ссылка экземпляра избранного предмета: хранится рядом с отметкой (fav.il),
+-- потому что у случайного зачарования статы принадлежат экземпляру, а не id.
+function CARD.FavItemLink(db, id)
+    db = db or DB()
+    local fav = type(db) == "table" and db.fav or nil
+    local il = type(fav) == "table" and fav.il or nil
+    if type(il) ~= "table" then return nil end
+    return il[tonumber(id) or id]
 end
 
 local function SortedFavKeys(t, db)
@@ -1198,7 +1231,8 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
         end
         btn.iconHit:SetScript("OnEnter", function(self)
             if btn.itemID then
-                CARD.ShowItemTooltip(self, DB(), btn.itemID, nil, "ANCHOR_RIGHT")
+                CARD.ShowItemTooltip(self, DB(), btn.itemID, nil, "ANCHOR_RIGHT",
+                    CARD.FavItemLink(DB(), btn.itemID))
             end
         end)
         btn.iconHit:SetScript("OnLeave", function()
@@ -1212,15 +1246,13 @@ function CARD.BuildFavContent(parent, width, height, top, minRows)
         btn:SetScript("OnLeave", function()
             if GameTooltip then GameTooltip:Hide() end
         end)
-        btn:SetScript("OnLeave", function()
-            if GameTooltip then GameTooltip:Hide() end
-        end)
         -- Клик по строке раньше удалял предмет — случайное удаление из-за одного
         -- промаха мышью. Теперь строка только показывает тултип, а удаляет
         -- крестик справа (08.12.2026).
         btn:SetScript("OnClick", function(self)
             if self.itemID and CARD.ShowItemTooltip then
-                CARD.ShowItemTooltip(self.iconHit or self, DB(), self.itemID, nil, "ANCHOR_RIGHT")
+                CARD.ShowItemTooltip(self.iconHit or self, DB(), self.itemID, nil, "ANCHOR_RIGHT",
+                    CARD.FavItemLink(DB(), self.itemID))
             end
         end)
         local del = CreateFrame("Button", nil, btn)

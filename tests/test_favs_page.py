@@ -138,6 +138,9 @@ class FavContentGeometryTests(unittest.TestCase):
         lua.execute(PRELUDE)
         # favMeta — local внутри среза, наружу отдаём алиасом
         lua.execute(content_block() + "\nFAV_META = favMeta\n")
+        # Ссылка экземпляра предмета объявлена в карточке и в срез не попадает:
+        # здесь заглушка, настоящая проверяется в FavItemLinkTests.
+        lua.execute("CARD.FavItemLink = function() return nil end")
         g = lua.globals()
         root = lua.eval('(function() return CreateFrame("Frame", nil, nil) end)()')
         root.SetSize(root, W, H)
@@ -242,10 +245,11 @@ favRows.items[1].itemID = 1234
                               "favRows.items[1].icon")),
                 f"точка {n} якоря подсказки привязана не к иконке")
         # вызовы подсказки идут через якорь иконки, курсорный режим убран
-        for marker in ("CARD.ShowItemTooltip(self.iconHit or self, DB(), self.itemID, nil, \"ANCHOR_RIGHT\")",):
-            self.assertIn(marker, CARD_SRC, "подсказка вещи не привязана к иконке")
-        self.assertNotIn('CARD.ShowItemTooltip(self, DB(), self.itemID, nil, "ANCHOR_CURSOR")',
-                         CARD_SRC, "остался вызов подсказки от строки")
+        self.assertIn('CARD.ShowItemTooltip(self.iconHit or self, DB(), self.itemID, nil, "ANCHOR_RIGHT",',
+                      CARD_SRC, "подсказка вещи не привязана к иконке")
+        # каждая точка подсказки обязана передавать ссылку экземпляра (суффикс)
+        self.assertEqual(CARD_SRC.count("CARD.FavItemLink(DB(),"), 2,
+                         "не все точки подсказки берут ссылку экземпляра")
 
     def test_two_sub_tabs_split_players_and_items(self):
         """Сверху два таба, под ними один список — замечание владельца 08.12.2026."""
@@ -381,6 +385,9 @@ function When(ts) return "when" end
 function ItemTexture(id) return nil end
 function ItemName(db, id) return "item" end
 CARD.ClassName = function() return "class" end
+-- Ссылка экземпляра предмета: в срезе её нет (объявлена в карточке), здесь —
+-- заглушка. Настоящая проверяется в FindPlayerByKeyTests-соседе (fav.il).
+CARD.FavItemLink = function() return nil end
 CARD.ShowItemTooltip = function() end
 """)
         g = lua.globals()
@@ -502,6 +509,8 @@ class FavWiringTests(unittest.TestCase):
         icon_enter = items_block[icon_at:icon_at + 400]
         self.assertIn("ANCHOR_RIGHT", icon_enter,
                       "наведение на иконку не просит подсказку")
+        self.assertIn("CARD.FavItemLink", icon_enter,
+                      "подсказка избранного не берёт ссылку экземпляра (суффикс)")
         self.assertIn("ShowItemTooltip", icon_enter,
                       "наведение на иконку не показывает подсказку")
         self.assertIn("EnableMouse", items_block,

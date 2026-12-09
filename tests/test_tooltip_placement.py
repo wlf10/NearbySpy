@@ -114,7 +114,7 @@ class PlaceTooltipTests(unittest.TestCase):
         Без проводки сама функция верная, но подсказка остаётся у курсора — и
         снова накрывает строку.
         """
-        start = SRC.index("function CARD.ShowItemTooltip(anchorFrame, db, id, retry, anchorMode)")
+        start = SRC.index("function CARD.ShowItemTooltip(anchorFrame, db, id, retry, anchorMode, link)")
         end = SRC.index("\nend\n", start)
         body = SRC[start:end]
         self.assertIn("pcall(CARD.PlaceTooltip, anchorFrame)", body,

@@ -266,16 +266,44 @@ end
 
 -- Slots as "slot:id,slot:id,..." — compact enough for ~2000 players in SV and
 -- still trivial to parse on the site side.
+-- Ссылка предмета не нужна, пока она описывает то же, что и номер: «item:ID»
+-- и есть весь предмет. Нужна она ровно тогда, когда несёт СУФФИКС случайного
+-- зачарования, зачарование или камни — то есть когда у экземпляра свои статы
+-- (живой случай 09.12.2026: «Базальтовое ожерелье» id 12028 на Wowhead — предмет
+-- со случайным зачарованием, у базового вида статов нет вообще, а у надетого
+-- экземпляра есть).
+local function LinkIsSpecial(link)
+    local id, ench, g1, g2, g3, g4, sfx = link:match("^item:(%d+):(%d*):(%d*):(%d*):(%d*):(%d*):(%d*)")
+    if not id then return false end
+    local function nz(v)
+        local n = tonumber(v)
+        return n ~= nil and n ~= 0
+    end
+    return nz(ench) or nz(g1) or nz(g2) or nz(g3) or nz(g4) or nz(sfx)
+end
+
 local function SlotMap(unit)
-    local parts, count = {}, 0
+    local parts, links, count = {}, {}, 0
     for slot = SLOT_FIRST, SLOT_LAST do
         local ok, id = pcall(GetInventoryItemID, unit, slot)
         if ok and type(id) == "number" and id > 0 then
             parts[#parts + 1] = slot .. ":" .. id
             count = count + 1
+            -- Ссылка может быть секретной строкой: любая операция над ней
+            -- бросит, поэтому и вызов, и разбор идут под pcall.
+            local okL, link = pcall(GetInventoryItemLink, unit, slot)
+            if okL and type(link) == "string" and link ~= ""
+                and not (canaccessvalue and not canaccessvalue(link)) then
+                local okS, special = pcall(LinkIsSpecial, link)
+                if okS and special then
+                    links[#links + 1] = slot .. "=" .. link
+                end
+            end
         end
     end
-    return table.concat(parts, ","), count
+    local linkStr = table.concat(links, ";")
+    if #linkStr > 600 then linkStr = linkStr:sub(1, 600) end
+    return table.concat(parts, ","), count, linkStr
 end
 
 -- Bounded ring of keys that carry a gear snapshot: the player row stays, only
@@ -886,7 +914,7 @@ function J.OnInspectReady(guid)
             end
             Counter("relocatedOnRead")
         end
-        local slotMap, count = SlotMap(unit)
+        local slotMap, count, linkMap = SlotMap(unit)
         if count == 0 then
             Counter("emptySlots")
             return
@@ -896,6 +924,9 @@ function J.OnInspectReady(guid)
             ids = slotMap,
             slots = count,
         }
+        -- Ссылки с суффиксом/зачарованием: из них подсказка берёт статы
+        -- ИМЕННО надетого экземпляра, а не базового предмета.
+        if linkMap and linkMap ~= "" then snapshot.links = linkMap end
         local pd = rawget(_G, "C_PaperDollInfo")
         if pd and type(pd.GetInspectItemLevel) == "function" then
             local okI, ilvl = pcall(pd.GetInspectItemLevel, unit)
