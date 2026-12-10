@@ -10503,7 +10503,12 @@ local function NspBuildPlayersContent(parent)
 
     local toolbar = TacticalPanel(parent)
     local toolbarTop = chartTop - 112
-    toolbar:SetPoint("TOPLEFT", x0, toolbarTop); toolbar:SetSize(listW, 31)
+    -- Плашка табов — по правому полю ВЕРХНИХ блоков (7 px), а не по полю списка
+    -- (24): у списка это поле занято полосой прокрутки, и табы с ним не совпадали
+    -- (просьба владельца 10.12.2026). Сам список не трогаем — иначе полоса
+    -- прокрутки вылезает за блоки.
+    local toolbarW = math.max(360, pageW - x0 - xrBlocks)
+    toolbar:SetPoint("TOPLEFT", x0, toolbarTop); toolbar:SetSize(toolbarW, 31)
     -- Четыре таба одной строкой. Позиции считаются из констант, а не вписаны
     -- числами: при смене ширины окна или подписи достаточно поправить
     -- FILTER_X0 / FILTER_W / FILTER_STEP, и ряд остаётся ровным.

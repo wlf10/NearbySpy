@@ -214,6 +214,38 @@ end
         self.assertAlmostEqual(seen_x + 132, float(lua.eval("tactical.listW")) - 8, delta=1,
                                msg="колонка контакта не прижата к правому краю")
 
+    def test_tab_strip_aligns_with_the_top_blocks(self):
+        """Плашка табов тянется до правого поля верхних блоков (7 px).
+
+        10.12.2026: табы стояли по полю списка (24 px, там живёт полоса
+        прокрутки), и правый край не совпадал с блоками. Сам список оставлен —
+        если растянуть и его, полоса прокрутки вылезает за блоки.
+        """
+        lua, g = self.build(876, 817)
+        lua.execute("""
+TOOLBAR = nil
+for i = 1, #MADE do
+    local f = MADE[i]
+    if f.kind == "Frame" and f.h == 31 then TOOLBAR = f end
+end
+""")
+        self.assertIsNotNone(g.TOOLBAR, "плашка табов не найдена")
+        left = float(lua.eval("TOOLBAR.points[1][2]"))
+        width = float(lua.eval("TOOLBAR.w"))
+        self.assertEqual(left, 4, "левое поле плашки не 4 px")
+        self.assertEqual(left + width, 876 - 7,
+                         "правый край плашки не на поле верхних блоков (7 px)")
+        # список по-прежнему с полем 24 px
+        lua.execute("""
+SF = nil
+for i = 1, #MADE do
+    local f = MADE[i]
+    if f.kind == "ScrollFrame" then SF = f end
+end
+""")
+        self.assertEqual(float(lua.eval("SF.points[2][2]")), -24,
+                         "поле списка изменилось — полоса прокрутки вылезет за блоки")
+
     def test_cards_have_a_border_instead_of_a_left_stripe(self):
         """Окантовка по кругу вместо акцентной полосы слева (08.12.2026)."""
         lua, g = self.build(876, 817)
