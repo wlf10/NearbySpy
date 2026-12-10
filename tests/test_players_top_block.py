@@ -136,7 +136,7 @@ BUILD(PAGE)
         # зазоры одинаковые, карточки не наезжают друг на друга
         self.assertGreaterEqual(xs[1], xs[0] + widths[0] + 6, "нет зазора между карточками")
 
-    def test_side_paddings_left_4_blocks_7_list_24(self):
+    def test_side_paddings_left_2_blocks_7_list_24(self):
         """Поля страницы: слева 6, у блоков справа 7, у списка справа 24.
 
         Разные правые поля — просьба владельца 08.12.2026: список читается как
@@ -146,7 +146,7 @@ BUILD(PAGE)
         xs = [float(lua.eval(f"tactical.{k}.points[1][2]"))
               for k in ("total", "fresh", "factions")]
         last_w = float(lua.eval("tactical.factions.w"))
-        self.assertEqual(xs[0], 4, f"левое поле не 4 px: {xs[0]}")
+        self.assertEqual(xs[0], 2, f"левое поле не 2 px: {xs[0]}")
         self.assertEqual(xs[-1] + last_w, 876 - 7,
                          "правый край карточек не на поле 7 px")
         lua.execute("""
@@ -156,8 +156,8 @@ for i = 1, #MADE do
     if f.kind == "ScrollFrame" then SF = f end
 end
 """)
-        self.assertEqual(float(lua.eval("SF.points[1][2]")), 4,
-                         "левое поле списка не 4 px")
+        self.assertEqual(float(lua.eval("SF.points[1][2]")), 2,
+                         "левое поле списка не 2 px")
         self.assertEqual(float(lua.eval("SF.points[2][2]")), -24,
                          "правое поле списка не 24 px")
 
@@ -206,8 +206,8 @@ end
         right = float(lua.eval("SF.points[2][2]"))
         self.assertEqual(left, card_x, "левый отступ списка не как у карточек")
         self.assertEqual(right, -24, "правый отступ списка не 24 px")
-        # ширина строки: страница минус левое поле 4, правое 24 и жёлоб 22
-        self.assertEqual(float(lua.eval("tactical.listW")), 876 - 4 - 24 - 22,
+        # ширина строки: страница минус левое поле 2, правое 24 и жёлоб 22
+        self.assertEqual(float(lua.eval("tactical.listW")), 876 - 2 - 24 - 22,
                          "строка не тянется по ширине страницы")
         # «Контакт» прижат к правому краю строки
         seen_x = float(lua.eval("tactical.seenX"))
@@ -232,7 +232,7 @@ end
         self.assertIsNotNone(g.TOOLBAR, "плашка табов не найдена")
         left = float(lua.eval("TOOLBAR.points[1][2]"))
         width = float(lua.eval("TOOLBAR.w"))
-        self.assertEqual(left, 4, "левое поле плашки не 4 px")
+        self.assertEqual(left, 2, "левое поле плашки не 2 px")
         self.assertEqual(left + width, 876 - 7,
                          "правый край плашки не на поле верхних блоков (7 px)")
         # список по-прежнему с полем 24 px
