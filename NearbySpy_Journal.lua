@@ -491,10 +491,14 @@ function J.Dur(sec)
     return ("%dh %02dm"):format(h, m % 60)
 end
 
+-- Деньги — ВСЕГДА тремя частями с переносом: серебро и медь не выходят за 99,
+-- а серебро и медь печатаются двумя цифрами. Правило владельца 09.12.2026:
+-- 19800 меди — это «1g 98s 00c», а не «198s 00c»; иначе число вводит в
+-- заблуждение (198 «серебра» не существует).
 function J.MoneyText(copper)
     local c = math.floor(Num(copper) or 0)
     if c < 0 then c = 0 end
-    return ("%dg %ds %dc"):format(math.floor(c / 10000),
+    return ("%dg %02ds %02dc"):format(math.floor(c / 10000),
         math.floor((c % 10000) / 100), c % 100)
 end
 

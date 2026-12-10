@@ -271,6 +271,11 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(self.J["Dur"](600), "10m")
         self.assertEqual(self.J["Dur"](3900), "1h 05m")
         self.assertEqual(self.J["MoneyText"](123456), "12g 34s 56c")
+        # правило владельца 09.12.2026: серебро не выходит за 99 и печатается
+        # двумя цифрами — 19800 меди это «1g 98s 00c», а не «198s 00c»
+        self.assertEqual(self.J["MoneyText"](19800), "1g 98s 00c")
+        self.assertEqual(self.J["MoneyText"](5), "0g 00s 05c")
+        self.assertEqual(self.J["MoneyText"](10000), "1g 00s 00c")
 
     def test_report_lines_are_localized_through_the_injected_lookup(self):
         self.lua.execute("""
