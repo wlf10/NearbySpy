@@ -69,7 +69,11 @@ function D(msg) end
 class PeerBrakeTests(unittest.TestCase):
     def setUp(self):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
-        self.lua.execute(PRELUDE + func("function PeerStartTimer()"))
+        # PeerHasWork — НАСТОЯЩИЙ помощник из аддона, в том же чанке, что и
+        # таймер: с 10.12.2026 гейт «есть ли что отправлять» живёт в нём, и без
+        # него тик падал на nil-глобале.
+        self.lua.execute(PRELUDE + func("local function PeerHasWork()")
+                         + func("function PeerStartTimer()"))
         self.g = self.lua.globals()
 
     def start(self):

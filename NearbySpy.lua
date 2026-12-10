@@ -3119,9 +3119,7 @@ function PeerStartTimer()
         end
         if okDb and type(db) == "table" and db.peerEnabled then
             -- Только когда есть что отправлять: пустой тик не тратит канал.
-            local gearQ = peerStats.gearQueue
-            local hasGear = type(gearQ) == "table" and #gearQ > 0
-            local pending = (#peerQueue > 0) or hasGear
+            local pending = PeerHasWork()
             if pending and allowed then
                 if mode == "quiet" then
                     peerStats.brakeNext = nowT + (NSP_CONST.PEER_BRAKE_GAP or 60)
@@ -3228,6 +3226,20 @@ function NspNoteBlock(db, addon, func, nowT, event)
     key = key:sub(1, 90)
     db.debug.blockedOther[key] = (db.debug.blockedOther[key] or 0) + 1
     return false
+end
+
+-- PeerHasWork() — есть ли что отправлять прямо сейчас. ОТВЕТ НА ЗАПРОС (Q1)
+-- тоже считается работой, и это не мелочь: ответ ставится в очередь внутри
+-- DrainPeerQueue (PeerAnswerDue), а разгрузка запускается только при «есть что
+-- отправлять». Пассивный клиент — стоит в городе, новых встреч нет (в этом
+-- клиенте неймплейты молчат), очередь пуста — не разгружался никогда, и ответ
+-- на чужой /nspy ask не уходил вообще. Живой случай 10.12.2026: askall 720 по
+-- 11 пирам, askSent=11, askIn=0, ни одного A1 за сессию.
+local function PeerHasWork()
+    if type(peerQueue) == "table" and #peerQueue > 0 then return true end
+    local gearQ = peerStats.gearQueue
+    if type(gearQ) == "table" and #gearQ > 0 then return true end
+    return type(peerStats.askPending) == "table"
 end
 
 local function DrainPeerQueue()
