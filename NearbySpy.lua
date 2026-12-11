@@ -2111,6 +2111,8 @@ PeerSync = function()
         -- попадало, поэтому «в канал не пишут» и «имя канала не совпало»
         -- выглядели одинаково — оба нулями.
         chanAny = peerStats.chanAny or 0, chanSeen = peerStats.chanSeen or 0,
+        -- самопроверка приёма (12.12.2026): своя метка вернулась эхом или нет
+        selfProbe = type(db.debug) == "table" and db.debug.selfProbe or nil,
         selfEcho = peerStats.selfEcho,
         -- Отказы сервера на частоте («THROTTLED»). Без этого поля счётчик жил
         -- только в памяти, и обещанная по нему диагностика в SV не появлялась:
@@ -4813,6 +4815,38 @@ function ReceivePeerGear(fields, sender)
     PeerSync()
 end
 
+-- PeerSelfProbe(db) — самопроверка приёма БЕЗ второго игрока (12.12.2026).
+-- Отправляем в канал короткую метку по префиксу аддона и ждём её обратно:
+-- в живых сессиях 26–30.11 своё сообщение приходило эхом (selfEcho == addonIn),
+-- а 12.12 при viaAddon=3 selfEcho=0 — то есть канал может быть полон, а полоса
+-- приёма мертва. Эхо есть → приём жив, и нули addonIn значат «никто не пишет»;
+-- эха нет → ломать надо транспорт, а не искать людей в канале.
+function PeerSelfProbe(db)
+    if type(db) ~= "table" then return false end
+    if peerStats.probeDone then return false end
+    peerStats.probeDone = true
+    local channel = GetChannelName(PeerChannelName())
+    local nonce = tostring(math.random(100000, 999999))
+    peerStats.probeNonce = nonce
+    peerStats.probeAt = GetTime()
+    local ok, result, transport = PeerWireSend(db, "Z0;" .. nonce, channel)
+    db.debug = db.debug or {}
+    db.debug.selfProbe = ("sent %s/%s ch=%s"):format(tostring(ok), tostring(result), tostring(channel))
+    D(("Self probe sent via %s (ch=%s): %s/%s"):format(tostring(transport), tostring(channel),
+        tostring(ok), tostring(result)))
+    if C_Timer and C_Timer.After then
+        C_Timer.After(15, function()
+            if peerStats.selfEchoAt then return end
+            local db2 = GetDB()
+            if type(db2) == "table" and type(db2.debug) == "table" then
+                db2.debug.selfProbe = "NO ECHO ch=" .. tostring(channel)
+            end
+            PeerSync()
+        end)
+    end
+    return true
+end
+
 local function JoinPeerChannel()
     local db = GetDB()
     if not db.peerEnabled then return end
@@ -4853,6 +4887,14 @@ local function JoinPeerChannel()
             local chat = _G["ChatFrame" .. i]
             if chat then ChatFrame_RemoveChannel(chat, own) end
         end
+    end
+    -- Самопроверка приёма: одна метка за сессию, через 8 с после входа в канал
+    -- (раньше канал может быть ещё не готов).
+    if not peerStats.probeDone and C_Timer and C_Timer.After then
+        C_Timer.After(8, function()
+            local okP, errP = pcall(PeerSelfProbe, GetDB())
+            if not okP then DbgErr("selfProbe", errP) end
+        end)
     end
 end
 
@@ -6101,6 +6143,8 @@ function NspPruneDebug(db)
         -- диагностика приёма из канала (12.12.2026): имена каналов, пришедшие в
         -- событии, чтобы отличить «в наш канал не пишут» от «имя не совпало»
         chanNames = true, chanRingN = true,
+        -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
+        selfProbe = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
         -- обратная миграция кольца вытеснения (25.11.2026): сколько снимков
@@ -14121,6 +14165,19 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
                     return
                 end
                 if prefix:lower() ~= NSP_CONST.PEER_PREFIX:lower() then
+                    return
+                end
+                -- Самопроверка (12.12.2026): своя метка Z0;<nonce> вернулась эхом.
+                -- Это единственный способ проверить полосу приёма в одиночку.
+                if text:sub(1, 3) == "Z0;" then
+                    peerStats.selfEcho = (peerStats.selfEcho or 0) + 1
+                    peerStats.selfEchoAt = GetTime()
+                    local okD0, db0 = pcall(GetDB)
+                    if okD0 and type(db0) == "table" and type(db0.debug) == "table" then
+                        local ms = peerStats.probeAt and math.floor((GetTime() - peerStats.probeAt) * 1000) or -1
+                        db0.debug.selfProbe = ("ok %d ms nonce=%s"):format(ms, tostring(text:sub(4, 12)))
+                    end
+                    PeerSync()
                     return
                 end
                 if type(sender) ~= "string" or sender == "" then return end
