@@ -72,7 +72,7 @@ class PeerBrakeTests(unittest.TestCase):
         # PeerHasWork — НАСТОЯЩИЙ помощник из аддона, в том же чанке, что и
         # таймер: с 10.12.2026 гейт «есть ли что отправлять» живёт в нём, и без
         # него тик падал на nil-глобале.
-        self.lua.execute(PRELUDE + func("local function PeerHasWork()")
+        self.lua.execute(PRELUDE + func("function PeerHasWork()")
                          + func("function PeerStartTimer()"))
         self.g = self.lua.globals()
 
@@ -137,6 +137,24 @@ class PeerBrakeTests(unittest.TestCase):
         self.assertIn("brakeHeld = peerStats.brakeHeld", SRC)
 
     # ── живучесть таймера (регрессия 11.12.2026) ─────────────────────────────
+    def test_timer_never_calls_a_local_declared_below_it(self):
+        """Класс ошибки 11.12.2026: локальная функция ниже таймера = nil-глобал.
+
+        В Lua 5.1 `local function X` виден только ПОСЛЕ объявления, поэтому вызов
+        из таймера разрешается в глобал. Именно так умер peer-таймер: помощник
+        стоял ниже, тик падал, канал не переподключался, входящих не было.
+        Проверяем все локальные функции файла, которые таймер вызывает.
+        """
+        import re
+        timer_at = SRC.index("function PeerStartTimer()")
+        body = SRC[timer_at:SRC.index("\nend\n", SRC.index("C_Timer.After(NSP_CONST.PEER_TIMER_STEP, Step)", timer_at))]
+        late = []
+        for m in re.finditer(r"^local function (\w+)", SRC, re.M):
+            name = m.group(1)
+            if m.start() > timer_at and re.search(r"\b%s\s*\(" % name, body):
+                late.append(name)
+        self.assertEqual(late, [], f"таймер зовёт локальные функции, объявленные ниже: {late}")
+
     def test_helper_is_declared_before_the_timer(self):
         """PeerHasWork обязан быть объявлен ВЫШЕ таймера.
 
@@ -144,9 +162,9 @@ class PeerBrakeTests(unittest.TestCase):
         разрешилось в nil-глобал, таймер упал на первом же тике — SV показывал
         timerTicks=1, timerSent=0, канал не переподключён, входящих ноль.
         """
-        self.assertLess(SRC.index("local function PeerHasWork()"),
+        self.assertLess(SRC.index("function PeerHasWork()"),
                         SRC.index("function PeerStartTimer()"),
-                        "PeerHasWork объявлен после таймера — тик упадёт на nil-глобале")
+                        "помощник объявлен после таймера")
 
     def test_tick_survives_an_error_and_rearms(self):
         """Ошибка внутри тика не убивает таймер: считается и тик планируется снова."""

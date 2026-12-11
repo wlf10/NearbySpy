@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.7.1
+    NearbySpy 1.7.2
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -3096,14 +3096,19 @@ end
 -- Своя проверка интервала НЕ дублирует DrainPeerQueue: там PEER_GAP считается
 -- для старого транспорта, а здесь свой шаг. Поэтому PEER_GAP при работе таймера
 -- не мешает: таймер вызывает слив, когда сам решит.
--- PeerHasWork() — есть ли что отправлять прямо сейчас. ОТВЕТ НА ЗАПРОС (Q1)
+-- PeerHasWork() — есть ли что отправлять прямо сейчас. ГЛОБАЛЬНАЯ, как и
+-- остальные функции, которые зовёт таймер (DrainPeerTimer, PeerAskSweep):
+-- локальная функция, объявленная НИЖЕ таймера, разрешается в nil-глобал и роняет
+-- тик — именно так 11.12.2026 умер таймер peer (timerTicks=1, канал не
+-- переподключён, приём нулевой).
+-- ОТВЕТ НА ЗАПРОС (Q1)
 -- тоже считается работой, и это не мелочь: ответ ставится в очередь внутри
 -- DrainPeerQueue (PeerAnswerDue), а разгрузка запускается только при «есть что
 -- отправлять». Пассивный клиент — стоит в городе, новых встреч нет (в этом
 -- клиенте неймплейты молчат), очередь пуста — не разгружался никогда, и ответ
 -- на чужой /nspy ask не уходил вообще. Живой случай 10.12.2026: askall 720 по
 -- 11 пирам, askSent=11, askIn=0, ни одного A1 за сессию.
-local function PeerHasWork()
+function PeerHasWork()
     if type(peerQueue) == "table" and #peerQueue > 0 then return true end
     local gearQ = peerStats.gearQueue
     if type(gearQ) == "table" and #gearQ > 0 then return true end

@@ -27,7 +27,7 @@ SRC = SOURCE.read_text(encoding="utf-8")
 
 def work_block() -> str:
     """PeerHasWork целиком — настоящий код."""
-    start = SRC.index("local function PeerHasWork()")
+    start = SRC.index("function PeerHasWork()")
     end = SRC.index("\nend\n", start) + len("\nend\n")
     return SRC[start:end]
 
