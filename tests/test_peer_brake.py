@@ -136,6 +136,36 @@ class PeerBrakeTests(unittest.TestCase):
         self.assertIn("brakeRate = peerStats.inRate", SRC)
         self.assertIn("brakeHeld = peerStats.brakeHeld", SRC)
 
+    # ── живучесть таймера (регрессия 11.12.2026) ─────────────────────────────
+    def test_helper_is_declared_before_the_timer(self):
+        """PeerHasWork обязан быть объявлен ВЫШЕ таймера.
+
+        Живой случай 11.12.2026: помощник стоял ниже PeerStartTimer, имя в Lua 5.1
+        разрешилось в nil-глобал, таймер упал на первом же тике — SV показывал
+        timerTicks=1, timerSent=0, канал не переподключён, входящих ноль.
+        """
+        self.assertLess(SRC.index("local function PeerHasWork()"),
+                        SRC.index("function PeerStartTimer()"),
+                        "PeerHasWork объявлен после таймера — тик упадёт на nil-глобале")
+
+    def test_tick_survives_an_error_and_rearms(self):
+        """Ошибка внутри тика не убивает таймер: считается и тик планируется снова."""
+        self.start()
+        self.game = self.lua.globals()["peerStats"]
+        # ломаем функцию, которую тик зовёт ВНЕ собственных pcall — time():
+        # тело тика должно пережить это и остаться живым
+        self.lua.execute('time = function() error("boom") end')
+        self.g["Pump"](1)
+        errs = int(self.game["timerErr"] or 0)
+        self.assertGreaterEqual(errs, 1, "ошибка тика не посчитана")
+        self.assertIn("boom", str(self.game["timerErrLast"]), "текст ошибки не сохранён")
+        # таймер перепланирован — следующий тик отработает
+        n = int(self.g["Pump"](1))
+        self.assertEqual(n, 1, "тик не перепланировал себя после ошибки")
+        self.assertGreaterEqual(int(self.game["timerTicks"] or 0), 2,
+                                "счётчик тиков не растёт после ошибки")
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

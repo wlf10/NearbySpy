@@ -2117,6 +2117,8 @@ PeerSync = function()
         gearExpired = peerStats.gearExpired or 0,
         gearDropped = peerStats.gearDropped or 0,
         gearReplaced = peerStats.gearReplaced or 0,
+        timerErr = peerStats.timerErr or 0,
+        timerErrLast = peerStats.timerErrLast,
         gearOff = db.peerGearOff and true or false,
         -- Записи, приехавшие ВНУТРИ пачек. Без этого поля «seen» (сообщения)
         -- и «valid» (записи) расходились без объяснения, а счётчик жил только
@@ -3094,11 +3096,31 @@ end
 -- Своя проверка интервала НЕ дублирует DrainPeerQueue: там PEER_GAP считается
 -- для старого транспорта, а здесь свой шаг. Поэтому PEER_GAP при работе таймера
 -- не мешает: таймер вызывает слив, когда сам решит.
+-- PeerHasWork() — есть ли что отправлять прямо сейчас. ОТВЕТ НА ЗАПРОС (Q1)
+-- тоже считается работой, и это не мелочь: ответ ставится в очередь внутри
+-- DrainPeerQueue (PeerAnswerDue), а разгрузка запускается только при «есть что
+-- отправлять». Пассивный клиент — стоит в городе, новых встреч нет (в этом
+-- клиенте неймплейты молчат), очередь пуста — не разгружался никогда, и ответ
+-- на чужой /nspy ask не уходил вообще. Живой случай 10.12.2026: askall 720 по
+-- 11 пирам, askSent=11, askIn=0, ни одного A1 за сессию.
+local function PeerHasWork()
+    if type(peerQueue) == "table" and #peerQueue > 0 then return true end
+    local gearQ = peerStats.gearQueue
+    if type(gearQ) == "table" and #gearQ > 0 then return true end
+    return type(peerStats.askPending) == "table"
+end
+
 function PeerStartTimer()
     if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then return false end
     if peerStats.timerOn then return true end
     peerStats.timerOn = true
     local function Step()
+        -- ⚠️ Тик ОБЯЗАН перепланировать себя даже при ошибке. Живой случай
+        -- 11.12.2026: помощник PeerHasWork был объявлен НИЖЕ этой функции, имя
+        -- разрешилось в nil-глобал, тело упало — и таймер умер после первого тика
+        -- (SV: timerTicks=1, timerSent=0, канал не переподключён, входящих ноль).
+        -- Теперь ошибка ловится, считается в timerErr и видна в SV.
+        local okTick, tickErr = pcall(function()
         peerStats.timerTicks = (peerStats.timerTicks or 0) + 1
         local okDb, db = pcall(GetDB)
         -- ── адаптивный тормоз канала (07.12.2026) ──────────────────────────
@@ -3156,6 +3178,12 @@ function PeerStartTimer()
         if okDb and type(db) == "table" and type(db.peerAskAll) == "table" then
             local okAll, errAll = pcall(PeerAskAllStep, db)
             if not okAll then DbgErr("peerAskAll", errAll) end
+        end
+        end)
+        if not okTick then
+            peerStats.timerErr = (peerStats.timerErr or 0) + 1
+            peerStats.timerErrLast = tostring(tickErr):sub(1, 200)
+            if type(DbgErr) == "function" then DbgErr("peerTimerTick", tickErr) end
         end
         C_Timer.After(NSP_CONST.PEER_TIMER_STEP, Step)
     end
@@ -3235,20 +3263,6 @@ function NspNoteBlock(db, addon, func, nowT, event)
     key = key:sub(1, 90)
     db.debug.blockedOther[key] = (db.debug.blockedOther[key] or 0) + 1
     return false
-end
-
--- PeerHasWork() — есть ли что отправлять прямо сейчас. ОТВЕТ НА ЗАПРОС (Q1)
--- тоже считается работой, и это не мелочь: ответ ставится в очередь внутри
--- DrainPeerQueue (PeerAnswerDue), а разгрузка запускается только при «есть что
--- отправлять». Пассивный клиент — стоит в городе, новых встреч нет (в этом
--- клиенте неймплейты молчат), очередь пуста — не разгружался никогда, и ответ
--- на чужой /nspy ask не уходил вообще. Живой случай 10.12.2026: askall 720 по
--- 11 пирам, askSent=11, askIn=0, ни одного A1 за сессию.
-local function PeerHasWork()
-    if type(peerQueue) == "table" and #peerQueue > 0 then return true end
-    local gearQ = peerStats.gearQueue
-    if type(gearQ) == "table" and #gearQ > 0 then return true end
-    return type(peerStats.askPending) == "table"
 end
 
 local function DrainPeerQueue()
