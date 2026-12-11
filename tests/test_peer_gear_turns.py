@@ -216,6 +216,33 @@ class GearTurnTests(unittest.TestCase):
         self.assertEqual(0, self.gear_len(),
                          "битая запись осталась в очереди навсегда")
 
+    def test_one_packet_per_player_in_the_gear_queue(self):
+        """Повторный осмотр того же игрока заменяет запись, а не копит дубли.
+
+        Живой SV 11.12.2026: gearQueued=24, gearDropped=21 — ушло 3 пакета из 24,
+        потому что очередь (24 записи) забивалась повторными снимками одних и тех
+        же игроков, и свежие вытеснялись по переполнению.
+        """
+        key = "Geared0-" + REALM
+        self.g["DB"]["players"][key] = self.lua.table_from(
+            {"name": "Geared0", "realm": REALM})
+        for at in (1795167000, 1795167060, 1795167120):
+            self.g["TestQueueGear"](key, self.lua.table_from({
+                "at": at, "ids": "1:279391,2:273457", "ilvl": 22, "slots": 2,
+            }))
+        self.assertEqual(self.gear_len(), 1,
+                         "в очереди осталось несколько записей одного игрока")
+        self.assertEqual(self.g["peerStats"]["gearReplaced"] or 0, 2,
+                         "замены не посчитаны")
+        self.assertEqual(self.g["peerStats"]["gearDropped"] or 0, 0,
+                         "замена считается вытеснением")
+        # в очереди именно СВЕЖИЙ снимок
+        self.assertEqual(int(self.g["peerStats"]["gearQueue"][1]["snapAt"]), 1795167120)
+
+    def test_different_players_are_not_deduped(self):
+        self.fill_gear(3)
+        self.assertEqual(self.gear_len(), 3, "разные игроки схлопнулись в одну запись")
+
     def test_gear_dropped_counter_is_not_used_as_a_priority_signal(self):
         # gearDropped не должен сбрасываться в ноль самим чередованием —
         # это накопительный счётчик потерь.

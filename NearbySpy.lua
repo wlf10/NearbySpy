@@ -2116,6 +2116,7 @@ PeerSync = function()
         gearEmpty = peerStats.gearEmpty or 0,
         gearExpired = peerStats.gearExpired or 0,
         gearDropped = peerStats.gearDropped or 0,
+        gearReplaced = peerStats.gearReplaced or 0,
         gearOff = db.peerGearOff and true or false,
         -- Записи, приехавшие ВНУТРИ пачек. Без этого поля «seen» (сообщения)
         -- и «valid» (записи) расходились без объяснения, а счётчик жил только
@@ -2747,8 +2748,16 @@ function PeerQueueGear(key, snapshot, opts)
     -- одинаковых снапшота одновременно не стоят.
     local force = (type(opts) == "table" and opts.force) or nil
     if not force and sent[key] == at then return end
-    for i = 1, #q do
-        if q[i].key == key and q[i].snapAt == at then return end
+    -- ОДИН пакет на игрока в очереди: прежнюю запись того же игрока ВЫТЕСНЯЕМ —
+    -- свежий снимок важнее старого. Иначе повторные осмотры копили дубли в
+    -- короткой очереди (24 записи) и почти весь gear вытеснялся по переполнению:
+    -- живой SV 11.12.2026 — gearQueued=24, gearDropped=21, ушло 3 пакета из 24,
+    -- а в базе вещи есть лишь у 21 % записей с канала (4049 из 19 116).
+    for i = #q, 1, -1 do
+        if q[i].key == key then
+            table.remove(q, i)
+            peerStats.gearReplaced = (peerStats.gearReplaced or 0) + 1
+        end
     end
     -- Очередь вещей короткая: она разгружается медленнее встреч, и копить
     -- сотни снапшотов бессмысленно — они устареют раньше, чем дойдут.
