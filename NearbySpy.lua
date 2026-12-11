@@ -6092,6 +6092,9 @@ function NspPruneDebug(db)
         winTabMs = true, winFilter = true, winShown = true,
         -- геометрия первого/последнего рендера списка (08.12.2026)
         listFirst = true, listLast = true,
+        -- диагностика приёма из канала (12.12.2026): имена каналов, пришедшие в
+        -- событии, чтобы отличить «в наш канал не пишут» от «имя не совпало»
+        chanNames = true, chanRingN = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
         -- обратная миграция кольца вытеснения (25.11.2026): сколько снимков
@@ -13791,6 +13794,41 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             end
         end
         if PeerSync then pcall(PeerSync) end
+    elseif msg == "peer chan" then
+        -- Факты о канале вместо догадок: id, число участников, список каналов,
+        -- в имени которых встречается база, и счётчики приёма.
+        local name = PeerChannelName()
+        local id, disp = GetChannelName(name)
+        local members = "?"
+        if type(GetNumChannelMembers) == "function" and tonumber(id) and tonumber(id) > 0 then
+            local okM, n = pcall(GetNumChannelMembers, tonumber(id))
+            if okM then members = tostring(n) end
+        end
+        local listed = {}
+        if type(GetChannelList) == "function" then
+            local okL, l = pcall(GetChannelList)
+            if okL and type(l) == "table" then
+                for i = 1, #l, 2 do
+                    local cid, cname = l[i], l[i + 1]
+                    if type(cname) == "string" and cname:lower():find(PEER_CHANNEL_BASE, 1, true) then
+                        listed[#listed + 1] = tostring(cid) .. ":" .. cname
+                    end
+                end
+            end
+        end
+        P(("peer chan: %s id=%s (%s) members=%s | list={%s}")
+            :format(name, tostring(id), tostring(disp), members, table.concat(listed, ", ")))
+        P(("  in: addon=%d chan=%d/%d seen=%d valid=%d foreign=%d | out: sent=%d viaAddon=%d viaChannel=%d")
+            :format(peerStats.addonIn or 0, peerStats.chanSeen or 0, peerStats.chanAny or 0,
+                peerStats.seen or 0, peerStats.valid or 0, peerStats.foreign or 0,
+                peerStats.sent or 0, peerStats.viaAddon or 0, peerStats.viaChannel or 0))
+        local ring = type(db.debug) == "table" and db.debug.chanNames or nil
+        if type(ring) == "table" and #ring > 0 then
+            local tail = {}
+            for i = math.max(1, #ring - 2), #ring do tail[#tail + 1] = tostring(ring[i]) end
+            P("  channels seen: " .. table.concat(tail, " ; "))
+        end
+        if PeerSync then pcall(PeerSync) end
     elseif msg == "peer new" or msg == "peer list" then
         -- "peer new" = то, чему канал научил ЗА ЭТУ СЕССИЮ (тот же набор, что
         -- вкладка "Peer new"); "peer list" = всё, что канал принёс когда-либо,
@@ -14089,6 +14127,30 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
             end, ...)
             if not okA then DbgErr("peerAddon", errA) end
             return
+        end
+        if ev == "CHAT_MSG_CHANNEL" then
+            -- Диагностика (12.12.2026): при полном канале addonIn/seen были нулями,
+            -- и нельзя было отличить «в наш канал никто не пишет» от «имя канала в
+            -- событии не совпало». chanSeen — сколько строк пришло по нашему имени,
+            -- chanNames — последние имена каналов, чтобы увидеть раскладку аргументов.
+            local okC, errC = pcall(function(...)
+                local a4, a9 = select(4, ...), select(9, ...)
+                peerStats.chanAny = (peerStats.chanAny or 0) + 1
+                if IsPeerChannel(a9) or IsPeerChannel(a4) then
+                    peerStats.chanSeen = (peerStats.chanSeen or 0) + 1
+                else
+                    local okD, db = pcall(GetDB)
+                    if okD and type(db) == "table" and type(db.debug) == "table" then
+                        local ring = db.debug.chanNames
+                        if type(ring) ~= "table" then ring = {}; db.debug.chanNames = ring end
+                        local n = (tonumber(db.debug.chanRingN) or 0) + 1
+                        db.debug.chanRingN = n
+                        ring[(n - 1) % 8 + 1] = ("a4=%s a9=%s"):format(
+                            PeerEsc(a4, 28), PeerEsc(a9, 28))
+                    end
+                end
+            end, ...)
+            if not okC then DbgErr("chanProbe", errC) end
         end
         if ev == "CHAT_MSG_CHANNEL" and
             (IsPeerChannel(select(9, ...)) or IsPeerChannel(select(4, ...))) then
