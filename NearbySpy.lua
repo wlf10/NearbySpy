@@ -2161,6 +2161,8 @@ PeerSync = function()
         -- через `and` — срез функции работает и без помощников (тесты режут
         -- только снимок, а не весь файл)
         chanVis = type(db.debug) == "table" and db.debug.chanVis or nil,
+        selfChat = type(db.debug) == "table" and db.debug.selfChat or nil,
+        ownFaction = (UnitFactionGroup and select(1, UnitFactionGroup("player"))) or "?",
         chanNoticeN = peerStats.noticeN or 0,
         chanNoticeLast = peerStats.noticeLast,
         chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
@@ -4867,6 +4869,27 @@ function ReceivePeerGear(fields, sender)
     PeerSync()
 end
 
+-- PeerSelfChat(db) — единственный тест членства, который нельзя обмануть
+-- локальным номером канала: один раз за сессию шлём ОБЫЧНОЕ сообщение в канал.
+-- Если мы правда в канале, клиент отдаст его нам же как CHAT_MSG_CHANNEL и наш
+-- приёмник посчитает chanSeen+1; если нет — придёт системная ошибка (её ловит
+-- msgLog) или не будет ничего. 12.12.2026: channel=6/5/1 и join retry при
+-- chanNoticeN=0 — надо различить «нет людей» и «нет членства».
+function PeerSelfChat(db)
+    if type(db) ~= "table" then return false end
+    if peerStats.chatProbeDone then return false end
+    peerStats.chatProbeDone = true
+    local id = GetChannelName(PeerChannelName())
+    local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    if type(send) ~= "function" then return false end
+    local ok, err = pcall(send, "nearbyspy selftest", "CHANNEL", nil, id)
+    db.debug = db.debug or {}
+    db.debug.selfChat = ("sent %s/%s ch=%s"):format(tostring(ok), tostring(err), tostring(id))
+    D(("Self chat probe: %s/%s ch=%s"):format(tostring(ok), tostring(err), tostring(id)))
+    PeerSync()
+    return ok
+end
+
 -- PeerSelfProbe(db) — самопроверка приёма БЕЗ второго игрока (12.12.2026).
 -- Отправляем в канал короткую метку по префиксу аддона и ждём её обратно:
 -- в живых сессиях 26–30.11 своё сообщение приходило эхом (selfEcho == addonIn),
@@ -4948,6 +4971,10 @@ local function JoinPeerChannel()
         C_Timer.After(8, function()
             local okP, errP = pcall(PeerSelfProbe, GetDB())
             if not okP then DbgErr("selfProbe", errP) end
+            C_Timer.After(6, function()
+                local okC2, errC2 = pcall(PeerSelfChat, GetDB())
+                if not okC2 then DbgErr("selfChat", errC2) end
+            end)
         end)
     end
 end
@@ -6255,7 +6282,7 @@ function NspPruneDebug(db)
         -- событии, чтобы отличить «в наш канал не пишут» от «имя не совпало»
         chanNames = true, chanRingN = true,
         -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
-        selfProbe = true, chanVis = true,
+        selfProbe = true, chanVis = true, selfChat = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
         -- обратная миграция кольца вытеснения (25.11.2026): сколько снимков
@@ -14346,6 +14373,14 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
             -- seen=0 при valid=161, то есть счётчик «сколько сообщений
             -- получено» врал на ноль и живой канал читался как мёртвый.
             -- Скобки вокруг select берут РОВНО одно значение.
+            -- Эхо нашего же обычного сообщения = членство подтверждено
+            local probeText = (select(1, ...))
+            if type(probeText) == "string" and probeText:find("nearbyspy selftest", 1, true) then
+                local dbE = GetDB()
+                if type(dbE) == "table" and type(dbE.debug) == "table" then
+                    dbE.debug.selfChat = "echo ok"
+                end
+            end
             ReceivePeerMessage((select(1, ...)), (select(2, ...)))
             return -- peer speaker is not a new encounter; no rebroadcast
         end

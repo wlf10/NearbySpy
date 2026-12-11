@@ -155,7 +155,9 @@ class HandlerCallSiteTests(unittest.TestCase):
     def test_handler_parenthesises_select(self):
         src = SOURCE.read_text(encoding="utf-8")
         i = src.index('if ev == "CHAT_MSG_CHANNEL" and')
-        block = src[i:i + 900]
+        # окно шире: перед вызовом добавилась проверка эха чат-пробы (12.12.2026),
+        # и вызов перестал попадать в 900 символов от начала ветки
+        block = src[i:i + 1600]
         body = re.sub(r"--[^\n]*", "", block)
         self.assertIn("ReceivePeerMessage((select(1, ...)), (select(2, ...)))",
                       body,
