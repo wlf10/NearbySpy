@@ -31,6 +31,8 @@ function ChatFrame_RemoveChannel(f, n) removed[#removed + 1] = n end
 DEFAULT_CHAT_FRAME = { name = "default" }
 ChatFrame1 = DEFAULT_CHAT_FRAME
 ChatFrame2 = { name = "second" }
+DEBUG = {}
+function GetDB() return { debug = DEBUG } end
 """ + self.src[start:end] + "\nSHOW = NspShowPeerChannel\n")
 
     def test_showing_adds_channel_to_every_frame(self):
@@ -60,6 +62,14 @@ ChatFrame2 = { name = "second" }
         toggle = "local wantVisible = db.debugMode or peerChatVisible"
         self.assertIn(toggle, self.src,
                       "тумблер /nspy debug не приводит видимость канала в соответствие")
+
+    def test_visibility_result_lands_in_saved_variables(self):
+        """Без записи в SV «канала не видно» неотличимо от «API нет/вызов упал»."""
+        g = self.lua.globals()
+        g.SHOW(True)
+        got = str(g.DEBUG["chanVis"])
+        self.assertIn("show=true", got)
+        self.assertIn("ok=true", got)
 
 
 if __name__ == "__main__":

@@ -2147,6 +2147,7 @@ PeerSync = function()
         -- id означает, что слушать некого.
         -- через `and` — срез функции работает и без помощников (тесты режут
         -- только снимок, а не весь файл)
+        chanVis = type(db.debug) == "table" and db.debug.chanVis or nil,
         chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
         chanList = (PeerChannelList and PeerChannelList()) or "?",
         selfEcho = peerStats.selfEcho,
@@ -4962,17 +4963,37 @@ function NspShowPeerChannel(visible)
         if f and f ~= DEFAULT_CHAT_FRAME then frames[#frames + 1] = f end
     end
     local okAll = true
+    local why = {}
     for _, f in ipairs(frames) do
         if visible then
             if type(ChatFrame_AddChannel) == "function" then
-                local ok = pcall(ChatFrame_AddChannel, f, name)
+                local ok, err = pcall(ChatFrame_AddChannel, f, name)
                 okAll = okAll and ok
+                if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
             else
-                okAll = false
+                -- Резерв: JoinChannelByName с номером окна — старый способ
+                -- «показать канал в окне N». Если и он недоступен, канал
+                -- останется скрытым, и это будет видно в SV, а не в догадках.
+                if type(JoinChannelByName) == "function" then
+                    local ok = pcall(JoinChannelByName, name, nil, 1, false)
+                    okAll = okAll and ok
+                    why[#why + 1] = "rejoin" .. (ok and "" or " failed")
+                else
+                    okAll = false
+                    why[#why + 1] = "no api"
+                end
             end
         elseif type(ChatFrame_RemoveChannel) == "function" then
             pcall(ChatFrame_RemoveChannel, f, name)
         end
+    end
+    -- Диагностика видимости в SV: без неё «канала не видно» одинаково для
+    -- «API нет», «вызов упал» и «канал показан, но пуст».
+    local db = GetDB()
+    if type(db) == "table" and type(db.debug) == "table" then
+        db.debug.chanVis = ("show=%s ok=%s add=%s frames=%d %s"):format(
+            tostring(visible), tostring(okAll), tostring(type(ChatFrame_AddChannel)),
+            #frames, table.concat(why, ";"))
     end
     return okAll
 end
@@ -6213,7 +6234,7 @@ function NspPruneDebug(db)
         -- событии, чтобы отличить «в наш канал не пишут» от «имя не совпало»
         chanNames = true, chanRingN = true,
         -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
-        selfProbe = true,
+        selfProbe = true, chanVis = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
         -- обратная миграция кольца вытеснения (25.11.2026): сколько снимков
