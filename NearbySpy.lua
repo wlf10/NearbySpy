@@ -2106,6 +2106,11 @@ PeerSync = function()
         merged = peerStats.merged, dropped = peerStats.dropped,
         seen = peerStats.seen, valid = peerStats.valid,
         rejected = peerStats.rejected, foreign = peerStats.foreign,
+        -- Диагностика канала (12.12.2026): сколько канальных строк дошло вообще
+        -- и сколько совпало с НАШИМ именем. Раньше ни то, ни другое в SV не
+        -- попадало, поэтому «в канал не пишут» и «имя канала не совпало»
+        -- выглядели одинаково — оба нулями.
+        chanAny = peerStats.chanAny or 0, chanSeen = peerStats.chanSeen or 0,
         selfEcho = peerStats.selfEcho,
         -- Отказы сервера на частоте («THROTTLED»). Без этого поля счётчик жил
         -- только в памяти, и обещанная по нему диагностика в SV не появлялась:
@@ -2113,6 +2118,7 @@ PeerSync = function()
         throttled = peerStats.throttled or 0,
         throttleUntil = peerStats.throttleUntil,
         lastSender = peerStats.lastSender,
+        chanNames = type(db.debug) == "table" and db.debug.chanNames or nil,
         chat = peerChatVisible and true or false,
         -- Снапшоты экипировки/билда (20.11.2026). Без этих полей вся
         -- диагностика gear жила только в памяти: в SV не было видно ни
