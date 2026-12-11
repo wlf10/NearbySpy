@@ -19,7 +19,10 @@
   * в блоке CurseForge нет `##`-заголовка версии и нет троек бэктиков;
   * нет запрещённых слов: install / unzip / foragerstats;
   * в блоке CurseForge НЕТ упоминаний версий, кроме текущей (правило владельца:
-    в дельте к опубликованной версии не должно быть «в 1.7.1 было сломано»).
+    в дельте к опубликованной версии не должно быть «в 1.7.1 было сломано»);
+  * блок CurseForge КОРОТКИЙ: до 1200 символов, пункт — до 260 (правило
+    владельца 11.12.2026: в CF только «что пофиксили / что добавили», подробности
+    остаются в теле GitHub-релиза).
 
 Использование:
     python3 scripts/release_changelogs.py 1.7.2
@@ -37,6 +40,8 @@ NOTES = ADDON / "RELEASE_NOTES.md"
 CF = ADDON / "CURSEFORGE.md"
 
 FORBIDDEN = ("install", "unzip", "foragerstats")
+CF_MAX_CHARS = 1200      # короткий формат поля File changelog
+CF_MAX_BULLET = 260      # один пункт — одна мысль, без разбора причин
 VERSION_RE = re.compile(r"\b\d+\.\d+\.\d+\b")
 
 
@@ -99,6 +104,19 @@ def check(version: str, gh: str, cf: str, verbose: bool = True) -> None:
         problems.append(
             f"CurseForge: упомянуты другие версии {others} — в дельте к "
             f"опубликованной версии их быть не должно")
+
+    # Формат CF — короткий: «что пофиксили / что добавили», без разбора причин
+    # (правило владельца 11.12.2026: подробности живут в теле GitHub-релиза).
+    if len(cf) > CF_MAX_CHARS:
+        problems.append(
+            f"CurseForge: блок {len(cf)} символов, лимит {CF_MAX_CHARS} — "
+            f"в CF только короткие пункты «что пофиксили/добавили»")
+    for line in cf.splitlines():
+        if line.startswith("- ") and len(line) > CF_MAX_BULLET:
+            problems.append(
+                f"CurseForge: пункт {len(line)} символов (лимит {CF_MAX_BULLET}) — "
+                f"сократи: причина и детали идут в тело GitHub-релиза")
+            break
 
     if problems:
         print("\n".join(f"FAIL: {p}" for p in problems))
