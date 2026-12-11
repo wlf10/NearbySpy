@@ -2086,14 +2086,27 @@ end
 -- PeerChannelList() — присоединённые каналы, в имени которых есть наша база.
 -- Строкой, потому что в SV это читается глазами: "1:Оборона,6:nearbyspya".
 function PeerChannelList()
-    if type(GetChannelList) ~= "function" then return "no api" end
-    local ok, l = pcall(GetChannelList)
-    if not ok or type(l) ~= "table" then return "no list" end
+    -- GetChannelList в этом клиенте нет (живой SV 12.12.2026: "no list"),
+    -- зато GetChannelName(index) отвечает по номеру — перебираем индексы и
+    -- собираем фактические каналы персонажа, а не догадки.
     local out = {}
-    for i = 1, #l, 2 do
-        local cid, cname = l[i], l[i + 1]
-        if type(cname) == "string" and cname:lower():find(PEER_CHANNEL_BASE, 1, true) then
-            out[#out + 1] = tostring(cid) .. ":" .. cname
+    if type(GetChannelList) == "function" then
+        local ok, l = pcall(GetChannelList)
+        if ok and type(l) == "table" then
+            for i = 1, #l, 2 do
+                local cid, cname = l[i], l[i + 1]
+                if type(cname) == "string" then
+                    out[#out + 1] = tostring(cid) .. ":" .. cname
+                end
+            end
+        end
+    end
+    if #out == 0 and type(GetChannelName) == "function" then
+        for i = 1, 12 do
+            local ok, nm, cid = pcall(GetChannelName, i)
+            if ok and type(nm) == "string" and nm ~= "" then
+                out[#out + 1] = tostring(cid or i) .. ":" .. nm
+            end
         end
     end
     return (#out > 0) and table.concat(out, ",") or "none"
@@ -2148,6 +2161,8 @@ PeerSync = function()
         -- через `and` — срез функции работает и без помощников (тесты режут
         -- только снимок, а не весь файл)
         chanVis = type(db.debug) == "table" and db.debug.chanVis or nil,
+        chanNoticeN = peerStats.noticeN or 0,
+        chanNoticeLast = peerStats.noticeLast,
         chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
         chanList = (PeerChannelList and PeerChannelList()) or "?",
         selfEcho = peerStats.selfEcho,
@@ -4964,26 +4979,32 @@ function NspShowPeerChannel(visible)
     end
     local okAll = true
     local why = {}
-    for _, f in ipairs(frames) do
-        if visible then
-            if type(ChatFrame_AddChannel) == "function" then
-                local ok, err = pcall(ChatFrame_AddChannel, f, name)
-                okAll = okAll and ok
-                if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
-            else
-                -- Резерв: JoinChannelByName с номером окна — старый способ
-                -- «показать канал в окне N». Если и он недоступен, канал
-                -- останется скрытым, и это будет видно в SV, а не в догадках.
-                if type(JoinChannelByName) == "function" then
-                    local ok = pcall(JoinChannelByName, name, nil, 1, false)
-                    okAll = okAll and ok
-                    why[#why + 1] = "rejoin" .. (ok and "" or " failed")
-                else
-                    okAll = false
-                    why[#why + 1] = "no api"
-                end
-            end
-        elseif type(ChatFrame_RemoveChannel) == "function" then
+    -- Резерв через ре-вход делаем ОДИН раз на окно 1 и один раз за сессию:
+    -- 12.12.2026 выяснилось, что цикл по 10 окнам дёргал JoinChannelByName
+    -- десять раз подряд, и каждый ре-вход сбрасывал выбор вкладки у игрока —
+    -- «выбираю канал в чате, а он пропадает».
+    local canAdd = type(ChatFrame_AddChannel) == "function"
+    if visible and not canAdd then
+        if peerStats.rejoined then
+            why[#why + 1] = "rejoin skipped"
+            okAll = true
+        elseif type(JoinChannelByName) == "function" then
+            local ok = pcall(JoinChannelByName, name, nil, 1, false)
+            peerStats.rejoined = true
+            okAll = ok
+            why[#why + 1] = "rejoin" .. (ok and "" or " failed")
+        else
+            okAll = false
+            why[#why + 1] = "no api"
+        end
+    elseif visible then
+        for _, f in ipairs(frames) do
+            local ok, err = pcall(ChatFrame_AddChannel, f, name)
+            okAll = okAll and ok
+            if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
+        end
+    elseif type(ChatFrame_RemoveChannel) == "function" then
+        for _, f in ipairs(frames) do
             pcall(ChatFrame_RemoveChannel, f, name)
         end
     end
@@ -14231,6 +14252,11 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
                     if line:find("THROTTLED", 1, true) then
                         PeerThrottled()
                     end
+                    -- Доказательство входа: сервер присылает notice при join/leave.
+                    -- Ноль notice за сессию при channel=6 значит, что вход в канал
+                    -- не происходил, а id пришёл из прошлой сессии.
+                    peerStats.noticeN = (peerStats.noticeN or 0) + 1
+                    peerStats.noticeLast = line:sub(1, 80)
                 end
             end, ...)
             if not okN then DbgErr("channelNotice", errN) end
