@@ -2,6 +2,12 @@
 
 Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (2026-10-11): the first public version starts from a clean slate, the history of internal development lives here.
 
+## 1.7.3 (2026-12-12, после выпущенной 1.7.2)
+
+    Дельта к выпущенной 1.7.2: гейт секретных строк CanRead в сборе лута, записи
+    игрока и обучении расам — без него источники предметов и встречи терялись
+    молча (errCount loot=239, mouseover=9, target=1).
+
 ## 1.7.2 (2026-12-11, после выпущенной 1.7.1)
 
     Дельта к выпущенной 1.7.1: таймер peer-канала не умирает после первого тика
