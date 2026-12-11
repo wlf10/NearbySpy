@@ -835,6 +835,17 @@ end
 -- не больше 200 локалов, а каждая отдельная local function съедает один.
 local WR = {}
 
+-- CanRead(v) — можно ли СРАВНИВАТЬ клиентскую строку. В Midnight-клиенте часть
+-- значений приходит «secret string»: `type(v) == "string"` для них истинно, а
+-- любое сравнение бросает «attempt to compare ... (a secret string value)».
+-- Живой SV 12.12.2026: errCount={target=1, mouseover=9, loot=239} — луты и
+-- записи терялись на этих сравнениях (ни один сбор не доходил до записи).
+local function CanRead(v)
+    if type(v) ~= "string" then return false end
+    if canaccessvalue and not canaccessvalue(v) then return false end
+    return true
+end
+
 -- WR.TipName — имя предмета из тултипа торговой позиции, но ТОЛЬКО когда
 -- клиент действительно знает предмет.
 --
@@ -1197,7 +1208,8 @@ function WR.CollectLoot()
         local okE, exists = pcall(UnitExists, unit)
         if okE and exists then
             local okN, n = pcall(UnitName, unit)
-            if okN and type(n) == "string" and n ~= "" then src = n; break end
+            -- ⚠️ без CanRead сравнение `n ~= ""` бросает на секретной строке
+            if okN and CanRead(n) and n ~= "" then src = n; break end
         end
     end
     if not src then return end
@@ -6176,11 +6188,12 @@ end
 -- Stored in SavedVariables (db.learn).
 local function LearnRace(db, raceLoc, raceFile, faction)
     db.learn = db.learn or {}
-    if raceLoc and raceLoc ~= "" and raceFile and raceFile ~= "" then
+    if CanRead(raceLoc) and raceLoc ~= "" and CanRead(raceFile) and raceFile ~= "" then
         db.learn.raceLoc2File = db.learn.raceLoc2File or {}
         db.learn.raceLoc2File[raceLoc] = raceFile
     end
-    if raceFile and raceFile ~= "" and faction and faction ~= "Unknown" and faction ~= "" then
+    if CanRead(raceFile) and raceFile ~= "" and CanRead(faction)
+        and faction ~= "Unknown" and faction ~= "" then
         db.learn.raceFactions = db.learn.raceFactions or {}
         local set = db.learn.raceFactions[raceFile]
         if not set then set = {} db.learn.raceFactions[raceFile] = set end
@@ -6216,6 +6229,10 @@ local function Record(unit)
     if UnitIsUnit(unit, "player") then return end
 
     local name, surname = UnitName(unit)
+    -- ⚠️ Секретная строка: `name == ""` ниже бросает исключение, и запись
+    -- терялась целиком (errCount.target=1, errCount.mouseover=9 в живом SV
+    -- 12.12.2026). Читаемость проверяем ДО любого сравнения.
+    if not CanRead(name) then return end
     if not name or name == "" then return end
     -- Клиент отдаёт ЛОКАЛИЗОВАННУЮ заглушку («Неизвестно» / «Unknown») для
     -- юнита, чьё имя недоступно. Такая запись — мусор: на сайте появлялся

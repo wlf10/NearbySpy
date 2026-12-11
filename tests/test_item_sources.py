@@ -299,8 +299,13 @@ function UnitName(u) return "Кобольд-рудокоп", nil end
         src = MAIN_FILE.read_text(encoding="utf-8")
         start = src.index("-- CollectLoot — ")
         end = src.index("-- ScanRecipes — ")
+        # CanRead — настоящий помощник аддона: CollectLoot сравнивает имя
+        # источника, а секретная строка на таком сравнении бросает исключение
+        helper_start = src.index("local function CanRead(v)")
+        helper_end = src.index("\nend\n", helper_start) + len("\nend\n")
         self.lua = LuaRuntime(unpack_returned_tuples=True)
-        self.lua.execute(self.PRELUDE + "\n" + src[start:end])
+        self.lua.execute(self.PRELUDE + "\n" + src[helper_start:helper_end]
+                         + "\n" + src[start:end])
 
     def test_loot_writes_the_source_of_the_item(self):
         self.lua.eval("WR.CollectLoot()")

@@ -134,6 +134,35 @@ class StaleErrorVisibilityTests(unittest.TestCase):
         use = self.src.index('TimeAgo(tonumber(at))')
         self.assertLess(decl, use, "TimeAgo используется выше своего объявления")
 
+    def test_canread_helper_exists_and_rejects_secret_strings(self):
+        """CanRead — единственный правильный способ СРАВНИВАТЬ клиентскую строку.
+
+        Живой SV 12.12.2026: errCount={target=1, mouseover=9, loot=239} — записи и
+        луты терялись на `n ~= ""` и `name == unknown`, потому что для секретной
+        строки такое сравнение бросает исключение.
+        """
+        from lupa.lua51 import LuaRuntime
+        start = self.src.index("local function CanRead(v)")
+        end = self.src.index("\nend\n", start) + len("\nend\n")
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute("""
+SECRET = "s3cr3t"
+function canaccessvalue(v) return v ~= SECRET end
+""" + self.src[start:end] + "\nCR = CanRead\n")
+        cr = lua.globals()["CR"]
+        self.assertTrue(bool(cr("обычное имя")), "обычная строка должна читаться")
+        self.assertFalse(bool(cr(lua.globals()["SECRET"])), "секретная строка прошла гейт")
+        self.assertFalse(bool(cr(42)), "не строка не должна считаться читаемой")
+
+    def test_loot_and_record_use_the_helper(self):
+        """Проводка: луты и запись игрока обязаны проверять читаемость именем."""
+        for marker, where in (
+            ("if okN and CanRead(n) and n ~= \"\" then src = n; break end", "CollectLoot"),
+            ("if not CanRead(name) then return end", "Record"),
+        ):
+            self.assertIn(marker, self.src, f"{where}: нет гейта CanRead перед сравнением")
+
+
 
 if __name__ == "__main__":
     unittest.main()

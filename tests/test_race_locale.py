@@ -31,6 +31,15 @@ def locale_block() -> str:
     return src[start:end]
 
 
+CANREAD = """
+-- CanRead из аддона: сравнение клиентской строки безопасно только после проверки
+local function CanRead(v)
+    if type(v) ~= "string" then return false end
+    if canaccessvalue and not canaccessvalue(v) then return false end
+    return true
+end
+"""
+
 PRELUDE = """
 RACE_FACTION = {
     Human = "Alliance", Dwarf = "Alliance", NightElf = "Alliance", Gnome = "Alliance",
@@ -322,7 +331,7 @@ LEARN = {
         """Без db.learn работает эталонная таблица локали — и тоже без латиницы."""
         lua = LuaRuntime(unpack_returned_tuples=True)
         chunk = (
-            PRELUDE + locale_block()
+            PRELUDE + CANREAD + locale_block()
             + "\nlocal out = {}\n"
             + "for name in pairs(RaceFilterNames({}, 'Horde')) do out[#out+1] = name end\n"
             + "return out\n"
@@ -493,7 +502,7 @@ LEARN = {
         """LearnRace копит НАБОР: вторая фракция не затирает первую."""
         lua = LuaRuntime(unpack_returned_tuples=True)
         chunk = (
-            PRELUDE + locale_block()
+            PRELUDE + CANREAD + locale_block()
             + "\nlocal db = {}\n"
             + "LearnRace(db, 'Небеснорожденный', 'Skyborne', 'Alliance')\n"
             + "LearnRace(db, 'Небеснорожденный', 'Skyborne', 'Horde')\n"
