@@ -2071,6 +2071,34 @@ end
 
 local peerChatVisible = false -- session-only diagnostic; never persist raw traffic
 
+-- PeerChannelMembers() — сколько участников в НАШЕМ канале по данным клиента.
+-- "?" — API нет; 0 — канал присоединён, но в нём никого (тогда нули приёма —
+-- не поломка, а отсутствие собеседников).
+function PeerChannelMembers()
+    local id = GetChannelName(PeerChannelName())
+    if not id or id == 0 then return "no join" end
+    if type(GetNumChannelMembers) ~= "function" then return "?" end
+    local ok, n = pcall(GetNumChannelMembers, tonumber(id) or 0)
+    if not ok then return "?" end
+    return tonumber(n) or "?"
+end
+
+-- PeerChannelList() — присоединённые каналы, в имени которых есть наша база.
+-- Строкой, потому что в SV это читается глазами: "1:Оборона,6:nearbyspya".
+function PeerChannelList()
+    if type(GetChannelList) ~= "function" then return "no api" end
+    local ok, l = pcall(GetChannelList)
+    if not ok or type(l) ~= "table" then return "no list" end
+    local out = {}
+    for i = 1, #l, 2 do
+        local cid, cname = l[i], l[i + 1]
+        if type(cname) == "string" and cname:lower():find(PEER_CHANNEL_BASE, 1, true) then
+            out[#out + 1] = tostring(cid) .. ":" .. cname
+        end
+    end
+    return (#out > 0) and table.concat(out, ",") or "none"
+end
+
 -- Snapshot of peer counters into SavedVariables.
 -- peerStats lives in memory only, so a plain logout used to wipe every trace
 -- of channel activity: the SV showed source="peer" only for players that were
@@ -2113,6 +2141,14 @@ PeerSync = function()
         chanAny = peerStats.chanAny or 0, chanSeen = peerStats.chanSeen or 0,
         -- самопроверка приёма (12.12.2026): своя метка вернулась эхом или нет
         selfProbe = type(db.debug) == "table" and db.debug.selfProbe or nil,
+        -- Состав канала (12.12.2026): без числа участников вопрос «мы правда в
+        -- канале?» не решается — `channel=6` и `peerJoin ok=true` одинаковы и
+        -- для живого канала, и для пустого. chanMembers=0 (или "?") при живом
+        -- id означает, что слушать некого.
+        -- через `and` — срез функции работает и без помощников (тесты режут
+        -- только снимок, а не весь файл)
+        chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
+        chanList = (PeerChannelList and PeerChannelList()) or "?",
         selfEcho = peerStats.selfEcho,
         -- Отказы сервера на частоте («THROTTLED»). Без этого поля счётчик жил
         -- только в памяти, и обещанная по нему диагностика в SV не появлялась:
