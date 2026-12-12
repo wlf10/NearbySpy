@@ -2,6 +2,22 @@
 
 Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (2026-10-11): the first public version starts from a clean slate, the history of internal development lives here.
 
+## 1.7.4 (2026-12-12, после выпущенной 1.7.3)
+
+    Дельта к 1.7.3 — обмен по каналу не работал вовсе:
+    - вход через JoinTemporaryChannel (как Mastercraft в этом клиенте), ожидание
+      готовности чат-каналов, до 12 повторов по 5 с, уважение боя и
+      InChatMessagingLockdown; раньше один JoinChannelByName без ожидания;
+    - код возврата SendAddonMessage: 0 — успех, 7 — отказ (раньше любой
+      не-исключительный возврат считался доставкой);
+    - GetChannelList читается потоком значений (id, имя, …), шаг 3 — иначе "no list";
+    - канал больше не пере-входит десять раз по окнам (сбрасывал выбор вкладки);
+    - обмен снова невидим: видимая чат-проба удалена, видимый фолбэк — только
+      по явной настройке;
+    - в SV: joinVia/joinWhy/joinTries/sendCode/e7/chanList/chanNoticeN/selfProbe.
+    Живая проверка: joinVia=temp-chan, sendCode=0, chanNoticeN=1,
+    selfProbe="ok 133 ms", addonIn=36, received=46, gearIn=3, chanList=1:nearbyspya.
+
 ## 1.7.3 (2026-12-12, после выпущенной 1.7.2)
 
     Дельта к выпущенной 1.7.2:
