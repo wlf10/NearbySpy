@@ -2163,6 +2163,8 @@ PeerSync = function()
         chanVis = type(db.debug) == "table" and db.debug.chanVis or nil,
         selfChat = type(db.debug) == "table" and db.debug.selfChat or nil,
         ownFaction = (UnitFactionGroup and select(1, UnitFactionGroup("player"))) or "?",
+        joinVia = type(db.debug) == "table" and type(db.debug.peerJoin) == "table"
+            and db.debug.peerJoin.via or nil,
         chanNoticeN = peerStats.noticeN or 0,
         chanNoticeLast = peerStats.noticeLast,
         chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
@@ -4934,12 +4936,34 @@ local function JoinPeerChannel()
         -- оставлял аддон без канала и без единой записи о причине. Теперь
         -- отказ виден в db.debug.peer.join (по нему и нашли фракционную
         -- блокировку 10.11.2026).
-        local okJoin, joined = pcall(JoinChannelByName, own, nil, nil, false)
+        -- ⚠️ Тип канала — причина «канал есть, а людей нет» (12.12.2026).
+        -- JoinChannelByName создаёт ВРЕМЕННЫЙ канал: он живёт, пока в нём
+        -- кто-то есть, и умирает между сессиями. Отсюда id 6 → 5 → 1 при каждом
+        -- входе, «join retry», ноль уведомлений о входе и ноль входящих: мы
+        -- каждый раз создавали пустой канал заново. Аддоны, которым нужен свой
+        -- канал, зовут JoinPermanentChannel — клиент хранит членство в
+        -- chat-cache.txt и переподключается сам.
+        local joinFn = nil
+        local joinVia = "none"
+        if type(JoinPermanentChannel) == "function" then
+            joinFn, joinVia = JoinPermanentChannel, "permanent"
+        elseif type(JoinChannelByName) == "function" then
+            joinFn, joinVia = JoinChannelByName, "temp"
+        end
+        local frameID = (DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.GetID and DEFAULT_CHAT_FRAME:GetID()) or 0
+        local okJoin, joined = false, nil
+        if joinFn then
+            okJoin, joined = pcall(joinFn, own, nil, frameID, false)
+        end
         db.debug = db.debug or {}
         db.debug.peerJoin = {
             channel = own,
-            ok = okJoin and joined and true or false,
-            result = okJoin and tostring(joined) or tostring(joined),
+            -- 0 в Lua истинно, поэтому раньше здесь ВСЕГДА был ok=true;
+            -- теперь пишем фактические значения и способ входа
+            ok = okJoin and (joined ~= nil and joined ~= 0 and joined ~= false) or false,
+            result = tostring(joined),
+            via = joinVia,
+            frame = frameID,
             at = time(),
         }
     end
@@ -5015,11 +5039,16 @@ function NspShowPeerChannel(visible)
         if peerStats.rejoined then
             why[#why + 1] = "rejoin skipped"
             okAll = true
-        elseif type(JoinChannelByName) == "function" then
-            local ok = pcall(JoinChannelByName, name, nil, 1, false)
+        elseif type(JoinPermanentChannel) == "function" or type(JoinChannelByName) == "function" then
+            local fn = (type(JoinPermanentChannel) == "function") and JoinPermanentChannel
+                or JoinChannelByName
+            local frameID = (DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.GetID
+                and DEFAULT_CHAT_FRAME:GetID()) or 1
+            local ok = pcall(fn, name, nil, frameID, false)
             peerStats.rejoined = true
             okAll = ok
-            why[#why + 1] = "rejoin" .. (ok and "" or " failed")
+            why[#why + 1] = (fn == JoinPermanentChannel and "permanent" or "rejoin")
+                .. (ok and "" or " failed")
         else
             okAll = false
             why[#why + 1] = "no api"

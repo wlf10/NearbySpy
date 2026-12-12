@@ -34,6 +34,7 @@ ChatFrame2 = { name = "second" }
 DEBUG = {}
 peerStats = {}
 function GetDB() return { debug = DEBUG } end
+DEFAULT_CHAT_FRAME.GetID = function() return 1 end
 """ + self.src[start:end] + "\nSHOW = NspShowPeerChannel\n")
 
     def test_showing_adds_channel_to_every_frame(self):
