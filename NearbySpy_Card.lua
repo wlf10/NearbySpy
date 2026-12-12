@@ -837,6 +837,25 @@ local function Fill(rec)
         end
     end
 
+    -- Что карточка ФАКТИЧЕСКИ увидела в записи (12.12.2026). Вопрос владельца:
+    -- «данные по peer не показывают вещи». Проверить это можно только изнутри:
+    -- в SV пишем последние открытые карточки — имя, источник, тип gear.ids и
+    -- сколько слотов распознано. Пустая карточка и «данных нет» выглядят
+    -- одинаково, а причины разные.
+    do
+        local okD, dbg = pcall(DB)
+        if okD and type(dbg) == "table" then
+            dbg.debug = dbg.debug or {}
+            local log = dbg.debug.cardLog
+            if type(log) ~= "table" then log = {}; dbg.debug.cardLog = log end
+            log[#log + 1] = ("%s|src=%s|gear=%s|found=%d|ilvl=%s"):format(
+                tostring(rec.name or "?"), tostring(rec.source or rec.peerFrom or "-"),
+                tostring(gear and type(gear.ids) or "none"), found,
+                tostring(gear and gear.ilvl or "-"))
+            while #log > 10 do table.remove(log, 1) end
+        end
+    end
+
     local function PaintSlot(slot)
         local btn = rowBtn[slot]
         if not btn then return end

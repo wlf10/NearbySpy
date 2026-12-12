@@ -2166,6 +2166,7 @@ PeerSync = function()
         joinVia = type(db.debug) == "table" and type(db.debug.peerJoin) == "table"
             and db.debug.peerJoin.via or nil,
         joinTries = peerStats.joinTries or 0,
+        cardLog = type(db.debug) == "table" and db.debug.cardLog or nil,
         joinWhy = type(db.debug) == "table" and db.debug.joinWhy or nil,
         sendCode = type(db.debug) == "table" and db.debug.peerSendCode or nil,
         e7 = peerStats.e7 or 0,
@@ -6412,7 +6413,7 @@ function NspPruneDebug(db)
         -- событии, чтобы отличить «в наш канал не пишут» от «имя не совпало»
         chanNames = true, chanRingN = true,
         -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
-        selfProbe = true, chanVis = true,
+        selfProbe = true, chanVis = true, cardLog = true,
         joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
