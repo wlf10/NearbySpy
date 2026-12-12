@@ -1,0 +1,8 @@
+## Interface: 16001, 16000, 11509, 120001, 110207
+## Title: NearbySpy Probe
+## Notes: Developer tool — dump the talent tree dictionary from this client (/nsptalex)
+## Author: NearbySpy
+## Version: 1.0.0
+## SavedVariables: NearbySpy
+
+NearbySpyProbe.lua

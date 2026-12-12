@@ -1,0 +1,246 @@
+{
+ "source": "SavedVariables NearbySpy 12.12.2026 (клиент 1.60.1.71346)",
+ "note": "только те строки, где инвариант «очки = уровень − 9» сходится; справочник 1.60.1.71139 разъезжается на 2061 билде из 9304",
+ "builds": [
+  {
+   "imp": "CocBa4lXwG/uhPtZpvfHj+nHTAAAAAAMzYYGzYGD",
+   "level": 40,
+   "spec": 1482,
+   "nodes": 11
+  },
+  {
+   "imp": "C4cBGcV93ZFuZit9ndAatAMOTDAAAwMzYm5BGzAAA",
+   "level": 34,
+   "spec": 1486,
+   "nodes": 11
+  },
+  {
+   "imp": "CIdBa0K/6fjlwoPQnhZ43PxtUAAAAAwA4BmLwAzA",
+   "level": 30,
+   "spec": 1490,
+   "nodes": 7
+  },
+  {
+   "imp": "C4cBGcV93ZFuZit9ndAatAMOTDwDMGAwYmZGzMmZGAGD",
+   "level": 60,
+   "spec": 1486,
+   "nodes": 18
+  },
+  {
+   "imp": "CAdBfBw6kaEYM3VLTSibWa4K4CAAAAYGcBA4DGA",
+   "level": 20,
+   "spec": 1488,
+   "nodes": 5
+  },
+  {
+   "imp": "CIdBa0K/6fjlwoPQnhZ43PxtUAAAzMjZMz8AmxAYMzMDD",
+   "level": 60,
+   "spec": 1490,
+   "nodes": 20
+  },
+  {
+   "imp": "CwcBpUhv2/yOLN4UI7kXaviD2CAYMMGAmBzYmxMzYYM",
+   "level": 60,
+   "spec": 1484,
+   "nodes": 18
+  },
+  {
+   "imp": "CocBa4lXwG/uhPtZpvfHj+nHTAAgBAgZMzMzYYmZGzYA",
+   "level": 60,
+   "spec": 1482,
+   "nodes": 18
+  },
+  {
+   "imp": "C4cBGcV93ZFuZit9ndAatAMOTDAuAAAYGzMGzAAD",
+   "level": 36,
+   "spec": 1486,
+   "nodes": 10
+  },
+  {
+   "imp": "C0cBuP3C69Ht8FRjfAEMCMmJ18BAAAAgPAA4DAA",
+   "level": 18,
+   "spec": 1485,
+   "nodes": 3
+  },
+  {
+   "imp": "CEdBzT2eoXLGqEykspPS/k8VfDGGDDzMzMmZGzYGAA8AA",
+   "level": 60,
+   "spec": 1489,
+   "nodes": 19
+  },
+  {
+   "imp": "CMdBLekOoVOj3Zcu3A55irmVtDAAAAAA4EAA",
+   "level": 13,
+   "spec": 1491,
+   "nodes": 1
+  },
+  {
+   "imp": "CMdBLekOoVOj3Zcu3A55irmVtDAAAAAA4DAA",
+   "level": 12,
+   "spec": 1491,
+   "nodes": 1
+  },
+  {
+   "imp": "C8cBMtYhZ1uWZE1uIY8C7kB1vDAAAA+AAAAA",
+   "level": 12,
+   "spec": 1487,
+   "nodes": 1
+  },
+  {
+   "imp": "CocBa4lXwG/uhPtZpvfHj+nHTMzYmZmZGmZAAAgBDGjB",
+   "level": 60,
+   "spec": 1482,
+   "nodes": 19
+  },
+  {
+   "imp": "C4cBGcV93ZFuZit9ndAatAMOTPzMzDMjZMgBAYMGGjBwA",
+   "level": 60,
+   "spec": 1486,
+   "nodes": 19
+  },
+  {
+   "imp": "C0cBuP3C69Ht8FRjfAEMCMmJ1MzJMzDMjZGmHAAAAgHYcBA",
+   "level": 48,
+   "spec": 1485,
+   "nodes": 16
+  },
+  {
+   "imp": "CMdBLekOoVOj3Zcu3A55irmVtDgLwAAAzMMDzMzcCDAA",
+   "level": 47,
+   "spec": 1491,
+   "nodes": 14
+  },
+  {
+   "imp": "CEdBzT2eoXLGqEykspPS/k8VfDAAzMzMGzYGzAAmZMA",
+   "level": 57,
+   "spec": 1489,
+   "nodes": 17
+  },
+  {
+   "imp": "CEdBzT2eoXLGqEykspPS/k8VfDGYeAYmZmxFYGzY+AAwMXgB",
+   "level": 60,
+   "spec": 1489,
+   "nodes": 20
+  },
+  {
+   "imp": "C0cBuP3C69Ht8FRjfAEMCMmJ18AAAmBAAAAAA",
+   "level": 17,
+   "spec": 1485,
+   "nodes": 3
+  },
+  {
+   "imp": "CMdBLekOoVOj3Zcu3A55irmVtbmZGzMGAA+AADzMcBjxwYA",
+   "level": 60,
+   "spec": 1491,
+   "nodes": 20
+  },
+  {
+   "imp": "CIdBa0K/6fjlwoPQnhZ43PxtUAAAAAAAgLAD",
+   "level": 16,
+   "spec": 1490,
+   "nodes": 2
+  },
+  {
+   "imp": "CwcBpUhv2/yOLN4UI7kXaviD2CA4BcBAAOhTAz4B8AAYA",
+   "level": 30,
+   "spec": 1484,
+   "nodes": 9
+  },
+  {
+   "imp": "C0cBuP3C69Ht8FRjfAEMCMmJ1cCegZMjZGmLAAAAAAA",
+   "level": 35,
+   "spec": 1485,
+   "nodes": 11
+  },
+  {
+   "imp": "CwcBpUhv2/yOLN4UI7kXaviD2CAAAA+gxMzYmZmZeAzgB",
+   "level": 42,
+   "spec": 1484,
+   "nodes": 17
+  },
+  {
+   "imp": "CMdBLekOoVOj3Zcu3A55irmVtDAwFMzFMzMGzHAAAYAA",
+   "level": 34,
+   "spec": 1491,
+   "nodes": 12
+  },
+  {
+   "imp": "CwcBpUhv2/yOLN4UI7kXaviD2OzMzMjxMjZMDAAAAYA",
+   "level": 60,
+   "spec": 1484,
+   "nodes": 17
+  },
+  {
+   "imp": "CocBa4lXwG/uhPtZpvfHj+nHTAGwwJYAAAAAAA",
+   "level": 22,
+   "spec": 1482,
+   "nodes": 4
+  },
+  {
+   "imp": "CocBa4lXwG/uhPtZpvfHj+nHTAAgBwgBzFMzMzYYGzYGD",
+   "level": 60,
+   "spec": 1482,
+   "nodes": 19
+  },
+  {
+   "imp": "CwcBpUhv2/yOLN4UI7kXaviD2CAGzMjZmZGzcCDAAAD",
+   "level": 57,
+   "spec": 1484,
+   "nodes": 16
+  },
+  {
+   "imp": "C4cBGcV93ZFuZit9ndAatAMOTDAYG+gx8AGAzMGjBjBA",
+   "level": 46,
+   "spec": 1486,
+   "nodes": 15
+  },
+  {
+   "imp": "CIdBa0K/6fjlwoPQnhZ43PxtUAAAAAgBGjxgHYOhPA",
+   "level": 35,
+   "spec": 1490,
+   "nodes": 9
+  },
+  {
+   "imp": "CwcBpUhv2/yOLN4UI7kXaviD2CAAAAmPAzYmxDMXADA",
+   "level": 31,
+   "spec": 1484,
+   "nodes": 11
+  },
+  {
+   "imp": "CocBa4lXwG/uhPtZpvfHj+nHTMmZmLY8AzwcBzDAAAAAAA",
+   "level": 40,
+   "spec": 1482,
+   "nodes": 14
+  },
+  {
+   "imp": "CocBa4lXwG/uhPtZpvfHj+nHTAAgL4CGAAgZYYYGzJMD",
+   "level": 43,
+   "spec": 1482,
+   "nodes": 13
+  },
+  {
+   "imp": "CwcBpUhv2/yOLN4UI7kXaviD2CAAAAMjZGzMDzYGA",
+   "level": 40,
+   "spec": 1484,
+   "nodes": 13
+  },
+  {
+   "imp": "C0cBuP3C69Ht8FRjfAEMCMmJ1cCzMjZMDmTAAAAwYAXA",
+   "level": 52,
+   "spec": 1485,
+   "nodes": 14
+  },
+  {
+   "imp": "C4cBGcV93ZFuZit9ndAatAMOTDgPAzMzDw8BGAA8BYGDA",
+   "level": 43,
+   "spec": 1486,
+   "nodes": 13
+  },
+  {
+   "imp": "C4cBGcV93ZFuZit9ndAatAMOTDgLwHAAYmZmHYmxYGDwYA",
+   "level": 52,
+   "spec": 1486,
+   "nodes": 17
+  }
+ ]
+}
