@@ -103,8 +103,12 @@ function PeerField(s, n) return type(s) == 'string' and #s > 0 and #s <= n
 function ClassLocFromFile() return nil end
 function NspNoteSendRet() return false end
 SENT = {}
+-- основной транспорт — аддон-сообщение (невидимое для чужих глаз); ему нужен
+-- NSP_CONST с префиксом
+NSP_CONST = { PEER_PREFIX = 'NearbySpy', SID_PREFIX = 'NearbySpySid' }
 function SendChatMessage(payload) SENT[#SENT + 1] = payload end
-C_ChatInfo = nil
+C_ChatInfo = { SendAddonMessage = function(prefix, payload)
+    SENT[#SENT + 1] = payload; return 0 end }
 """
 
 RECEIVE_HARNESS = """

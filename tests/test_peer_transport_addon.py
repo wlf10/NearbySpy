@@ -139,13 +139,19 @@ class PeerWireSendTests(unittest.TestCase):
         # Старый транспорт при живом API не трогается вовсе.
         self.assertEqual([], self.sent_chat())
 
-    def test_falls_back_to_channel_when_api_missing(self):
+    def test_refuses_to_send_visibly_when_addon_api_is_missing(self):
+        """Без аддон-API обмен НЕ уходит в канал обычным чатом.
+
+        12.12.2026, правило владельца: обмен не должен быть заметным. Обычный
+        текст в канале видят все участники, поэтому фолбэк включается только
+        явной настройкой, а не «раз API нет — отправим как текст».
+        """
         self.lua.execute('ADDON_API = "missing"; TestBuild()')
         ok, res, transport = self.g["PeerWireSend"](self.db, "x", 7)
-        self.assertTrue(ok)
-        self.assertEqual("channel", str(transport))
-        self.assertEqual([], self.sent_addon())
-        self.assertEqual(1, len(self.sent_chat()))
+        self.assertFalse(ok, "видимая отправка без явной настройки")
+        self.assertEqual("addon only", str(res))
+        self.assertEqual("none", str(transport))
+        self.assertEqual([], self.sent_chat())
 
     def test_setting_forces_the_old_transport(self):
         # Откат одной настройкой: если новый путь на живом клиенте не пойдёт,
@@ -297,10 +303,19 @@ class NoDirectSendTests(unittest.TestCase):
         start = self.src.index("function PeerWireSend(db, payload, channel)")
         end = self.src.index("function PeerRegisterPrefix", start)
         body = self.src[start:end]
-        allowed = self.src.count("pcall(addon") + self.src.count("pcall(send, payload")
-        self.assertEqual(2, allowed,
-                         "появился третий прямой вызов SendChatMessage/SendAddonMessage — "
-                         "его нужно провести через PeerWireSend")
+        # 12.12.2026: внутри точки отправки стало больше одного вызова — к каналу
+        # добавился шёпот (запасной транспорт, как у Mastercraft/LayerSwap).
+        # Проверяем не количество, а МЕСТО: любая отправка обязана быть внутри
+        # PeerWireSend; вызов снаружи — признак обхода общей точки.
+        for needle in ("pcall(addon", "pcall(send, payload"):
+            pos = self.src.find(needle)
+            found = 0
+            while pos != -1:
+                self.assertTrue(start <= pos < end,
+                                "%s вне PeerWireSend (позиция %d)" % (needle, pos))
+                found += 1
+                pos = self.src.find(needle, pos + 1)
+            self.assertGreaterEqual(found, 1, "в PeerWireSend пропал вызов %s" % needle)
         # Внутри общей точки оба вызова обязательны.
         self.assertIn("pcall(addon", body)
         self.assertIn("pcall(send, payload", body)

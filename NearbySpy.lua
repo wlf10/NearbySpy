@@ -2162,7 +2162,6 @@ PeerSync = function()
         -- через `and` — срез функции работает и без помощников (тесты режут
         -- только снимок, а не весь файл)
         chanVis = type(db.debug) == "table" and db.debug.chanVis or nil,
-        selfChat = type(db.debug) == "table" and db.debug.selfChat or nil,
         ownFaction = (UnitFactionGroup and select(1, UnitFactionGroup("player"))) or "?",
         joinVia = type(db.debug) == "table" and type(db.debug.peerJoin) == "table"
             and db.debug.peerJoin.via or nil,
@@ -2170,6 +2169,9 @@ PeerSync = function()
         joinWhy = type(db.debug) == "table" and db.debug.joinWhy or nil,
         sendCode = type(db.debug) == "table" and db.debug.peerSendCode or nil,
         e7 = peerStats.e7 or 0,
+        viaWhisper = peerStats.viaWhisper or 0,
+        chanRefused = peerStats.chanRefused and true or false,
+        outRestricted = (PeerOutRestricted and PeerOutRestricted()) or nil,
         chanNoticeN = peerStats.noticeN or 0,
         chanNoticeLast = peerStats.noticeLast,
         chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
@@ -3028,6 +3030,42 @@ function PeerDrainGear(db)
     return true
 end
 
+-- PeerOutRestricted() — сервер запрещает исходящие аддон-сообщения в каналы.
+-- Функцию зовёт LayerSwap (LayerSwap.lua: C_ChatInfo.AreOutgoingAddonChatMessagesRestricted)
+-- и на Forever она бывает true — тогда `SendAddonMessage(..., "CHANNEL", id)`
+-- возвращает 4/7, сообщение никуда не уходит, а мы писали `sent`.
+function PeerOutRestricted()
+    local api = C_ChatInfo
+    if not api or type(api.AreOutgoingAddonChatMessagesRestricted) ~= "function" then return nil end
+    local ok, v = pcall(api.AreOutgoingAddonChatMessagesRestricted)
+    if not ok then return nil end
+    return v == true
+end
+
+-- PeerWhisperTargets(db, limit) — кому можно шепнуть аддон-сообщением.
+-- Mastercraft (Network.lua) шлёт WHISPER только тем, кого слышал недавно
+-- (net.heard, лимит 120 с): шёпот незваному незнакомцу клиент не отправит.
+-- Берём своих встреч за последние 10 минут, самые свежие первыми.
+function PeerWhisperTargets(db, limit)
+    local out = {}
+    if type(db) ~= "table" or type(db.players) ~= "table" then return out end
+    local nowT, cand = time(), {}
+    for _, rec in pairs(db.players) do
+        local ok = pcall(function()
+            local ls = tonumber(rec.lastSeen) or 0
+            local nm = rec.name
+            if type(nm) == "string" and nm ~= "" and nowT - ls <= 600 then
+                cand[#cand + 1] = { n = nm, at = ls }
+            end
+        end)
+        if not ok then cand = cand end
+    end
+    table.sort(cand, function(a, b) return a.at > b.at end)
+    local want = math.min(limit or 2, #cand)
+    for i = 1, want do out[#out + 1] = cand[i].n end
+    return out
+end
+
 -- PeerWireSend(db, payload, channel) — ОДНА точка отправки пакета в канал.
 -- С 26.11.2026 основной транспорт — аддон-сообщение по префиксу: замер зондом
 -- NSGateProbe показал, что оно НЕ требует hardware-события (уходит из C_Timer),
@@ -3056,12 +3094,31 @@ function PeerWireSend(db, payload, channel)
             db.debug.peerSendCode = tostring(code)
         end
         if not good then
-            if tonumber(code) == 7 then
-                peerStats.e7 = (peerStats.e7 or 0) + 1
-                if peerStats.e7 >= 2 and not peerStats.rejoinAsked then
+            -- 4 и 7 — отказы сервера (LayerSwap Send.note трактует их именно так).
+            -- После отказа канал перестаём считать рабочим и уходим на шёпот.
+            local num = tonumber(code)
+            if num == 4 or num == 7 then
+                peerStats.chanRefused = true
+                if num == 7 then peerStats.e7 = (peerStats.e7 or 0) + 1 end
+                -- Один повторный вход — вдруг канал просто отвалился
+                -- (Mastercraft: «send 7 twice» → rejoin).
+                if (peerStats.e7 or 0) >= 2 and not peerStats.rejoinAsked then
                     peerStats.rejoinAsked = true
                     if C_Timer and C_Timer.After then
                         C_Timer.After(2, function() pcall(JoinPeerChannel) end)
+                    end
+                end
+                -- Запасной транспорт, как у Mastercraft и LayerSwap: аддон-сообщение
+                -- шёпотом тем, кого видели недавно. В чате его не видно.
+                local targets = PeerWhisperTargets(db, 2)
+                for _, who in ipairs(targets) do
+                    local okW, wcode = pcall(addon, NSP_CONST.PEER_PREFIX, payload, "WHISPER", who)
+                    if okW and (wcode == nil or wcode == 0 or wcode == true) then
+                        peerStats.viaWhisper = (peerStats.viaWhisper or 0) + 1
+                        if type(db) == "table" and type(db.debug) == "table" then
+                            db.debug.peerTransport = "whisper"
+                        end
+                        return true, wcode, "whisper"
                     end
                 end
             end
@@ -3072,6 +3129,14 @@ function PeerWireSend(db, payload, channel)
             peerStats.viaAddon = (peerStats.viaAddon or 0) + 1
         end
         return true, r1, "addon"
+    end
+    -- ⚠️ Видимый путь (обычный текст в канал) видят ВСЕ участники канала.
+    -- Правило владельца 12.12.2026: обмен не должен быть заметным, поэтому
+    -- фолбэк включается только явной настройкой, а не «если аддон-API нет».
+    local explicitChannel = type(db) == "table"
+        and (db.peerViaAddon == false or db.peerViaChannel == true)
+    if not explicitChannel then
+        return false, "addon only", "none"
     end
     local send = (api and api.SendChatMessage) or SendChatMessage
     if type(send) ~= "function" then return false, "no send api", "none" end
@@ -4893,27 +4958,6 @@ function ReceivePeerGear(fields, sender)
     PeerSync()
 end
 
--- PeerSelfChat(db) — единственный тест членства, который нельзя обмануть
--- локальным номером канала: один раз за сессию шлём ОБЫЧНОЕ сообщение в канал.
--- Если мы правда в канале, клиент отдаст его нам же как CHAT_MSG_CHANNEL и наш
--- приёмник посчитает chanSeen+1; если нет — придёт системная ошибка (её ловит
--- msgLog) или не будет ничего. 12.12.2026: channel=6/5/1 и join retry при
--- chanNoticeN=0 — надо различить «нет людей» и «нет членства».
-function PeerSelfChat(db)
-    if type(db) ~= "table" then return false end
-    if peerStats.chatProbeDone then return false end
-    peerStats.chatProbeDone = true
-    local id = GetChannelName(PeerChannelName())
-    local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
-    if type(send) ~= "function" then return false end
-    local ok, err = pcall(send, "nearbyspy selftest", "CHANNEL", nil, id)
-    db.debug = db.debug or {}
-    db.debug.selfChat = ("sent %s/%s ch=%s"):format(tostring(ok), tostring(err), tostring(id))
-    D(("Self chat probe: %s/%s ch=%s"):format(tostring(ok), tostring(err), tostring(id)))
-    PeerSync()
-    return ok
-end
-
 -- PeerSelfProbe(db) — самопроверка приёма БЕЗ второго игрока (12.12.2026).
 -- Отправляем в канал короткую метку по префиксу аддона и ждём её обратно:
 -- в живых сессиях 26–30.11 своё сообщение приходило эхом (selfEcho == addonIn),
@@ -5055,10 +5099,7 @@ local function JoinPeerChannel()
         C_Timer.After(8, function()
             local okP, errP = pcall(PeerSelfProbe, GetDB())
             if not okP then DbgErr("selfProbe", errP) end
-            C_Timer.After(6, function()
-                local okC2, errC2 = pcall(PeerSelfChat, GetDB())
-                if not okC2 then DbgErr("selfChat", errC2) end
-            end)
+
         end)
     end
 end
@@ -6371,7 +6412,7 @@ function NspPruneDebug(db)
         -- событии, чтобы отличить «в наш канал не пишут» от «имя не совпало»
         chanNames = true, chanRingN = true,
         -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
-        selfProbe = true, chanVis = true, selfChat = true,
+        selfProbe = true, chanVis = true,
         joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
@@ -14423,7 +14464,11 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
                 -- Только канальная рассылка: PARTY/GUILD/WHISPER тем же префиксом
                 -- могут нести записи, снятые в другом месте, и принимать их за
                 -- канал — значит мешать провенанс.
-                if type(chatType) == "string" and chatType ~= "CHANNEL" then return end
+                -- WHISPER — рабочий транспорт на этом сервере (Mastercraft, LayerSwap):
+                -- каналы могут быть запрещены, шёпот аддон-сообщением проходит.
+                if type(chatType) == "string" and chatType ~= "CHANNEL" and chatType ~= "WHISPER" then
+                    return
+                end
                 peerStats.addonIn = (peerStats.addonIn or 0) + 1
                 ReceivePeerMessage(text, sender)
             end, ...)
@@ -14463,14 +14508,6 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
             -- seen=0 при valid=161, то есть счётчик «сколько сообщений
             -- получено» врал на ноль и живой канал читался как мёртвый.
             -- Скобки вокруг select берут РОВНО одно значение.
-            -- Эхо нашего же обычного сообщения = членство подтверждено
-            local probeText = (select(1, ...))
-            if type(probeText) == "string" and probeText:find("nearbyspy selftest", 1, true) then
-                local dbE = GetDB()
-                if type(dbE) == "table" and type(dbE.debug) == "table" then
-                    dbE.debug.selfChat = "echo ok"
-                end
-            end
             ReceivePeerMessage((select(1, ...)), (select(2, ...)))
             return -- peer speaker is not a new encounter; no rebroadcast
         end

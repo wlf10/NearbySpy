@@ -29,7 +29,8 @@ NOW = 1_000_000
 
 CAPTURE = r"""
 TestSent = {}
-C_ChatInfo = {SendChatMessage = function(payload) TestSent[#TestSent + 1] = payload end}
+C_ChatInfo = {SendChatMessage = function(payload) TestSent[#TestSent + 1] = payload end,
+    SendAddonMessage = function(prefix, payload) TestSent[#TestSent + 1] = payload; return 0 end}
 """
 
 

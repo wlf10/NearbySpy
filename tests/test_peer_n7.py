@@ -98,7 +98,8 @@ function ClassLocFromFile() return nil end
 function ZoneNameById(id) return ({ [12] = 'Elwynn' })[tonumber(id)] end
 SENT = {}
 function SendChatMessage(payload) SENT[#SENT + 1] = payload end
-C_ChatInfo = nil
+C_ChatInfo = { SendAddonMessage = function(prefix, payload)
+    SENT[#SENT + 1] = payload; return 0 end }
 """
 
 RECEIVE_HARNESS = """

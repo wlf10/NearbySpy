@@ -44,6 +44,9 @@ ChatFrame_RemoveChannel = function() end
 DEFAULT_CHAT_FRAME = { AddMessage = function() end }
 QUEUED = {}
 SendChatMessage = function(payload) QUEUED[#QUEUED + 1] = payload end
+-- невидимый транспорт: аддон-сообщение
+C_ChatInfo = { SendAddonMessage = function(prefix, payload)
+    QUEUED[#QUEUED + 1] = payload; return 0 end }
 """
 
 

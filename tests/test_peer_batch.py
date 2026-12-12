@@ -82,7 +82,9 @@ function PeerCoord(v) return string.format('%.4f', v) end
 function ClassLocFromFile() return nil end
 SENT = {}
 function SendChatMessage(payload) SENT[#SENT + 1] = payload end
-C_ChatInfo = nil
+-- основной транспорт в клиенте — аддон-сообщение (невидимое); его и мокаем
+C_ChatInfo = { SendAddonMessage = function(prefix, payload)
+    SENT[#SENT + 1] = payload; return 0 end }
 """
 
 

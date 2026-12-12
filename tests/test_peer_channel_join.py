@@ -121,14 +121,30 @@ class SendResultCodeTests(unittest.TestCase):
     def test_non_zero_code_is_not_a_success(self):
         self.assertIn("code == 0", self.src,
                       "код возврата SendAddonMessage снова игнорируется")
-        self.assertIn("tonumber(code) == 7", self.src,
-                      "код 7 не распознаётся как отказ (Mastercraft: «send 7 twice»)")
+
+    def test_codes_four_and_seven_are_refusals(self):
+        """LayerSwap Send.note: 4 — refused, 7 — refused; 0 — единственный успех."""
+        self.assertRegex(self.src, r"num == 4 or num == 7",
+                         "коды 4/7 снова считаются успехом")
 
     def test_code_seven_asks_for_a_rejoin(self):
-        i = self.src.index("tonumber(code) == 7")
-        block = self.src[i:i + 700]
+        i = self.src.index("num == 4 or num == 7")
+        block = self.src[i:i + 900]
         self.assertIn("JoinPeerChannel", block,
-                      "после двух отказов с кодом 7 нет повторного входа")
+                      "после отказов нет повторного входа")
+
+    def test_refusal_falls_back_to_whisper(self):
+        """Mastercraft и LayerSwap уходят на шёпот аддон-сообщением — и мы тоже."""
+        i = self.src.index("num == 4 or num == 7")
+        block = self.src[i:i + 1800]
+        self.assertIn('"WHISPER"', block,
+                      "при отказе канала нет запасного транспорта шёпотом")
+        self.assertIn("viaWhisper", block,
+                      "отправка шёпотом не учитывается в счётчиках")
+
+    def test_incoming_whisper_is_accepted(self):
+        self.assertIn('chatType ~= "WHISPER"', self.src,
+                      "входящие аддон-сообщения шёпотом отбрасываются")
 
 
 if __name__ == "__main__":
