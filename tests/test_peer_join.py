@@ -83,8 +83,11 @@ class PeerChannelNameTests(unittest.TestCase):
 class PeerJoinTests(unittest.TestCase):
     def join(self, channel, legacy=None, channel_name="nearbyspyh"):
         source = SOURCE.read_text(encoding="utf-8")
+        # срез начинается с помощников входа (PeerListed/PeerChanHeld/
+        # PeerJoinChannelNow): с 12.12.2026 вход живёт в них, а сам
+        # JoinPeerChannel только вызывает их
         block = source[
-            source.index("local function JoinPeerChannel"):
+            source.index("-- PeerListed(name)"):
             source.index("-- Race -> faction")
         ]
         lua = LuaRuntime(unpack_returned_tuples=True)

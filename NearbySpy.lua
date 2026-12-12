@@ -2091,11 +2091,12 @@ function PeerChannelList()
     -- собираем фактические каналы персонажа, а не догадки.
     local out = {}
     if type(GetChannelList) == "function" then
-        local ok, l = pcall(GetChannelList)
+        -- поток значений (id, имя, …) → таблица, шаг 3 — см. PeerListed
+        local ok, l = pcall(function() return { GetChannelList() } end)
         if ok and type(l) == "table" then
-            for i = 1, #l, 2 do
+            for i = 1, #l, 3 do
                 local cid, cname = l[i], l[i + 1]
-                if type(cname) == "string" then
+                if type(cname) == "string" and cname ~= "" then
                     out[#out + 1] = tostring(cid) .. ":" .. cname
                 end
             end
@@ -2165,6 +2166,10 @@ PeerSync = function()
         ownFaction = (UnitFactionGroup and select(1, UnitFactionGroup("player"))) or "?",
         joinVia = type(db.debug) == "table" and type(db.debug.peerJoin) == "table"
             and db.debug.peerJoin.via or nil,
+        joinTries = peerStats.joinTries or 0,
+        joinWhy = type(db.debug) == "table" and db.debug.joinWhy or nil,
+        sendCode = type(db.debug) == "table" and db.debug.peerSendCode or nil,
+        e7 = peerStats.e7 or 0,
         chanNoticeN = peerStats.noticeN or 0,
         chanNoticeLast = peerStats.noticeLast,
         chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
@@ -3040,16 +3045,33 @@ function PeerWireSend(db, payload, channel)
     local useAddon = type(addon) == "function" and not (type(db) == "table" and db.peerViaAddon == false)
     if useAddon then
         local ok, r1 = pcall(addon, NSP_CONST.PEER_PREFIX, payload, "CHANNEL", channel)
-        if ok then
-            if type(db) == "table" and type(db.debug) == "table" then
-                db.debug.peerTransport = "addon"
-                peerStats.viaAddon = (peerStats.viaAddon or 0) + 1
-            end
-            return true, r1, "addon"
+        -- ⚠️ SendAddonMessage возвращает КОД результата, и 0 — единственный
+        -- успех: Mastercraft (Network.lua) считает `ok and res == 0` успехом, а
+        -- res == 7 — отказом и после двух таких просит повторный вход. Мы раньше
+        -- считали успехом любой не-исключительный возврат и писали `sent`,
+        -- хотя клиент отказывал: живой SV 12.12  «Self probe … true/7».
+        local code = r1
+        local good = ok and (code == nil or code == 0 or code == true)
+        if type(db) == "table" and type(db.debug) == "table" then
+            db.debug.peerSendCode = tostring(code)
         end
-        -- Исключение внутри API — падать в канал не надо, это тот же гейт:
-        -- сообщаем наверх как ошибку транспорта.
-        return false, tostring(r1), "addon"
+        if not good then
+            if tonumber(code) == 7 then
+                peerStats.e7 = (peerStats.e7 or 0) + 1
+                if peerStats.e7 >= 2 and not peerStats.rejoinAsked then
+                    peerStats.rejoinAsked = true
+                    if C_Timer and C_Timer.After then
+                        C_Timer.After(2, function() pcall(JoinPeerChannel) end)
+                    end
+                end
+            end
+            return false, tostring(code), "addon"
+        end
+        if type(db) == "table" and type(db.debug) == "table" then
+            db.debug.peerTransport = "addon"
+            peerStats.viaAddon = (peerStats.viaAddon or 0) + 1
+        end
+        return true, r1, "addon"
     end
     local send = (api and api.SendChatMessage) or SendChatMessage
     if type(send) ~= "function" then return false, "no send api", "none" end
@@ -4924,6 +4946,64 @@ function PeerSelfProbe(db)
     return true
 end
 
+-- PeerListed(name) — канал есть в фактическом списке каналов клиента.
+-- ⚠️ В этом клиенте GetChannelList() возвращает НЕ таблицу, а поток значений
+-- (id, имя, …). Мы звали его как функцию с таблицей на выходе и получали
+-- "no list" в SV. Mastercraft (Network.lua, CH.Listed) собирает значения через
+-- {...} и шагает по 3 — повторяем ровно это.
+function PeerListed(name)
+    if type(GetChannelList) ~= "function" then return false end
+    local ok, list = pcall(function() return { GetChannelList() } end)
+    if not ok or type(list) ~= "table" then return false end
+    local low = tostring(name):lower()
+    for i = 1, #list, 3 do
+        local nm = list[i + 1]
+        if type(nm) == "string" and nm:lower() == low then return true end
+    end
+    return false
+end
+
+-- PeerChanHeld() — клиент сейчас не даёт трогать каналы (бой или lockdown).
+function PeerChanHeld()
+    if type(InCombatLockdown) == "function" and InCombatLockdown() then return "combat" end
+    if C_ChatInfo and type(C_ChatInfo.InChatMessagingLockdown) == "function" then
+        local ok, l = pcall(C_ChatInfo.InChatMessagingLockdown)
+        if not ok or l == true then return "lockdown" end
+    end
+    return nil
+end
+
+-- PeerJoinChannelNow(db) — один заход в канал. Порядок вызовов взят не из головы,
+-- а из Mastercraft, который в ЭТОМ клиенте реально держит свой канал:
+-- JoinTemporaryChannel первым (CH.JoinOurs), дальше постоянный, дальше по имени.
+-- Возврат: joined(boolean), способ/причина(string).
+function PeerJoinChannelNow(db)
+    local own = PeerChannelName()
+    if (GetChannelName(own) or 0) > 0 or PeerListed(own) then return true, "already" end
+    local held = PeerChanHeld()
+    if held then return false, held end
+    local tries = {
+        { type(JoinTemporaryChannel) == "function" and JoinTemporaryChannel, "temp-chan" },
+        { type(JoinPermanentChannel) == "function" and JoinPermanentChannel, "permanent" },
+        { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
+    }
+    local lastErr = "no api"
+    for _, t in ipairs(tries) do
+        local fn, via = t[1], t[2]
+        if fn then
+            local ok, res = pcall(fn, own)
+            if type(db) == "table" then
+                db.debug = db.debug or {}
+                db.debug.peerJoin = { channel = own, ok = ok and true or false,
+                    result = tostring(res), via = via, at = time() }
+            end
+            if ok then return true, via end
+            lastErr = via .. ":" .. tostring(res)
+        end
+    end
+    return false, lastErr
+end
+
 local function JoinPeerChannel()
     local db = GetDB()
     if not db.peerEnabled then return end
@@ -4931,41 +5011,21 @@ local function JoinPeerChannel()
     -- nil = channels not ready yet (early after login), 0 = not joined
     local channel = GetChannelName(own)
     if not channel or channel == 0 then
-        -- Результат входа ПРОВЕРЯЕТСЯ: раньше возврат JoinChannelByName молча
-        -- игнорировался, и серверный отказ («not allowed to join channel»)
-        -- оставлял аддон без канала и без единой записи о причине. Теперь
-        -- отказ виден в db.debug.peer.join (по нему и нашли фракционную
-        -- блокировку 10.11.2026).
-        -- ⚠️ Тип канала — причина «канал есть, а людей нет» (12.12.2026).
-        -- JoinChannelByName создаёт ВРЕМЕННЫЙ канал: он живёт, пока в нём
-        -- кто-то есть, и умирает между сессиями. Отсюда id 6 → 5 → 1 при каждом
-        -- входе, «join retry», ноль уведомлений о входе и ноль входящих: мы
-        -- каждый раз создавали пустой канал заново. Аддоны, которым нужен свой
-        -- канал, зовут JoinPermanentChannel — клиент хранит членство в
-        -- chat-cache.txt и переподключается сам.
-        local joinFn = nil
-        local joinVia = "none"
-        if type(JoinPermanentChannel) == "function" then
-            joinFn, joinVia = JoinPermanentChannel, "permanent"
-        elseif type(JoinChannelByName) == "function" then
-            joinFn, joinVia = JoinChannelByName, "temp"
-        end
-        local frameID = (DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.GetID and DEFAULT_CHAT_FRAME:GetID()) or 0
-        local okJoin, joined = false, nil
-        if joinFn then
-            okJoin, joined = pcall(joinFn, own, nil, frameID, false)
-        end
+        local okJoin, why = PeerJoinChannelNow(db)
         db.debug = db.debug or {}
-        db.debug.peerJoin = {
-            channel = own,
-            -- 0 в Lua истинно, поэтому раньше здесь ВСЕГДА был ok=true;
-            -- теперь пишем фактические значения и способ входа
-            ok = okJoin and (joined ~= nil and joined ~= 0 and joined ~= false) or false,
-            result = tostring(joined),
-            via = joinVia,
-            frame = frameID,
-            at = time(),
-        }
+        db.debug.joinWhy = okJoin and nil or tostring(why)
+        if okJoin then
+            peerStats.joinTries = 0
+            db.debug.joinAt = time()
+        else
+            -- Клиент держит каналы сразу после входа и в бою — Mastercraft ждёт
+            -- до 12 попыток по 5 с (Network.lua, Join). Без повтора мы просто
+            -- оставались без канала до следующего /reload.
+            peerStats.joinTries = (peerStats.joinTries or 0) + 1
+            if peerStats.joinTries <= 12 and C_Timer and C_Timer.After then
+                C_Timer.After(5, function() pcall(JoinPeerChannel) end)
+            end
+        end
     end
     -- Выходим из устаревших каналов, если персонаж остался в них с прошлых
     -- сессий (общий "nearbyspydata" и его фракционные варианты с подчёркиванием
@@ -6312,6 +6372,7 @@ function NspPruneDebug(db)
         chanNames = true, chanRingN = true,
         -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
         selfProbe = true, chanVis = true, selfChat = true,
+        joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
         -- обратная миграция кольца вытеснения (25.11.2026): сколько снимков

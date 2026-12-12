@@ -1,14 +1,20 @@
-"""Вход в канал обмена: постоянный канал, а не временный.
+"""Вход в канал обмена: порядок вызовов и повторы — по образцу Mastercraft.
 
-Причина «канал есть, а людей нет» (12.12.2026): аддон звал JoinChannelByName —
-это ВРЕМЕННЫЙ канал, он умирает между сессиями. Отсюда id 6 → 5 → 1 при каждом
-входе, «join retry», ноль уведомлений о входе и ноль входящих: каждый раз
-создавался пустой канал заново.
+Что выяснилось 12.12.2026 на живом SV и на коде рабочего аддона:
 
-Аддоны со своим каналом зовут JoinPermanentChannel: клиент хранит членство в
-chat-cache.txt и переподключается сам. Тесты поведенческие: срез реального
-блока входа исполняется в Lua 5.1, поэтому мутация «вернуть временный первым»
-или «считать 0 успехом» их роняет.
+  - `Self probe sent via addon (ch=6): true/7` — SendAddonMessage вернул код 7.
+    Mastercraft (Network.lua) считает успехом только `ok and res == 0`, а 7 —
+    отказом, после двух таких просит повторный вход. Мы считали успехом любой
+    не-исключительный возврат, писали `sent` и не получали эха;
+  - `channel` прыгал 6 → 5 → 1, в логе «Peer join retry» — вход не держался;
+  - в этом клиенте Mastercraft входит через **JoinTemporaryChannel** и ждёт
+    готовности чат-каналов до 12 попыток по 5 секунд, уважая бой и
+    `C_ChatInfo.InChatMessagingLockdown`;
+  - членство он проверяет ещё и по `GetChannelList()`, которая здесь отдаёт
+    ПОТОК значений (id, имя, …), а не таблицу — мы звали её как функцию с
+    таблицей и получали «no list».
+
+Тесты поведенческие: срез настоящего блока входа исполняется в Lua 5.1.
 """
 import unittest
 from pathlib import Path
@@ -17,71 +23,112 @@ from lupa.lua51 import LuaRuntime
 
 MAIN = Path(__file__).resolve().parent.parent / "NearbySpy.lua"
 
+PRELUDE = """
+own = "nearbyspya"
+calls = {}
+db = {}
+function time() return 1797029000 end
+function PeerChannelName() return own end
+CHANNELS = {}
+function GetChannelName(n) return CHANNELS[n] or 0 end
+function JoinTemporaryChannel(n) calls[#calls + 1] = "temp-chan:" .. n; return n, 101 end
+function JoinPermanentChannel(n) calls[#calls + 1] = "permanent:" .. n; return n, 101 end
+function JoinChannelByName(n) calls[#calls + 1] = "by-name:" .. n; return n, 101 end
+"""
 
-class PermanentChannelJoinTests(unittest.TestCase):
+
+class ChannelJoinOrderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         src = MAIN.read_text(encoding="utf-8")
-        start = src.index("        local joinFn = nil")
-        end = src.index("            at = time(),", start)
-        end = src.index("        }", end) + len("        }")
+        start = src.index("-- PeerListed(name)")
+        end = src.index("local function JoinPeerChannel()")
         cls.block = src[start:end]
 
-    def lua_with(self, permanent=True):
+    def run_join(self, extra=""):
         lua = LuaRuntime(unpack_returned_tuples=True)
-        lua.execute("""
-own = "nearbyspya"
-db = {}
-calls = {}
-function time() return 1797029000 end
-DEFAULT_CHAT_FRAME = { GetID = function() return 3 end }
-if %s then
-    function JoinPermanentChannel(n, p, f, v)
-        calls[#calls + 1] = "permanent:" .. n .. "/" .. tostring(f)
-        return n, 101
-    end
-end
-function JoinChannelByName(n, p, f, v)
-    calls[#calls + 1] = "temp:" .. n .. "/" .. tostring(f)
-    return n, 101
-end
-""" % ("true" if permanent else "false"))
+        lua.execute(PRELUDE + extra)
         lua.execute(self.block)
-        return lua
-
-    def test_permanent_channel_is_used_when_available(self):
-        lua = self.lua_with(permanent=True)
+        joined, why = lua.execute("return PeerJoinChannelNow(db)")
         calls = [str(x) for x in lua.globals().calls.values()]
-        self.assertEqual(["permanent:nearbyspya/3"], calls,
-                         "вход должен идти постоянным каналом и в окно из GetID")
-        self.assertEqual("permanent", str(lua.globals().db["debug"]["peerJoin"]["via"]))
+        return bool(joined), str(why), calls, lua
 
-    def test_temporary_channel_is_only_a_fallback(self):
-        lua = self.lua_with(permanent=False)
-        calls = [str(x) for x in lua.globals().calls.values()]
-        self.assertEqual(["temp:nearbyspya/3"], calls,
-                         "без JoinPermanentChannel должен остаться старый путь")
-        self.assertEqual("temp", str(lua.globals().db["debug"]["peerJoin"]["via"]))
+    def test_temporary_channel_is_tried_first(self):
+        """Mastercraft входит через JoinTemporaryChannel — он и должен быть первым."""
+        joined, why, calls, _ = self.run_join()
+        self.assertTrue(joined)
+        self.assertEqual("temp-chan", why)
+        self.assertEqual(["temp-chan:nearbyspya"], calls,
+                         "первым должен идти JoinTemporaryChannel")
 
-    def test_zero_return_is_not_a_success(self):
-        """`0` в Lua истинно: прежняя проверка давала ok=true на отказе сервера."""
-        lua = LuaRuntime(unpack_returned_tuples=True)
-        lua.execute("""
-own = "nearbyspya"
-db = {}
-function time() return 1 end
-DEFAULT_CHAT_FRAME = { GetID = function() return 1 end }
-function JoinPermanentChannel() return 0 end
-function JoinChannelByName() return 0 end
-""" + self.block)
-        self.assertFalse(bool(lua.globals().db["debug"]["peerJoin"]["ok"]),
-                         "вход, вернувший 0, снова считается успешным")
-        self.assertEqual("0", str(lua.globals().db["debug"]["peerJoin"]["result"]))
+    def test_permanent_is_the_fallback_when_temporary_is_missing(self):
+        joined, why, calls, _ = self.run_join(
+            extra="JoinTemporaryChannel = nil\n")
+        self.assertTrue(joined)
+        self.assertEqual("permanent", why)
+        self.assertEqual(["permanent:nearbyspya"], calls)
 
-    def test_join_records_the_way_it_entered(self):
-        lua = self.lua_with(permanent=True)
-        self.assertIn("via", lua.globals().db["debug"]["peerJoin"],
-                      "способ входа не пишется в SV — снова будет неотличимо")
+    def test_by_name_is_the_last_resort(self):
+        joined, why, calls, _ = self.run_join(
+            extra="JoinTemporaryChannel = nil\nJoinPermanentChannel = nil\n")
+        self.assertTrue(joined)
+        self.assertEqual("by-name", why)
+        self.assertEqual(["by-name:nearbyspya"], calls)
+
+    def test_existing_membership_does_not_rejoin(self):
+        joined, why, calls, _ = self.run_join(extra="CHANNELS['nearbyspya'] = 4\n")
+        self.assertTrue(joined)
+        self.assertEqual("already", why)
+        self.assertEqual([], calls, "повторный вход при живом членстве")
+
+    def test_listed_channel_counts_as_membership(self):
+        """GetChannelList в этом клиенте отдаёт поток значений: id, имя, …"""
+        joined, why, calls, _ = self.run_join(
+            extra="function GetChannelList() return 7, 'nearbyspya', 1 end\n")
+        self.assertTrue(joined)
+        self.assertEqual("already", why)
+        self.assertEqual([], calls)
+
+    def test_combat_lockdown_blocks_the_join(self):
+        joined, why, calls, _ = self.run_join(
+            extra="function InCombatLockdown() return true end\n")
+        self.assertFalse(joined)
+        self.assertEqual("combat", why)
+        self.assertEqual([], calls, "вход в бою клиент блокирует")
+
+    def test_chat_lockdown_blocks_the_join(self):
+        joined, why, calls, _ = self.run_join(extra="""
+C_ChatInfo = { InChatMessagingLockdown = function() return true end }
+""")
+        self.assertFalse(joined)
+        self.assertEqual("lockdown", why)
+        self.assertEqual([], calls)
+
+    def test_join_result_is_written_to_saved_variables(self):
+        joined, why, calls, lua = self.run_join()
+        peer_join = lua.globals().db["debug"]["peerJoin"]
+        self.assertEqual("temp-chan", str(peer_join["via"]))
+        self.assertTrue(bool(peer_join["ok"]))
+
+
+class SendResultCodeTests(unittest.TestCase):
+    """SendAddonMessage возвращает код: 0 — успех, 7 — отказ."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = MAIN.read_text(encoding="utf-8")
+
+    def test_non_zero_code_is_not_a_success(self):
+        self.assertIn("code == 0", self.src,
+                      "код возврата SendAddonMessage снова игнорируется")
+        self.assertIn("tonumber(code) == 7", self.src,
+                      "код 7 не распознаётся как отказ (Mastercraft: «send 7 twice»)")
+
+    def test_code_seven_asks_for_a_rejoin(self):
+        i = self.src.index("tonumber(code) == 7")
+        block = self.src[i:i + 700]
+        self.assertIn("JoinPeerChannel", block,
+                      "после двух отказов с кодом 7 нет повторного входа")
 
 
 if __name__ == "__main__":
