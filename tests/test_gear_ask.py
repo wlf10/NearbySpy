@@ -108,11 +108,21 @@ class GearAskPacket(unittest.TestCase):
         i_batch = SOURCE.index("-- Признак пачки — разделитель PEER_BATCH_SEP")
         self.assertLess(i_q2, i_batch, "Q2 разбирается после ветки пачки")
 
-    def test_card_and_command_offer_the_ask(self):
+    def test_card_does_not_promise_gear_that_may_not_exist(self):
+        """Кнопки в карточке быть не должно (владелец, 13.12.2026).
+
+        Снимок есть только у тех, кого кто-то осматривал. Кнопка «Запросить
+        вещи» обещала бы данные, которых в канале может просто не быть.
+        В карточке остаётся честная строка-объяснение, а запрос — только
+        явной командой.
+        """
         card = (ADDON / "NearbySpy_Card.lua").read_text(encoding="utf-8")
-        self.assertIn("line.gearAsk", card, "в карточке нет кнопки запроса вещей")
-        self.assertIn("PeerRequestGear", card, "кнопка не зовёт запрос")
-        self.assertIn('msg == "gearask"', SOURCE, "нет команды /nspy gearask")
+        self.assertNotIn("line.gearAsk", card, "кнопка запроса вещей вернулась в карточку")
+        self.assertNotIn("PeerRequestGear", card, "карточка снова зовёт запрос вещей")
+        self.assertIn("CARD_GEAR_NONE_PEER", card,
+                      "объяснение «никто не осматривал» должно остаться")
+        self.assertIn('msg == "gearask"', SOURCE,
+                      "явная команда /nspy gearask должна остаться")
 
 
 if __name__ == "__main__":
