@@ -718,13 +718,19 @@ local function Build()
         end)
         b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
         b:SetScript("OnClick", function(self)
-            if type(NSP_TALENTUI) ~= "table" or type(NSP_TALENTUI.Show) ~= "function" then return end
+            -- Молчать нельзя: «не открылось» без причины — это ровно тот случай,
+            -- когда игрок жмёт кнопку и не понимает, работает ли она.
+            local function Report(msg)
+                if type(CARD.P) == "function" then pcall(CARD.P, msg)
+                elseif type(CARD.Dbg) == "function" then pcall(CARD.Dbg, msg) end
+            end
+            if type(NSP_TALENTUI) ~= "table" or type(NSP_TALENTUI.Show) ~= "function" then
+                Report("talents: модуль окна не загружен (NSP_TALENTUI)")
+                return
+            end
             local ok, opened, why = pcall(NSP_TALENTUI.Show, self.rec, { L = CARD.L, GetDB = CARD.GetDB })
             if ok and opened then return end
-            -- Не разобралось — сказать словами, а не молчать пустым окном.
-            if type(CARD.Dbg) == "function" then
-                CARD.Dbg("talents: " .. tostring(why))
-            end
+            Report("talents: " .. tostring(ok and why or opened))
             if GameTooltip then
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 local msg = (why == "no build") and "TALENTS_NONE" or "TALENTS_UNDECODED"

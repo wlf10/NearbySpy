@@ -14097,6 +14097,42 @@ SlashCmdList["NEARBYSPY"] = function(msg)
     elseif msg == "announce" then
         db.announce = not db.announce
         P(L("ANNOUNCE_TOGGLE") .. (db.announce and L("ON") or L("OFF")))
+    elseif msg == "talents" or msg:match("^talents%s") then
+        -- Прямой вход в окно талантов: кнопка в карточке — основной путь, но
+        -- команда нужна и для проверки, и когда карточка не открыта.
+        local want = (msg or ""):match("^talents%s+(.+)$")
+        local db = GetDB()
+        local rec
+        if want and want ~= "" then
+            local low = want:lower()
+            for _, p in pairs(db.players) do
+                if type(p) == "table" and type(p.name) == "string"
+                    and p.name:lower() == low then
+                    if not rec or (tonumber(p.lastSeen) or 0) > (tonumber(rec.lastSeen) or 0) then
+                        rec = p
+                    end
+                end
+            end
+        else
+            local unit = (UnitExists and UnitExists("target")) and "target" or "mouseover"
+            local okN, nm = pcall(UnitName, unit)
+            if okN and CanRead(nm) and nm then
+                local low = tostring(nm):lower()
+                for _, p in pairs(db.players) do
+                    if type(p) == "table" and type(p.name) == "string" and p.name:lower() == low then
+                        rec = p
+                    end
+                end
+            end
+        end
+        if not rec then
+            P("talents: записи нет — укажи имя: /nspy talents <имя>")
+        elseif type(NSP_TALENTUI) ~= "table" or type(NSP_TALENTUI.Show) ~= "function" then
+            P("talents: модуль окна не загружен (NSP_TALENTUI)")
+        else
+            local okT, opened, why = pcall(NSP_TALENTUI.Show, rec, { L = L, GetDB = GetDB })
+            P("talents: " .. (okT and opened and "окно открыто" or tostring(okT and why or opened)))
+        end
     elseif msg == "talex" or msg:match("^talex%s") then
         -- снять справочник талантов с этого клиента (диагностика, редко)
         local lvl = tonumber((msg or ""):match("talex%s+(%d+)"))
@@ -15101,7 +15137,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         -- Player card (separate chunk): it cannot see this file's locals, so the
         -- helpers it needs are injected here — same pattern as NSP_INSPECT.
         if type(NSP_CARD) == "table" then
-            NSP_CARD.L, NSP_CARD.GetDB = L, GetDB
+            NSP_CARD.L, NSP_CARD.GetDB, NSP_CARD.P = L, GetDB, P
             NSP_CARD.ClassColor, NSP_CARD.ClassName = ClassColorRGB, ClassDisplayName
             -- Иконки строк избранного — те же, что в списке игроков (08.12.2026):
             -- рисуются родными текстурами клиента по классу и фракции.

@@ -769,8 +769,8 @@ class CardWiringTests(unittest.TestCase):
                       "клик не вызывает карточку")
 
     def test_helpers_are_injected_at_login(self):
-        self.assertIn("NSP_CARD.L, NSP_CARD.GetDB = L, GetDB", self.src,
-                      "хелперы карточки не инжектятся")
+        self.assertIn('NSP_CARD.L, NSP_CARD.GetDB, NSP_CARD.P = L, GetDB, P', self.src,
+                      "карточка без L/GetDB/P не соберётся")
         self.assertIn("NSP_CARD.ZoneDisplay, NSP_CARD.Dbg = ZoneDisplay, D", self.src)
 
     def test_slash_command_exists(self):

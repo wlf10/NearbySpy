@@ -28,6 +28,7 @@ function CreateFrame(kind, name, parent)
         SetSize = function(self, w, h) self._w, self._h = w, h end,
         GetWidth = function(self) return self._w or 0 end,
         GetHeight = function(self) return self._h or 0 end,
+        GetPoint = function(self) return unpack(self._points[1] or {}) end,
         SetPoint = function(self, ...) self._points[#self._points + 1] = {...} end,
         SetAllPoints = function(self) end,
         SetScript = function(self, ev, fn) self._scripts[ev] = fn end,
@@ -92,6 +93,14 @@ class TalentWindowTests(unittest.TestCase):
         return {"name": "Волк", "class": "DRUID", "gear": {"imp": imp}}
 
     DRUID_BUILD = "CwcBpUhv2/yOLN4UI7kXaviD2CAgHAAghLYAA4DA"
+
+    def test_window_is_anchored_to_the_screen(self):
+        """Без якоря фрейм существует, но невидим — это и был баг «не открывается»."""
+        lua, ui, ok, res = self.open_window(self.record(self.DRUID_BUILD))
+        self.assertTrue(ok)
+        win = ui.Window()
+        self.assertTrue(len(win["_points"]) >= 1, "окно создано без единой точки привязки")
+        self.assertTrue(res["anchored"], "Show сообщает окно без якоря")
 
     def test_window_opens_and_draws_the_branch_cells(self):
         lua, ui, ok, res = self.open_window(self.record(self.DRUID_BUILD))

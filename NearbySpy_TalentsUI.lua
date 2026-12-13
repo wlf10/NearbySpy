@@ -82,13 +82,29 @@ local function Build()
         close:SetScript("OnClick", function() w:Hide() end)
         w.CloseButton = close
     end
+    -- ⚠️ Без якоря фрейм создан, но на экране его нет: «окно не открывается»
+    -- при живом окне. Ставим по центру один раз, дальше игрок двигает сам.
+    if not w._nspAnchored then
+        w._nspAnchored = true
+        local where = w._nspWhere
+        if type(where) == "table" and where[1] and w.SetPoint then
+            pcall(w.SetPoint, w, where[1], UIParent, where[2] or where[1], where[3] or 0, where[4] or 0)
+        elseif w.SetPoint then
+            pcall(w.SetPoint, w, "CENTER", UIParent, "CENTER", 0, 0)
+        end
+    end
     if w.SetFrameStrata then w:SetFrameStrata("DIALOG") end
     if w.EnableMouse then w:EnableMouse(true) end
     if w.SetMovable then w:SetMovable(true) end
     if w.RegisterForDrag then
         w:RegisterForDrag("LeftButton")
         w:SetScript("OnDragStart", function(self) self:StartMoving() end)
-        w:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+        w:SetScript("OnDragStop", function(self)
+            self:StopMovingOrSizing()
+            -- Запоминаем, где оставили: иначе следующее открытие вернёт в центр.
+            local point, _, relPoint, x, y = self:GetPoint(1)
+            self._nspWhere = { point, relPoint, x, y }
+        end)
     end
     w.body = CreateFrame("Frame", nil, w)
     w.body:SetPoint("TOPLEFT", PAD, -34)
@@ -209,7 +225,8 @@ function UI.Show(rec, inject)
     w:SetSize(math.max(left, 320), maxH + 34 + PAD + 8)
     w.cells = cells
     w:Show()
-    return true, { cells = cells, spent = spent, spec = spec }
+    return true, { cells = cells, spent = spent, spec = spec,
+                   anchored = (w.GetPoint and w:GetPoint(1)) and true or false }
 end
 
 -- UI.Window() — окно как есть (nil до первого показа). Нужен тестам и отладке:
