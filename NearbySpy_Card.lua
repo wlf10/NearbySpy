@@ -687,6 +687,34 @@ local function Build()
     line.mode:SetPoint("TOPLEFT", DESC_X, TOP - 212)
     line.mode:SetWidth(DESC_W)
     line.mode:SetJustifyH("LEFT")
+    do
+        local ask = CreateFrame("Button", nil, host)
+        ask:SetSize(140, 18)
+        ask:SetPoint("TOPLEFT", DESC_X, TOP - 192)
+        local bg = ask:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0.14, 0.11, 0.07, 0.9)
+        local txt = ask:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        txt:SetPoint("CENTER")
+        txt:SetText((type(CARD.L) == "function" and CARD.L("GEAR_ASK_BTN")) or "Ask for gear")
+        txt:SetTextColor(1, 0.82, 0.3)
+        if txt.SetWordWrap then pcall(txt.SetWordWrap, txt, false) end
+        ask:SetScript("OnClick", function(self)
+            local rec = self.rec
+            if type(rec) ~= "table" then return end
+            local report = function(msg)
+                if type(CARD.P) == "function" then pcall(CARD.P, msg) end
+            end
+            if type(PeerRequestGear) ~= "function" then
+                report("gearask: функция недоступна")
+                return
+            end
+            local ok, sent, why = pcall(PeerRequestGear, rec.name, rec.realm)
+            report("gearask: " .. (ok and sent and "запрос отправлен"
+                or tostring(ok and why or sent)))
+        end)
+        line.gearAsk = ask
+    end
     line.build = NewLine(host, "small", 0.55, 0.6, 0.55)
     line.build:SetPoint("TOPLEFT", DESC_X, TOP - 236)
     line.build:SetWidth(DESC_W)
@@ -1041,6 +1069,16 @@ local function Fill(rec)
         local isPeer = (rec.source == "peer") or ((tonumber(rec.peerAt) or 0) > 0)
         line.gearNote:SetText(Fit(line.gearNote, L(isPeer and "CARD_GEAR_NONE_PEER" or "CARD_GEAR_NONE"), DESC_W))
         line.gearWhen:SetText("")
+        -- Кнопка точного запроса вещей (13.12.2026): ответ на общий запрос несёт
+        -- не больше пяти снимков, поэтому просить надо адресно.
+        if line.gearAsk then
+            local show = (isPeer and type(rec.realm) == "string" and rec.realm ~= ""
+                and rec.realm ~= "?") and true or false
+            if line.gearAsk.SetShown then
+                line.gearAsk:SetShown(show)
+            elseif show then line.gearAsk:Show() else line.gearAsk:Hide() end
+            line.gearAsk.rec = rec
+        end
     else
         local ilvl = tonumber(gear.ilvl) or 0
         local note = L("CARD_SLOTS"):format(found)

@@ -4332,6 +4332,12 @@ local function ReceivePeerMessage(message, sender, fromBatch, fromAnswer)
         return ReceivePeerGear(fields, sender)
     end
 
+    -- Точечный запрос вещей (Q2): 5 полей, как и Q1, поэтому проверяется до
+    -- валидации числа полей встреч.
+    if fields[1] == "Q2" then
+        return ReceivePeerGearAsk(fields, sender)
+    end
+
     -- Запрос базы (Q1, 24.11.2026): управляющий пакет со своим форматом
     -- (5 полей), поэтому проверяется ДО валидации числа полей у встреч.
     if fields[1] == "Q1" then
@@ -5014,6 +5020,100 @@ function NspHookPopups(db)
     end)
     if ok then NspPopupHooked = true end
     return ok
+end
+
+-- ── Точечный запрос вещей (Q2, 13.12.2026) ───────────────────────────────────
+-- Зачем: ответ на общий запрос (Q1) несёт до ASK_ROWS (600) записей, а снимков
+-- экипировки в нём не больше ASK_GEAR (5) — и только по тем игрокам, которых
+-- отвечающий ОСМОТРЕЛ САМ. Отсюда «данные по askall приходят без вещей»: это не
+-- потеря, а потолок формата. Точечный запрос решает задачу прямо: спрашиваем
+-- вещи КОНКРЕТНОГО игрока, и пир отвечает одним пакетом G7, если снимок у него
+-- есть.
+--
+-- Пакет:  Q2 ; nonce ; game ; realm ; name
+-- Ответ:  обычный G7 с этими именем и миром (провенанс сохраняется).
+
+-- PeerRequestGear(name, realm) — попросить у канала вещи одного игрока.
+-- Возврат: true, nonce | false, причина.
+function PeerRequestGear(name, realm)
+    local db = GetDB()
+    if type(db) ~= "table" or not db.peerEnabled then return false, "peer off" end
+    if db.peerGearOff then return false, "gear sharing off" end
+    if type(name) ~= "string" or name == "" then return false, "no name" end
+    if type(realm) ~= "string" or realm == "" then realm = PlayerRealm() end
+    if type(realm) ~= "string" or realm == "" or realm == "?" then
+        return false, "no realm"
+    end
+    local channel = GetChannelName(PeerChannelName())
+    if not channel or channel == 0 then return false, "channel not joined" end
+
+    peerStats.gearAskSeq = (peerStats.gearAskSeq or 0) + 1
+    local nonce = PeerB36(math.floor(time() % 1678591) + 1867) .. PeerB36(peerStats.gearAskSeq)
+    if #nonce > 8 then nonce = nonce:sub(-8) end
+    local game = PeerEncode("game", db.game) or db.game or "forever"
+    local parts = { "Q2", nonce, game, PeerRealmCode(realm) or realm, name }
+    local payload = table.concat(parts, ";")
+    if #payload > PEER_PAYLOAD_MAX then return false, "request too long" end
+    if payload:find("|", 1, true) then return false, "request contains '|'" end
+
+    -- Один и тот же игрок не чаще GEAR_ASK_GAP: иначе канал забивается просьбами.
+    peerStats.gearAskAt = peerStats.gearAskAt or {}
+    local key = name .. "-" .. realm
+    local nowT = time()
+    local prev = tonumber(peerStats.gearAskAt[key]) or 0
+    if prev > 0 and nowT - prev < NSP_CONST.GEAR_ASK_GAP then
+        return false, ("already asked %ds ago"):format(nowT - prev)
+    end
+    peerStats.gearAskAt[key] = nowT
+
+    local ok, result = PeerWireSend(db, payload, channel)
+    if not ok then return false, tostring(result) end
+    peerStats.gearAskSent = (peerStats.gearAskSent or 0) + 1
+    D(("Peer gear ask sent: %s (%s)"):format(PeerEsc(name, 40), PeerEsc(realm, 30)))
+    PeerSync()
+    return true, nonce
+end
+
+-- ReceivePeerGearAsk(fields, sender) — пришёл Q2: ответить снимком, если он наш.
+function ReceivePeerGearAsk(fields, sender)
+    local db = GetDB()
+    if type(db) ~= "table" or not db.peerEnabled or db.peerGearOff then return false end
+    local name, realm = fields[5], PeerDecode("realm", fields[4]) or fields[4]
+    if type(name) ~= "string" or name == "" then return false end
+    if type(realm) ~= "string" or realm == "" then return false end
+    local key = name .. "-" .. realm
+    local p = db.players and db.players[key]
+    if type(p) ~= "table" then
+        -- Ключ мог быть с другим написанием мира: ищем по имени, берём свежайшее.
+        local low = name:lower()
+        for k, rec in pairs(db.players or {}) do
+            if type(rec) == "table" and type(rec.name) == "string"
+                and rec.name:lower() == low then
+                if not p or (tonumber(rec.lastSeen) or 0) > (tonumber(p.lastSeen) or 0) then
+                    p, key = rec, k
+                end
+            end
+        end
+    end
+    local snap = type(p) == "table" and p.gear or nil
+    if type(snap) ~= "table" or type(snap.ids) ~= "string" or snap.ids == "" then
+        peerStats.gearAskMiss = (peerStats.gearAskMiss or 0) + 1
+        D(("Peer gear ask: no snapshot for %s"):format(PeerEsc(name, 40)))
+        return false
+    end
+    if snap.from then
+        -- Снимок сам пришёл с канала: обратно его не пересылаем (провенанс).
+        peerStats.gearAskMiss = (peerStats.gearAskMiss or 0) + 1
+        return false
+    end
+    -- force: снимок мог уже уходить в этой сессии пассивно — на просьбу отвечаем
+    -- всё равно, иначе ответа не будет вовсе.
+    PeerQueueGear(key, snap, { force = true })
+    peerStats.gearAskAnswered = (peerStats.gearAskAnswered or 0) + 1
+    D(("Peer gear ask answered: %s from %s")
+        :format(PeerEsc(name, 40), PeerEsc(sender or "?", 30)))
+    PeerSync()
+    return true
 end
 
 -- ── Определение профессий (13.12.2026) ──────────────────────────────────────
@@ -14014,6 +14114,32 @@ SlashCmdList["NEARBYSPY"] = function(msg)
     elseif msg == "announce" then
         db.announce = not db.announce
         P(L("ANNOUNCE_TOGGLE") .. (db.announce and L("ON") or L("OFF")))
+    elseif msg == "gearask" or msg:match("^gearask%s") then
+        -- Попросить у канала вещи конкретного игрока: /nspy gearask <имя>
+        local want = (msg or ""):match("^gearask%s+(.+)$")
+        local name, realm = want, nil
+        if name and name:find("-", 1, true) then
+            local dash = name:find("-", 1, true)
+            realm, name = name:sub(dash + 1), name:sub(1, dash - 1)
+        end
+        if not name or name == "" then
+            local unit = (UnitExists and UnitExists("target")) and "target" or "mouseover"
+            local okN, nm = pcall(UnitName, unit)
+            if okN and CanRead(nm) and nm then name = nm end
+        end
+        if not name or name == "" then
+            P("gearask: укажи имя — /nspy gearask <имя>")
+        else
+            local rec
+            local low = tostring(name):lower()
+            for _, rec2 in pairs(GetDB().players or {}) do
+                if type(rec2) == "table" and type(rec2.name) == "string"
+                    and rec2.name:lower() == low then rec = rec2 end
+            end
+            if not realm and rec then realm = rec.realm end
+            local okA, sent, why = pcall(PeerRequestGear, name, realm)
+            P("gearask: " .. (okA and sent and "запрос отправлен" or tostring(okA and why or sent)))
+        end
     elseif msg == "talents" or msg:match("^talents%s") then
         -- Прямой вход в окно талантов: кнопка в карточке — основной путь, но
         -- команда нужна и для проверки, и когда карточка не открыта.
