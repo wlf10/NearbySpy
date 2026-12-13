@@ -26,6 +26,7 @@
 Run: python tests/test_who_hw_click.py
 """
 from pathlib import Path
+import re
 import unittest
 
 from lupa.lua51 import LuaRuntime
@@ -361,13 +362,18 @@ class WiringTests(unittest.TestCase):
     def test_input_counter_is_kept_by_prune(self):
         self.assertIn("hwTrig = true,", SRC)
         self.assertIn("whoToUi = true,", SRC)
+        self.assertIn("popupLog = true,", SRC)
 
     def test_scan_hides_the_search_window(self):
-        # маршрут hw не должен открывать окно поиска: результаты забирает аддон
-        self.assertIn("C_FriendList.SetWhoToUi, false", SRC)
-        self.assertIn('db.debug.whoToUi = "off"', SRC)
-        # assisted-режиму окно нужно — там выставляется true
-        self.assertIn("C_FriendList.SetWhoToUi, true", SRC)
+        # Флаг whoToUi не выставляется НИ В КАКУЮ СТОРОНУ: C_FriendList.SetWhoToUi —
+        # защищённая функция who-системы, клиент блокирует аддон за её вызов
+        # («действие, доступное только интерфейсу Blizzard», 13.12.2026).
+        code_only = re.sub(r"--[^\n]*", "", SRC)
+        self.assertNotIn("C_FriendList.SetWhoToUi", code_only,
+                         "флаг whoToUi защищённый: трогать нельзя")
+        self.assertIn('whoToUi = "not-set"', SRC)
+        # окно поиска гасится своим перехватом показа, а не флагом
+        self.assertIn("WHOC.GuardAll()", SRC)
 
     def test_show_is_intercepted_before_the_window_appears(self):
         # SetWhoToUi(false) клиент игнорирует, поэтому окно гасится на OnShow —
@@ -399,8 +405,9 @@ class WiringTests(unittest.TestCase):
     def test_empty_replies_fall_back_to_the_window(self):
         # если клиент с выключенным окном отдаёт 0 строк, скан обязан вернуть окно,
         # а не собирать ноль данных молча
-        self.assertIn('whoToUi = "fallback"', SRC)
-        self.assertIn("клиент отдавал пустые ответы", SRC)
+        self.assertIn("открой окно поиска вручную", SRC,
+                      "пустые ответы должны сообщаться словами, а не «починкой» флага")
+        self.assertIn("клиент отдаёт пустые ответы", SRC)
 
     def test_slash_command_is_registered(self):
         self.assertIn('msg == "whohw" or msg:match("^whohw%s")', SRC)

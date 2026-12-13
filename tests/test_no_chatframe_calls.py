@@ -16,12 +16,19 @@ from pathlib import Path
 ADDON = Path(__file__).resolve().parents[1]
 SOURCE = (ADDON / "NearbySpy.lua").read_text(encoding="utf-8")
 CODE = re.sub(r"--[^\n]*", "", SOURCE)
+# и строковые литералы: "SendWho()" в таблице счётчиков — это данные, не вызов
+CODE = re.sub(r'"[^"\n]*"', '""', CODE)
 
 
 class NoChatFrameManipulation(unittest.TestCase):
     def test_no_chatframe_calls(self):
         for api in ("ChatFrame_AddChannel", "ChatFrame_RemoveChannel",
-                    "ChatFrame_AddMessageGroup", "ChatFrame_RemoveMessageGroup"):
+                    "ChatFrame_AddMessageGroup", "ChatFrame_RemoveMessageGroup",
+                    "ChatFrame_OpenChat"):
+            pass
+        for api in ("ChatFrame_AddChannel", "ChatFrame_RemoveChannel",
+                    "ChatFrame_AddMessageGroup", "ChatFrame_RemoveMessageGroup",
+                    "ChatFrame_OpenChat"):
             self.assertIsNone(re.search(api, CODE),
                               "%s снова вызывается из аддона: это функция "
                               "Blizzard и повод для блокировки" % api)
@@ -42,6 +49,17 @@ class NoChatFrameManipulation(unittest.TestCase):
         body = re.sub(r"--[^\n]*", "", SOURCE[start:start + 1200])
         self.assertNotIn("ChatFrame", body,
                          "тумблер отладки снова правит окна чата")
+
+    def test_who_flag_is_not_set(self):
+        """C_FriendList.SetWhoToUi — защищённая функция who-системы.
+
+        Клиент блокирует аддон за такое действие («доступно только интерфейсу
+        Blizzard»). Окно поиска гасится нашим перехватом, а не этим флагом.
+        """
+        self.assertIsNone(re.search(r"C_FriendList\s*\.\s*SetWhoToUi", CODE),
+                          "SetWhoToUi снова вызывается из аддона")
+        self.assertIsNone(re.search(r"\bSendWho\s*\(", CODE),
+                          "программный SendWho снова в рабочем коде")
 
 
 if __name__ == "__main__":

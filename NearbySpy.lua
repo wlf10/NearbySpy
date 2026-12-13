@@ -7111,7 +7111,9 @@ local function WhoTestSend(step)
         local btn = LFGWhoListFrame and LFGWhoListFrame.WhoSearch
         if not (btn and btn.Click) then return false, "WhoSearch button not found" end
         pcall(function()
-            if C_FriendList and C_FriendList.SetWhoToUi then C_FriendList.SetWhoToUi(true) end
+-- ⚠️ C_FriendList.SetWhoToUi — защищённая функция who-системы:
+            -- клиент блокирует аддон за такое действие. Не вызываем.
+            -- Окно /who открывает сам игрок — это и есть assisted-режим.
         end)
         WHO_TEST_BOX_TEXT = nil
         WHO_TEST_REOPEN_LOG = nil
@@ -7697,15 +7699,9 @@ function WHOC.Send(query, onDone)
             -- предыдущим текстом, а SetText ставит новый сразу
             okPut = pcall(function() eb:SetText(cmd); if eb.Show then eb:Show() end end)
         else
-            -- второй заход — штатное открытие чата (у него своя логика показа)
-            okPut = pcall(function()
-                if type(ChatFrame_OpenChat) == "function" then
-                    ChatFrame_OpenChat(cmd)
-                else
-                    eb:SetText(cmd)
-                    if eb.Show then eb:Show() end
-                end
-            end)
+            -- Повтор ставит текст в ту же строку. ChatFrame_OpenChat не зовём:
+            -- это функция интерфейса Blizzard, за неё клиент блокирует аддон.
+            okPut = pcall(function() eb:SetText(cmd); if eb.Show then eb:Show() end end)
         end
         return okPut
     end
@@ -7923,7 +7919,9 @@ function WHOC.HWSend(q, route)
         if not (btn and btn.Click) then return false, "кнопка лупы не найдена" end
         EnsureWhoVisible()
         pcall(function()
-            if C_FriendList and C_FriendList.SetWhoToUi then C_FriendList.SetWhoToUi(true) end
+-- ⚠️ C_FriendList.SetWhoToUi — защищённая функция who-системы:
+            -- клиент блокирует аддон за такое действие. Не вызываем.
+            -- Окно /who открывает сам игрок — это и есть assisted-режим.
         end)
         pcall(function() if WhoFrameEditBox then WhoFrameEditBox:SetText(q) end end)
         local ok, err = pcall(btn.Click, btn, "LeftButton")
@@ -8019,10 +8017,10 @@ function WHOC.ScanClick()
     -- результаты — аддону, а не в окно: SetWhoToUi(false) снимает показ окна
     -- поиска (иначе аддон закрывал его через 1.5–4.5 с, и оно мигало).
     -- whoToUi пишем в SV: геттера у этого API нет, поэтому храним, что выставили.
-    if C_FriendList and C_FriendList.SetWhoToUi then
-        local okSet = pcall(C_FriendList.SetWhoToUi, false)
-        GetDB().debug.whoToUi = okSet and "off" or "failed"
-    end
+    -- ⚠️ C_FriendList.SetWhoToUi — защищённая функция who-системы: клиент
+    -- блокирует аддон за такое действие. Флаг не трогаем; окно поиска гасим
+    -- своим перехватом (WHOC.GuardAll ниже).
+    GetDB().debug.whoToUi = "not-set"
     -- окно, которое клиент сейчас покажет, гасим сразу на входе (OnShow-хук),
     -- а не через полсекунды: интервал — 3 с от отправки
     WHOC.GuardAll()
@@ -8293,7 +8291,9 @@ local function PumpWhoQueue()
             -- открывать сам игрок. Не повторять без новой серии замеров.
             EnsureWhoVisible()
             pcall(function()
-                if C_FriendList and C_FriendList.SetWhoToUi then C_FriendList.SetWhoToUi(true) end
+-- ⚠️ C_FriendList.SetWhoToUi — защищённая функция who-системы:
+                -- клиент блокирует аддон за такое действие. Не вызываем.
+                -- Окно /who открывает сам игрок — это и есть assisted-режим.
             end)
             pcall(function()
                 if WhoFrameEditBox then WhoFrameEditBox:SetText(query) end
@@ -8741,15 +8741,8 @@ local function StartZoneScan(zone, manual, mode, suggest, forceNew, route)
         suggest = (route ~= "hw") and (suggest or nil) or nil, route = route or nil,
         total = #whoQueue }
     if route == "hw" then WHOC.GuardAll() end
-    if route == "hw" and C_FriendList and C_FriendList.SetWhoToUi then
-        -- окно поиска не нужно вовсе: результаты забирает аддон
-        pcall(C_FriendList.SetWhoToUi, false)
-        db.debug.whoToUi = "off"
-    elseif route ~= "hw" and suggest and C_FriendList and C_FriendList.SetWhoToUi then
-        -- assisted-режиму окно нужно: там игрок жмёт лупу
-        pcall(C_FriendList.SetWhoToUi, true)
-        db.debug.whoToUi = "on"
-    end
+    -- Флаг whoToUi не выставляем: это защищённая функция who-системы, клиент
+    -- блокирует аддон. Окно поиска гасится перехватом, а не флагом.
     SaveScanState()
     local fac = PlayerFaction()
     if fac then
@@ -8783,13 +8776,14 @@ local function HandleWhoList()
     -- ⚠️ SetWhoToUi(false) может отдавать аддону пустые ответы: тогда скан «идёт»,
     -- но не собирает ничего. Ловим это по двум пустым ответам подряд в начале
     -- прогона и возвращаем окно — лучше мигающее окно, чем тихий ноль данных.
+    -- Флаг whoToUi не трогаем ни в какую сторону: это защищённая функция
+    -- who-системы, и клиент блокирует аддон за её вызов. Если ответы пустые —
+    -- сообщаем словами, а не «чиним» флагом.
     if whoScan and whoScan.route == "hw" and (tonumber(num) or 0) == 0
         and (whoScan.sent or 0) >= 2 and (whoScan.results or 0) == 0
-        and GetDB().debug.whoToUi == "off"
-        and C_FriendList and C_FriendList.SetWhoToUi then
-        pcall(C_FriendList.SetWhoToUi, true)
-        GetDB().debug.whoToUi = "fallback"
-        P("who hw: клиент отдавал пустые ответы — окно поиска снова включено")
+        and not whoScan.emptyWarned then
+        whoScan.emptyWarned = true
+        P("who hw: клиент отдаёт пустые ответы — открой окно поиска вручную")
     end
     if whoTest then
         -- a reply arrived while the probe waits — this is what the probe measures
