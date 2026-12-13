@@ -8298,8 +8298,12 @@ local function LogSysMsg(chan, msg)
     local db = GetDB()
     db.debug.msgLog = db.debug.msgLog or {}
     local log = db.debug.msgLog
-    log[#log + 1] = chan .. "|" .. NspCut(msg, 220)
-    if #log > 10 then table.remove(log, 1) end
+    -- Кольцо 10 → 40 и со временем (13.12.2026): жалоба клиента на аддон
+    -- приходила строкой в чат, а кольцо забивалось ответами /who («Персонаж по
+    -- имени …»), и сообщение вытеснялось до того, как файл записывался. Теперь
+    -- видно и текст, и когда он появился.
+    log[#log + 1] = ("%s|%s|%s"):format(date("%H:%M:%S"), chan, NspCut(msg, 220))
+    if #log > 40 then table.remove(log, 1) end
 end
 
 local function PumpWhoQueue()

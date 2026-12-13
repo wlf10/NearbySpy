@@ -36,6 +36,8 @@ class SecretSysMsgTests(unittest.TestCase):
             "local whoScan, lastWhoSent = nil, 0\n"
             "local db = { debug = {}, whoPauseUntil = 0 }\n"
             "GetDB = function() return db end\n"
+            # журнал пишет время: в харнессе часы фиксированные
+            "date = function() return '10:00:00' end\n"
             "time = function() return 1000 end\n"
             "P = function() end\n"
             "L = function(k) return k end\n"
