@@ -89,8 +89,12 @@ class PeerAskTransportTests(unittest.TestCase):
         self.assertEqual({"A1"}, {m.split(";")[0] for m in msgs})
         inner = {m.split(";")[2].split(";")[0] for m in msgs}
         self.assertEqual({"N7", "G7"}, inner)
-        # 15 записей ≈ 5 сообщений + 5 снапшотов = 10, запас на заголовки
-        self.assertLessEqual(len(msgs), 12, msgs)
+        # Бюджет считаем от фактического потолка снимков: 15 записей пачками по 5
+        # плюс по сообщению на каждый снимок, но не больше ASK_GEAR.
+        locale = (Path(__file__).resolve().parents[1] / "NearbySpy_Locale.lua").read_text(encoding="utf-8")
+        cap = int(re.search(r"ASK_GEAR = (\d+)", locale).group(1))
+        expected = 3 + min(15, cap) + 1        # +1 на заголовок/запас
+        self.assertLessEqual(len(msgs), expected, msgs)
 
     def test_every_answer_packet_carries_the_request_nonce(self):
         self.add_player("Nonce-Home", NOW - 10,
