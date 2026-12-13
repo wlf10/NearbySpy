@@ -251,6 +251,26 @@ f:SetScript("OnEvent", function(self, event, name)
     if event ~= "ADDON_LOADED" then return end
     if name ~= "NearbySpyProbe" then return end
     self:UnregisterEvent("ADDON_LOADED")
+    -- Автозапуск: ручная команда — лишний шаг, а справочник нужен один раз за
+    -- клиентский билд. Ждём 25 с после входа (чтобы клиент успел поднять
+    -- таланты) и снимаем, если для этого билда ещё не снимали.
+    local player = CreateFrame("Frame")
+    player:RegisterEvent("PLAYER_ENTERING_WORLD")
+    player:SetScript("OnEvent", function(self)
+        self:UnregisterEvent("PLAYER_ENTERING_WORLD")
+        C_Timer.After(25, function()
+            local db = rawget(_G, "NearbySpy")
+            local build = tostring(select(3, GetBuildInfo()))
+            local done = type(db) == "table" and db.debug and db.debug.talentTrees
+            if type(done) == "table" and tostring(done.build or "") == build then
+                Say("talex: справочник для билда " .. build .. " уже снят")
+                return
+            end
+            local ok, err = pcall(J.ExportTalentTrees)
+            if not ok then Say("talex autocall: " .. tostring(err)) end
+        end)
+    end)
+
     SLASH_NSPTALEX1 = "/nsptalex"
     SlashCmdList["NSPTALEX"] = function(msg)
         local lvl = tonumber((msg or ""):match("(%d+)"))
