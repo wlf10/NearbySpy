@@ -5360,14 +5360,13 @@ local function JoinPeerChannel()
             end
         end
     end
-    -- Канал виден в чате, если игрок включил показ явно (peer chat on) ИЛИ стоит
-    -- debugMode: в отладке молчащий канал сбивает с толку — не видно ни входа,
-    -- ни строк, и кажется, что аддон не подключился.
-    if not peerChatVisible and not db.debugMode then
-        if NspShowPeerChannel then pcall(NspShowPeerChannel, false) end
-    else
-        if NspShowPeerChannel then pcall(NspShowPeerChannel, true) end
-    end
+    -- ⚠️ Канал обмена мы НЕ добавляем в окна чата и не убираем из них
+    -- (13.12.2026): и то, и другое — функции интерфейса Blizzard
+    -- (ChatFrame_AddChannel / ChatFrame_RemoveChannel), и клиент отвечает на
+    -- такие вызовы блокировкой аддона. Канал служебный: его никто не должен
+    -- видеть, а показ отключаем совсем.
+    db.debug = db.debug or {}
+    db.debug.peerChatShown = false
     -- Самопроверка приёма: одна метка за сессию, через 8 с после входа в канал
     -- (раньше канал может быть ещё не готов).
     if not peerStats.probeDone and C_Timer and C_Timer.After then
@@ -5393,68 +5392,6 @@ function PeerLogChannel(what)
     local ch = GetChannelName(PeerChannelName())
     D(("Peer %s: channel=%s"):format(what, tostring(ch)))
     PeerSync()
-end
-
--- NspShowPeerChannel(visible) — показать канал обмена в чат-окнах или убрать его.
--- Видимость канала и его членство — РАЗНЫЕ вещи: ChatFrame_RemoveChannel убирает
--- строки из окон, но серверное членство и приём остаются. Отсюда путаница
--- «подключаемся, а канала не видно»: после входа аддон прячет канал из всех окон
--- (stealth), и debugMode на это не влиял до 12.12.2026.
-function NspShowPeerChannel(visible)
-    local name = PeerChannelName()
-    -- 0/nil — не в канале: показывать нечего, сначала вход
-    if not GetChannelName(name) or GetChannelName(name) == 0 then return false end
-    local frames = {}
-    if DEFAULT_CHAT_FRAME then frames[#frames + 1] = DEFAULT_CHAT_FRAME end
-    for i = 1, 10 do
-        local f = _G["ChatFrame" .. i]
-        if f and f ~= DEFAULT_CHAT_FRAME then frames[#frames + 1] = f end
-    end
-    local okAll = true
-    local why = {}
-    -- Резерв через ре-вход делаем ОДИН раз на окно 1 и один раз за сессию:
-    -- 12.12.2026 выяснилось, что цикл по 10 окнам дёргал JoinChannelByName
-    -- десять раз подряд, и каждый ре-вход сбрасывал выбор вкладки у игрока —
-    -- «выбираю канал в чате, а он пропадает».
-    local canAdd = type(ChatFrame_AddChannel) == "function"
-    if visible and not canAdd then
-        if peerStats.rejoined then
-            why[#why + 1] = "rejoin skipped"
-            okAll = true
-        elseif type(JoinPermanentChannel) == "function" or type(JoinChannelByName) == "function" then
-            local fn = (type(JoinPermanentChannel) == "function") and JoinPermanentChannel
-                or JoinChannelByName
-            local frameID = (DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.GetID
-                and DEFAULT_CHAT_FRAME:GetID()) or 1
-            local ok = pcall(fn, name, nil, frameID, false)
-            peerStats.rejoined = true
-            okAll = ok
-            why[#why + 1] = (fn == JoinPermanentChannel and "permanent" or "rejoin")
-                .. (ok and "" or " failed")
-        else
-            okAll = false
-            why[#why + 1] = "no api"
-        end
-    elseif visible then
-        for _, f in ipairs(frames) do
-            local ok, err = pcall(ChatFrame_AddChannel, f, name)
-            okAll = okAll and ok
-            if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
-        end
-    elseif type(ChatFrame_RemoveChannel) == "function" then
-        for _, f in ipairs(frames) do
-            pcall(ChatFrame_RemoveChannel, f, name)
-        end
-    end
-    -- Диагностика видимости в SV: без неё «канала не видно» одинаково для
-    -- «API нет», «вызов упал» и «канал показан, но пуст».
-    local db = GetDB()
-    if type(db) == "table" and type(db.debug) == "table" then
-        db.debug.chanVis = ("show=%s ok=%s add=%s frames=%d %s"):format(
-            tostring(visible), tostring(okAll), tostring(type(ChatFrame_AddChannel)),
-            #frames, table.concat(why, ";"))
-    end
-    return okAll
 end
 
 local function SetPeerChatVisible(visible)
@@ -6698,6 +6635,8 @@ function NspPruneDebug(db)
         talentTrees = true,
         -- проба профессий: чужие ауры и касты (см. NspProfAuraProbe)
         combatSpells = true, blockedAll = true, popupLog = true,
+        -- отметка «канал обмена в чат не выводится» (ChatFrame не трогаем)
+        peerChatShown = true,
         joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
@@ -14129,11 +14068,7 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         -- announcements and errors. Everything goes to the SV ring in both modes.
         db.debugMode = not db.debugMode
         P(db.debugMode and L("DEBUG_ON") or L("DEBUG_OFF"))
-        -- В отладке канал показываем в чате, при выключении — прячем обратно
-        -- (если игрок не держит его видимым своим тумблером).
-        local wantVisible = db.debugMode or peerChatVisible
-        local okV, vis = pcall(NspShowPeerChannel, wantVisible)
-        D(("Peer channel shown=%s (%s)"):format(tostring(wantVisible), tostring(okV and vis or "error")))
+        -- Окна чата не трогаем: см. комментарий у JoinPeerChannel.
         if PeerSync then pcall(PeerSync) end
     elseif msg == "peer on" then
         db.peerEnabled = true
