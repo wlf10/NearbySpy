@@ -4984,6 +4984,38 @@ end
 -- ⚠️ Переключение view loadout АСИНХРОННОЕ: чтение в том же кадре даёт ПРЕЖНИЙ
 -- конфиг (замер 19.11.2026: все узлы с type=0 и одним entryID). Поэтому спеки
 -- идут по одному, с паузой.
+-- ── Перехват попапов клиента (13.12.2026) ────────────────────────────────────
+-- Зачем: клиент показывает «Interface action failed because of an AddOn» и
+-- предлагает отключить аддон, но событие ADDON_ACTION_BLOCKED до нас не
+-- доходит (проверено: blockedAll пуст, лог чист, дампов нет). Значит диалог
+-- рисуется мимо события, и имя виновника знает только он.
+--
+-- Читаем САМ попап: hooksecurefunc на StaticPopup_Show не защищён и не
+-- вмешивается в показ — мы только копируем whichText и текст в кольцо SV.
+-- Так ответ будет фактом («какой диалог и что в нём написано»), а не догадкой.
+function NspHookPopups(db)
+    if NspPopupHooked then return true end
+    if type(hooksecurefunc) ~= "function" or type(StaticPopup_Show) ~= "function" then
+        return false
+    end
+    local ok = pcall(hooksecurefunc, "StaticPopup_Show", function(which, textArg)
+        local okDb, d = pcall(GetDB)
+        if not okDb or type(d) ~= "table" then return end
+        d.debug = d.debug or {}
+        local ring = d.debug.popupLog
+        if type(ring) ~= "table" then ring = {}; d.debug.popupLog = ring end
+        local txt = tostring(textArg or "")
+        -- у попапов блокировки текст — второй аргумент; у остальных он бывает nil
+        ring[#ring + 1] = ("%s|%s"):format(tostring(which):sub(1, 40), txt:sub(1, 120))
+        while #ring > 8 do table.remove(ring, 1) end
+        -- и в общий журнал: попап виден в SV даже если debug-режим выключён
+        R(("popup: %s | %s"):format(tostring(which), txt:sub(1, 80)))
+        PeerSync()
+    end)
+    if ok then NspPopupHooked = true end
+    return ok
+end
+
 -- ── Определение профессий (13.12.2026) ──────────────────────────────────────
 -- Вопрос владельца: можно ли узнать профессию игрока по бафу поиска («Поиск
 -- трав» / «Поиск руды»).
@@ -6665,7 +6697,7 @@ function NspPruneDebug(db)
         -- справочник талантов, снятый с этого клиента (см. NspTalexExport)
         talentTrees = true,
         -- проба профессий: чужие ауры и касты (см. NspProfAuraProbe)
-        combatSpells = true, blockedAll = true,
+        combatSpells = true, blockedAll = true, popupLog = true,
         joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
@@ -15063,6 +15095,8 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         -- здесь, а не в ADDON_LOADED: панель клиента к этому моменту уже создана,
         -- а рамки настроек ещё не нужны. Неудача не должна ломать вход — команда
         -- /nspy settings в этом случае откроет собственное окно аддона.
+        -- Перехват попапов: имя виновника блокировки знает только диалог клиента.
+        pcall(NspHookPopups, db)
         local okOpt, registered = pcall(NspRegisterOptions)
         if not okOpt then DbgErr("optionsRegister", registered) end
         -- Passive inspector: same injection pattern (no UI, runs on encounters)
