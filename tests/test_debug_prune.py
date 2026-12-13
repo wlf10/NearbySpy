@@ -89,16 +89,22 @@ class WhitelistParity(unittest.TestCase):
 
     def test_removed_probe_keys_are_not_whitelisted(self):
         """The probe dumps are the reason for this migration: they must not stay."""
-        for key in ("talentTrees", "talentTruth", "talentSolve", "inspect",
+        for key in ("talentTruth", "talentSolve", "inspect",
                     "players", "playerOrder", "mcGap", "fonts"):
             self.assertNotIn(key, self.keep, f"{key} — дамп снятой пробы, не белый список")
 
     def test_probe_module_is_gone(self):
-        """A leftover TOC entry or command would load/reach a deleted chunk."""
+        """A leftover TOC entry or command would load/reach a deleted chunk.
+
+        ⚠️ `/nspy talex` снова живёт В ОСНОВНОМ файле (12.12.2026): снятие
+        справочника талантов вернулось вместе с декодером строки билда, но уже
+        без отдельного аддона-пробы (клиент его не пускал). Остальные пробы
+        сняты окончательно.
+        """
         toc = (ADDON_DIR / "NearbySpy.toc").read_text(encoding="utf-8")
         self.assertNotIn("NearbySpy_Probe.lua", toc)
         self.assertFalse((ADDON_DIR / "NearbySpy_Probe.lua").exists())
-        for cmd in ("talex", "inspecttest"):
+        for cmd in ("inspecttest", "talexsolve", "talexdiag"):
             self.assertNotIn(f'msg == "{cmd}"', self.text, f"команда /nspy {cmd} осталась")
 
 
@@ -126,8 +132,7 @@ db = {
     itemNames = { ruRU = { ["236"] = "Доспех" } },
     debug = {
         -- stale: dumps of the removed probe and leftovers of dead features
-        talentTrees = { [1] = { junk = true } },
-        talentTruth = { [1] = true },
+        talentTruth = { [1] = { junk = true } },
         talentSolve = { [1] = true },
         inspect = { [1] = true },
         players = { ["Player-1-00000001"] = {} },
@@ -155,7 +160,7 @@ db = {
         db = self.fixture()
         self.prune(db)
         lua = self.lua
-        for key in ("talentTrees", "talentTruth", "talentSolve", "inspect",
+        for key in ("talentTruth", "talentSolve", "inspect",
                     "players", "playerOrder", "mcGap", "fonts",
                     "cv_nameplateShowFriends", "cv_nameplateShowEnemies"):
             self.assertTrue(lua.eval(f'db.debug["{key}"] == nil'), f"{key} должен быть удалён")
@@ -174,18 +179,18 @@ db = {
     def test_reports_what_it_dropped(self):
         db = self.fixture()
         self.prune(db)
-        self.assertEqual(10, self.lua.eval("db.debug.debugPrunedCount"))
+        self.assertEqual(9, self.lua.eval("db.debug.debugPrunedCount"))
         self.assertEqual(1500, self.lua.eval("db.debug.debugPrunedAt"))
         ring = self.lua.eval("RING[#RING]")
-        self.assertIn("debug prune v2: 10 key(s) removed", ring)
-        self.assertIn("talentTrees", ring, "в кольце должно быть видно, что удалили")
+        self.assertIn("debug prune v2: 9 key(s) removed", ring)
+        self.assertIn("talentTruth", ring, "в кольце должно быть видно, что удалили")
 
     def test_second_call_is_a_noop(self):
         """Re-running on the same db must not count the drop twice."""
         db = self.fixture()
         self.prune(db)
         self.prune(db)
-        self.assertEqual(10, self.lua.eval("db.debug.debugPrunedCount"))
+        self.assertEqual(9, self.lua.eval("db.debug.debugPrunedCount"))
         self.assertEqual(1, self.lua.eval("#RING"))
 
     def test_new_version_reruns(self):

@@ -4965,6 +4965,203 @@ end
 -- а 12.12 при viaAddon=3 selfEcho=0 — то есть канал может быть полон, а полоса
 -- приёма мертва. Эхо есть → приём жив, и нули addonIn значат «никто не пишет»;
 -- эха нет → ломать надо транспорт, а не искать людей в канале.
+-- ── Справочник талантов С КЛИЕНТА (12.12.2026) ──────────────────────────────
+-- Строку билда аддон разбирает сам (C_Traits.ParseImportString в клиенте нет),
+-- а порядок узлов в битовом потоке у каждого спека свой и зависит от БИЛДА
+-- клиента: после обновления 1.60.1.71139 → 1.60.1.71346 старый справочник
+-- разъехался (инвариант «очки = уровень − 9» перестал сходиться у 2061 билда из
+-- 9304). Поэтому справочник снимается с того клиента, который сейчас запущен.
+--
+-- Отдельный аддон-проба клиент не пустил, поэтому снятие живёт здесь: тихо,
+-- один раз на билд, результат — в db.debug.talentTrees.
+--
+-- Путь (тот же, что дал рабочий справочник 19.11.2026):
+--   C_ClassTalents.GetTraitTreeForSpec(specID)     → treeID
+--   C_ClassTalents.InitializeViewLoadout(spec, 60)  → смотреть «как в окне»
+--   C_Traits.GetTreeNodes(treeID)                  → порядок узлов
+--   C_Traits.GetNodeInfo(VIEW_CONFIG, nodeID)      → maxRanks, type, entries, pos
+--   C_Traits.GetEntryInfo/GetDefinitionInfo        → имя
+-- ⚠️ Переключение view loadout АСИНХРОННОЕ: чтение в том же кадре даёт ПРЕЖНИЙ
+-- конфиг (замер 19.11.2026: все узлы с type=0 и одним entryID). Поэтому спеки
+-- идут по одному, с паузой.
+function NspTalexViewConfigID()
+    local c = rawget(_G, "Constants")
+    local t = type(c) == "table" and c.TraitConsts
+    if type(t) == "table" and type(t.VIEW_TRAIT_CONFIG_ID) == "number" then
+        return t.VIEW_TRAIT_CONFIG_ID
+    end
+    return -3
+end
+
+function NspTalexEntryName(configID, entryID)
+    local ct = rawget(_G, "C_Traits")
+    if type(ct) ~= "table" then return nil end
+    local okE, entry = pcall(ct.GetEntryInfo, configID, entryID)
+    if not okE or type(entry) ~= "table" or type(entry.definitionID) ~= "number" then
+        return nil
+    end
+    local okD, def = pcall(ct.GetDefinitionInfo, entry.definitionID)
+    if not okD or type(def) ~= "table" then return nil end
+    if type(def.overrideName) == "string" and def.overrideName ~= "" then
+        return def.overrideName
+    end
+    local spellID = def.spellID or def.overriddenSpellID
+    local cs = rawget(_G, "C_Spell")
+    if type(spellID) == "number" and type(cs) == "table" then
+        local okS, nm = pcall(cs.GetSpellName, spellID)
+        if okS and type(nm) == "string" and nm ~= "" then return nm end
+    end
+    return nil
+end
+
+function NspTalexNode(configID, nodeID)
+    local ct = rawget(_G, "C_Traits")
+    local ok, node = pcall(ct.GetNodeInfo, configID, nodeID)
+    if not ok or type(node) ~= "table" then return nil end
+    local rec = {
+        id = nodeID,
+        max = tonumber(node.maxRanks) or 1,
+        type = tonumber(node.type) or 0,
+        entries = {},
+        posX = tonumber(node.posX or node.x),
+        posY = tonumber(node.posY or node.y),
+        row = tonumber(node.row),
+        col = tonumber(node.col),
+        def = tonumber(node.definitionID),
+    }
+    if type(node.entryIDs) == "table" then
+        for i, entryID in ipairs(node.entryIDs) do
+            if i <= 4 then
+                rec.entries[i] = entryID
+                local nm = NspTalexEntryName(configID, entryID)
+                if nm then rec.name = rec.name or nm end
+            end
+        end
+    end
+    return rec
+end
+
+-- Все specID, которые знает клиент: перечисление + числовой перебор
+-- (на кастомном сервере перечисление может не знать спеку).
+function NspTalexSpecIDs()
+    local seen, out = {}, {}
+    local function add(id)
+        if type(id) == "number" and id > 0 and not seen[id] then
+            seen[id] = true
+            out[#out + 1] = id
+        end
+    end
+    local cs = rawget(_G, "C_SpecializationInfo")
+    if type(cs) == "table" then
+        local ok, classIDs = pcall(function() return cs.GetAllClassIDs and cs.GetAllClassIDs() end)
+        if ok and type(classIDs) == "table" then
+            for _, classID in ipairs(classIDs) do
+                local okS, specs = pcall(function() return cs.GetSpecIDs and cs.GetSpecIDs(classID) end)
+                if okS and type(specs) == "table" then
+                    for _, specID in ipairs(specs) do add(specID) end
+                end
+            end
+        end
+        local okA, specIndex = pcall(function() return cs.GetSpecialization and cs.GetSpecialization() end)
+        if okA and type(specIndex) == "number" and type(cs.GetSpecializationInfo) == "function" then
+            local okI, specID = pcall(cs.GetSpecializationInfo, specIndex)
+            if okI then add(specID) end
+        end
+    end
+    local cc = rawget(_G, "C_ClassTalents")
+    if type(cc) == "table" and type(cc.GetTraitTreeForSpec) == "function" then
+        for id = 1400, 1600 do
+            if not seen[id] then
+                local ok, treeID = pcall(cc.GetTraitTreeForSpec, id)
+                if ok and type(treeID) == "number" and treeID > 0 then add(id) end
+            end
+        end
+    end
+    return out
+end
+
+-- NspTalexExport(level) — снять справочник и положить в db.debug.talentTrees.
+function NspTalexExport(level)
+    local db = GetDB()
+    local ct = rawget(_G, "C_Traits")
+    local cc = rawget(_G, "C_ClassTalents")
+    if type(db) ~= "table" then return false, "no db" end
+    if type(ct) ~= "table" or type(cc) ~= "table" then return false, "no api" end
+    level = tonumber(level) or 60
+    local specIDs = NspTalexSpecIDs()
+    local configID = NspTalexViewConfigID()
+    local state = { trees = {}, failed = {}, i = 0, done = 0 }
+    local gap = 0.4
+
+    local function finish()
+        local total, named = 0, 0
+        for _, tr in pairs(state.trees) do
+            total = total + (tr.count or 0)
+            named = named + (tr.named or 0)
+        end
+        db.debug = db.debug or {}
+        db.debug.talentTrees = {
+            at = time(),
+            build = tostring(select(3, GetBuildInfo())),
+            level = level,
+            specs = state.done,
+            failed = table.concat(state.failed, ","):sub(1, 400),
+            trees = state.trees,
+        }
+        D(("talex: спек %d, узлов %d (с именем %d), сбоев %d"):format(
+            state.done, total, named, #state.failed))
+        PeerSync()
+    end
+
+    local step
+    step = function()
+        state.i = state.i + 1
+        local specID = specIDs[state.i]
+        if not specID then finish() return end
+        if not pcall(cc.InitializeViewLoadout, specID, level) then
+            state.failed[#state.failed + 1] = specID .. ":init"
+            C_Timer.After(gap, step)
+            return
+        end
+        C_Timer.After(gap, function()
+            local treeID
+            local okT, got = pcall(cc.GetTraitTreeForSpec, specID)
+            if okT and type(got) == "number" and got > 0 then treeID = got end
+            local okN, nodeIDs = pcall(ct.GetTreeNodes, treeID or 0)
+            if treeID and okN and type(nodeIDs) == "table" and #nodeIDs > 0 then
+                local nodes, named = {}, 0
+                for _, nodeID in ipairs(nodeIDs) do
+                    local rec = NspTalexNode(configID, nodeID)
+                    if rec then
+                        nodes[#nodes + 1] = rec
+                        if rec.name then named = named + 1 end
+                    else
+                        -- узел без описания всё равно занимает позицию в потоке
+                        nodes[#nodes + 1] = { id = nodeID, max = 1, type = 0, entries = {} }
+                    end
+                end
+                state.trees[tostring(specID)] = { treeID = treeID, count = #nodes, named = named, nodes = nodes }
+                state.done = state.done + 1
+            else
+                state.failed[#state.failed + 1] = specID .. ":no nodes"
+            end
+            C_Timer.After(gap, step)
+        end)
+    end
+    step()
+    return true
+end
+
+-- Автозапуск: один раз на билд клиента, тихо, через 25 с после входа.
+function NspTalexAuto()
+    local db = GetDB()
+    if type(db) ~= "table" then return end
+    local build = tostring(select(3, GetBuildInfo()))
+    local done = type(db.debug) == "table" and db.debug.talentTrees
+    if type(done) == "table" and tostring(done.build or "") == build then return end
+    pcall(NspTalexExport, 60)
+end
+
 function PeerSelfProbe(db)
     if type(db) ~= "table" then return false end
     if peerStats.probeDone then return false end
@@ -5101,6 +5298,16 @@ local function JoinPeerChannel()
             local okP, errP = pcall(PeerSelfProbe, GetDB())
             if not okP then DbgErr("selfProbe", errP) end
 
+        end)
+    end
+    -- Справочник талантов снимается сам, один раз на билд клиента: порядок
+    -- узлов — свойство клиента, и после обновления клиента старый справочник
+    -- разъезжается (см. NspTalexExport).
+    if not peerStats.talexDone and C_Timer and C_Timer.After then
+        peerStats.talexDone = true
+        C_Timer.After(25, function()
+            local okX, errX = pcall(NspTalexAuto)
+            if not okX then DbgErr("talex", errX) end
         end)
     end
 end
@@ -6414,6 +6621,8 @@ function NspPruneDebug(db)
         chanNames = true, chanRingN = true,
         -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
         selfProbe = true, chanVis = true, cardLog = true,
+        -- справочник талантов, снятый с этого клиента (см. NspTalexExport)
+        talentTrees = true,
         joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
@@ -13793,6 +14002,12 @@ SlashCmdList["NEARBYSPY"] = function(msg)
     elseif msg == "announce" then
         db.announce = not db.announce
         P(L("ANNOUNCE_TOGGLE") .. (db.announce and L("ON") or L("OFF")))
+    elseif msg == "talex" or msg:match("^talex%s") then
+        -- снять справочник талантов с этого клиента (диагностика, редко)
+        local lvl = tonumber((msg or ""):match("talex%s+(%d+)"))
+        local okT, errT = pcall(NspTalexExport, lvl)
+        P("talex: " .. (okT and "снимаю, результат будет в SavedVariables → debug.talentTrees"
+            or tostring(errT)))
     elseif msg == "debug" then
         -- debug mode: on → logs (digests, scan progress, gate blocks) print to
         -- chat; off → stealth mode, chat shows only command replies,
