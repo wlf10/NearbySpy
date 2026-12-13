@@ -4984,6 +4984,99 @@ end
 -- ⚠️ Переключение view loadout АСИНХРОННОЕ: чтение в том же кадре даёт ПРЕЖНИЙ
 -- конфиг (замер 19.11.2026: все узлы с type=0 и одним entryID). Поэтому спеки
 -- идут по одному, с паузой.
+-- ── Проба профессий (13.12.2026) ─────────────────────────────────────────────
+-- Вопрос владельца: можно ли узнать профессию игрока по бафу поиска («Поиск
+-- трав» / «Поиск руды») или ещё как-то.
+--
+-- Гадать нельзя, поэтому сначала замер. Два независимых канала:
+--   1) АУРЫ чужого юнита: UnitBuff(unit, i) — видит ли клиент чужие бафы
+--      отслеживания (в WoW они обычно личные, и это надо проверить, а не
+--      предполагать). Пишем имя, spellID и чей юнит.
+--   2) БОЕВОЙ ЛОГ: SPELL_CAST_SUCCESS чужого игрока. Сбор травы/руды/кожи
+--      приходит как каст с конкретным spellID, то есть профессию видно по
+--      действию, а не по бафу.
+--
+-- Оба канала складываются в SV маленькими срезами (см. NspProfSync), чтобы
+-- потом решать по фактам: что именно видно про чужого игрока.
+
+function NspProfAuraSpellID(unit, i, name)
+    -- В этом клиенте UnitBuff может отдавать spellID десятым значением, но
+    -- полагаться на позицию нельзя: пробуем C_UnitAuras, затем UnitBuff.
+    local api = rawget(_G, "C_UnitAuras")
+    if type(api) == "table" and type(api.GetBuffDataByIndex) == "function" then
+        local ok, data = pcall(api.GetBuffDataByIndex, unit, i, "HELPFUL")
+        if ok and type(data) == "table" and tonumber(data.spellId) then
+            return tonumber(data.spellId), tostring(data.name or name or "")
+        end
+    end
+    local ok2, nm, _, _, _, _, _, _, _, _, _, spellID = pcall(UnitBuff, unit, i)
+    if ok2 and type(nm) == "string" then
+        return tonumber(spellID) or 0, nm
+    end
+    return nil
+end
+
+-- NspProfAuraProbe(unit) — записать до шести аур юнита в кольцо SV.
+function NspProfAuraProbe(unit)
+    if type(unit) ~= "string" or type(UnitExists) ~= "function" or not UnitExists(unit) then return end
+    local okP, isPlayer = pcall(UnitIsPlayer, unit)
+    if not okP or not isPlayer then return end
+    if type(UnitIsUnit) == "function" and UnitIsUnit(unit, "player") then return end
+    local okName, nm = pcall(UnitName, unit)
+    if not okName or type(nm) ~= "string" or nm == "" then return end
+    -- Секретную строку нельзя даже сравнивать (см. CanRead).
+    if not CanRead(nm) then return end
+
+    local seen = {}
+    for i = 1, 6 do
+        local spellID, auraName = NspProfAuraSpellID(unit, i, nil)
+        if not spellID and not auraName then break end
+        if auraName and CanRead(auraName) then
+            seen[#seen + 1] = ("%s=%s"):format(tostring(spellID or 0), auraName:sub(1, 40))
+        end
+    end
+    if #seen == 0 then return end
+    local okDb, db = pcall(GetDB)
+    if not okDb or type(db) ~= "table" then return end
+    db.debug = db.debug or {}
+    local ring = db.debug.auraProbe
+    if type(ring) ~= "table" then ring = {}; db.debug.auraProbe = ring end
+    ring[#ring + 1] = ("%s|%s"):format(tostring(nm):sub(1, 30), table.concat(seen, ","))
+    while #ring > 12 do table.remove(ring, 1) end
+end
+
+-- NspProfCombatProbe() — SPELL_CAST_SUCCESS чужого игрока: какой spellID и чей.
+-- Считаем только чужие касты; карта ограничена 40 записями, чтобы SV не рос.
+function NspProfCombatProbe()
+    if type(CombatLogGetCurrentEventInfo) ~= "function" then return end
+    local okC, ts, sub, _, srcGUID, srcName, _, _, _, _, _, _, spellID, spellName =
+        pcall(CombatLogGetCurrentEventInfo)
+    if not okC or sub ~= "SPELL_CAST_SUCCESS" then return end
+    if type(spellID) ~= "number" or spellID <= 0 then return end
+    local me = UnitGUID and UnitGUID("player") or nil
+    if me and srcGUID == me then return end
+    if type(srcName) ~= "string" or srcName == "" then return end
+    if not CanRead(srcName) then return end
+
+    local okDb, db = pcall(GetDB)
+    if not okDb or type(db) ~= "table" then return end
+    db.debug = db.debug or {}
+    local map = db.debug.combatSpells
+    if type(map) ~= "table" then map = {}; db.debug.combatSpells = map end
+    local key = tostring(spellID)
+    local ent = map[key]
+    if type(ent) ~= "table" then
+        -- потолок: не даём пробе раздувать файл
+        local n = 0
+        for _ in pairs(map) do n = n + 1 end
+        if n >= 40 then return end
+        ent = { n = 0, name = tostring(spellName or ""):sub(1, 40), who = tostring(srcName):sub(1, 30) }
+        map[key] = ent
+    end
+    ent.n = (ent.n or 0) + 1
+    ent.who = tostring(srcName):sub(1, 30)
+end
+
 function NspTalexViewConfigID()
     local c = rawget(_G, "Constants")
     local t = type(c) == "table" and c.TraitConsts
@@ -6623,6 +6716,8 @@ function NspPruneDebug(db)
         selfProbe = true, chanVis = true, cardLog = true,
         -- справочник талантов, снятый с этого клиента (см. NspTalexExport)
         talentTrees = true,
+        -- проба профессий: чужие ауры и касты (см. NspProfAuraProbe)
+        auraProbe = true, combatSpells = true,
         joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
@@ -14852,6 +14947,8 @@ frame:RegisterEvent("ADDON_ACTION_FORBIDDEN")
 frame:RegisterEvent("MACRO_ACTION_BLOCKED")
 frame:RegisterEvent("MACRO_ACTION_FORBIDDEN")
 frame:RegisterEvent("LUA_WARNING")
+-- Проба профессий: чужие касты в боевом логе (сбор травы/руды/кожи).
+frame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
 -- этап 0 сбора данных мира: окна торговца и улова (обработчики выходят сразу,
 -- если проба не включена — регистрация ничего не стоит)
 frame:RegisterEvent("MERCHANT_SHOW")
@@ -15060,12 +15157,14 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
     elseif event == "PLAYER_TARGET_CHANGED" then
         local okE, errE = pcall(Record, "target")
         if not okE then DbgErr("target", errE) end
+        pcall(NspProfAuraProbe, "target")
     elseif event == "PLAYER_FOCUS_CHANGED" then
         local okE, errE = pcall(Record, "focus")
         if not okE then DbgErr("focus", errE) end
     elseif event == "UPDATE_MOUSEOVER_UNIT" then
         local okE, errE = pcall(Record, "mouseover")
         if not okE then DbgErr("mouseover", errE) end
+        pcall(NspProfAuraProbe, "mouseover")
     elseif event == "GROUP_ROSTER_UPDATE" then
         local okE, errE = pcall(RecordGroup)
         if not okE then DbgErr("group", errE) end
@@ -15203,6 +15302,8 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
                 end
             end
         end
+    elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
+        pcall(NspProfCombatProbe)
     elseif event == "LUA_WARNING" then
         D(("LUA_WARNING: %s | %s"):format(tostring(arg1), tostring(arg2)))
     elseif event == "HARDCORE_DEATHS" then
