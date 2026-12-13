@@ -35,12 +35,14 @@ ADDON_FILE = ADDON_DIR / "NearbySpy.lua"
 
 def prune_function_source(lua_text: str) -> str:
     """The real NspPruneDebug body, sliced from the addon by explicit markers."""
-    start_marker = "NSP_DEBUG_PRUNE_VERSION = 2"
-    if start_marker not in lua_text:
+    # Версию не фиксируем: она поднимается при каждой новой чистке (сейчас 3),
+    # а тесту нужен сам блок, а не число.
+    m = re.search(r"NSP_DEBUG_PRUNE_VERSION = \d+", lua_text)
+    if not m:
         raise AssertionError(
             "в NearbySpy.lua нет NspPruneDebug — миграция чистки db.debug отсутствует, "
             "старые ключи из SavedVariables никогда не удалятся")
-    start = lua_text.index(start_marker)
+    start = m.start()
     end_marker = "\n\n-- Раньше хранилась ОДНА фракция на расу"
     end = lua_text.index(end_marker, start)
     return lua_text[start:end]
@@ -182,7 +184,7 @@ db = {
         self.assertEqual(9, self.lua.eval("db.debug.debugPrunedCount"))
         self.assertEqual(1500, self.lua.eval("db.debug.debugPrunedAt"))
         ring = self.lua.eval("RING[#RING]")
-        self.assertIn("debug prune v2: 9 key(s) removed", ring)
+        self.assertIn("debug prune v3: 9 key(s) removed", ring)
         self.assertIn("talentTruth", ring, "в кольце должно быть видно, что удалили")
 
     def test_second_call_is_a_noop(self):
@@ -205,7 +207,7 @@ db = {
         self.lua.execute("db = { players = {}, debug = nil }")
         self.prune(self.lua.globals().db)
         self.assertTrue(self.lua.eval("type(db.debug) == 'table'"))
-        self.assertEqual(2, self.lua.eval("db.debugPruned"))
+        self.assertEqual(3, self.lua.eval("db.debugPruned"))
 
     def test_clean_db_writes_nothing_to_ring(self):
         """A file that has nothing to drop must not spam the diagnostic ring."""

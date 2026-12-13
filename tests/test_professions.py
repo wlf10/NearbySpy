@@ -61,6 +61,33 @@ class CombatLogProbe(unittest.TestCase):
         self.assertIn("pcall(NspProfCombatProbe)", SOURCE,
                       "обработчик не вызывается из OnEvent")
 
+class NoProtectedTalentCalls(unittest.TestCase):
+    """Снятие справочника талантов не должно запускаться само.
+
+    Путь GetTraitTreeForSpec/InitializeViewLoadout — система талантов; в этом
+    клиенте такие вызовы дают ADDON_ACTION_BLOCKED и предложение отключить
+    аддон. Справочник снят однажды; автозапуск убран.
+    """
+
+    def test_talex_autostart_is_not_scheduled(self):
+        self.assertNotIn("C_Timer.After(25, function()", CODE.replace(" ", " "),
+                         "автозапуск снятия справочника вернулся")
+        self.assertNotIn("pcall(NspTalexAuto)", CODE,
+                         "NspTalexAuto снова вызывается автоматически")
+
+    def test_manual_command_stays(self):
+        self.assertIn('msg == "talex"', SOURCE,
+                      "ручная команда /nspy talex должна остаться")
+
+
+class BlockRecording(unittest.TestCase):
+    def test_every_block_is_recorded_with_the_function_name(self):
+        """Атрибуция по имени аддона не работает ("UNKNOWN()"), нужна функция."""
+        self.assertIn("dbA.debug.blockedAll", SOURCE,
+                      "блокировки без имени аддона снова будут невидимы")
+        self.assertIn("blockedAll = true", SOURCE,
+                      "ключ blockedAll не переживёт чистку debug")
+
 
 if __name__ == "__main__":
     unittest.main()

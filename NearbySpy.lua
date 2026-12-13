@@ -5345,16 +5345,12 @@ local function JoinPeerChannel()
 
         end)
     end
-    -- Справочник талантов снимается сам, один раз на билд клиента: порядок
-    -- узлов — свойство клиента, и после обновления клиента старый справочник
-    -- разъезжается (см. NspTalexExport).
-    if not peerStats.talexDone and C_Timer and C_Timer.After then
-        peerStats.talexDone = true
-        C_Timer.After(25, function()
-            local okX, errX = pcall(NspTalexAuto)
-            if not okX then DbgErr("talex", errX) end
-        end)
-    end
+    -- ⚠️ Автозапуска снятия справочника здесь НЕТ (13.12.2026): путь через
+    -- C_ClassTalents.InitializeViewLoadout — это система талантов, и клиент
+    -- отвечает на такие вызовы ADDON_ACTION_BLOCKED, после чего предлагает
+    -- отключить аддон. Справочник уже снят с этого клиента (9 спеков, 467
+    -- узлов) и лежит в NearbySpy_TalentsData.lua. Если клиент обновится —
+    -- снимать вручную командой /nspy talex и только по нужде.
 end
 
 -- Channel state as the client sees it: id, joined or not, and the display
@@ -6577,7 +6573,7 @@ end
 -- стороны — новый счётчик без записи в списке и мёртвый ключ в списке).
 -- Глобальная функция, а не local: главный чанк стоит у потолка Lua 5.1 в 200
 -- локалах.
-NSP_DEBUG_PRUNE_VERSION = 2
+NSP_DEBUG_PRUNE_VERSION = 3
 -- ── Разовая чистка старых записей об ошибках (04.12.2026) ────────────────────
 -- `db.debug.err/errAt/errCount` — снимок ПОСЛЕДНЕЙ ошибки по каждому источнику.
 -- SavedVariables его не чистит, поэтому исправленный баг висит в файле месяцами,
@@ -6669,7 +6665,7 @@ function NspPruneDebug(db)
         -- справочник талантов, снятый с этого клиента (см. NspTalexExport)
         talentTrees = true,
         -- проба профессий: чужие ауры и касты (см. NspProfAuraProbe)
-        combatSpells = true,
+        combatSpells = true, blockedAll = true,
         joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
@@ -15231,6 +15227,21 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         -- client guard gate (70291+): arg1 = addon, arg2 = function
         local addon, func = tostring(arg1), tostring(arg2)
         D(("BLOCKED[%s]: %s → %s"):format(event, addon, func))
+        -- Полная запись ВСЕХ блокировок (13.12.2026): атрибуция по имени
+        -- аддона не всегда работает (клиент присылает "UNKNOWN()"), и тогда
+        -- «кого заблокировали» понять нечем. Кольцо на 12 записей хранит
+        -- событие, имя аддона и ФУНКЦИЮ — по функции видно, чей это вызов.
+        do
+            local dbA = GetDB()
+            if type(dbA) == "table" then
+                dbA.debug = dbA.debug or {}
+                local ring = dbA.debug.blockedAll
+                if type(ring) ~= "table" then ring = {}; dbA.debug.blockedAll = ring end
+                ring[#ring + 1] = ("%s|%s|%s"):format(event:gsub("^ADDON_ACTION_", ""),
+                    addon:sub(1, 30), func:sub(1, 60))
+                while #ring > 12 do table.remove(ring, 1) end
+            end
+        end
         -- Только свои блокировки идут в blocked/blockedAt: общий счётчик смешивал
         -- нас с чужими аддонами и не отвечал ни на один вопрос (см. NspNoteBlock).
         local dbB = GetDB()
