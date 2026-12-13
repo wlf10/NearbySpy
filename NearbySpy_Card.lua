@@ -692,6 +692,49 @@ local function Build()
     line.build:SetWidth(DESC_W)
     line.build:SetJustifyH("LEFT")
 
+    -- Кнопка дерева талантов (13.12.2026). Строка билда у нас уже есть; окно
+    -- рисует ветви по данным клиента (NSP_TALENTS_DATA) и своему разбору
+    -- строки. Показываем только когда билд записан.
+    do
+        local b = CreateFrame("Button", nil, host)
+        b:SetSize(110, 20)
+        b:SetPoint("TOPLEFT", DESC_X, TOP - 256)
+        local bg = b:CreateTexture(nil, "BACKGROUND")
+        bg:SetAllPoints()
+        bg:SetColorTexture(0.14, 0.11, 0.07, 0.9)
+        local txt = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        txt:SetPoint("CENTER")
+        txt:SetText((type(CARD.L) == "function" and CARD.L("TALENTS_BTN")) or "Talents")
+        txt:SetTextColor(1, 0.82, 0.3)
+        -- Как и у остальных подписей карточки: не переносим, иначе подпись
+        -- кнопки уезжает второй строкой на соседний блок.
+        if txt.SetWordWrap then pcall(txt.SetWordWrap, txt, false) end
+        b.label = txt
+        b:SetScript("OnEnter", function(self)
+            if not GameTooltip then return end
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine((type(CARD.L) == "function" and CARD.L("TALENTS_TITLE")) or "Talents", 1, 0.82, 0)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+        b:SetScript("OnClick", function(self)
+            if type(NSP_TALENTUI) ~= "table" or type(NSP_TALENTUI.Show) ~= "function" then return end
+            local ok, opened, why = pcall(NSP_TALENTUI.Show, self.rec, { L = CARD.L, GetDB = CARD.GetDB })
+            if ok and opened then return end
+            -- Не разобралось — сказать словами, а не молчать пустым окном.
+            if type(CARD.Dbg) == "function" then
+                CARD.Dbg("talents: " .. tostring(why))
+            end
+            if GameTooltip then
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                local msg = (why == "no build") and "TALENTS_NONE" or "TALENTS_UNDECODED"
+                GameTooltip:AddLine((type(CARD.L) == "function" and CARD.L(msg)) or tostring(msg), 1, 0.4, 0.3)
+                GameTooltip:Show()
+            end
+        end)
+        line.talents = b
+    end
+
     -- ── Боковые колонки вещей ───────────────────────────────────────────────
     -- Как в рамке персонажа: КВАДРАТНЫЕ ЯЧЕЙКИ С ИКОНКАМИ, без подписей.
     -- Название, источник и подсказка про избранное — в тултипе при наведении:
@@ -1012,6 +1055,16 @@ local function Fill(rec)
     end
     tail[#tail + 1] = L("CARD_HINT")
     line.build:SetText(Fit(line.build, table.concat(tail, "  -  "), DESC_W))
+
+    -- Дерево талантов доступно только при записанном билде: пустой кнопки быть
+    -- не должно — она обещала бы то, чего нет.
+    if line.talents then
+        local hasBuild = type(gear) == "table" and type(gear.imp) == "string" and gear.imp ~= ""
+        line.talents.rec = hasBuild and rec or nil
+        if line.talents.SetShown then line.talents:SetShown(hasBuild) else
+            if hasBuild then line.talents:Show() else line.talents:Hide() end
+        end
+    end
 
 end
 

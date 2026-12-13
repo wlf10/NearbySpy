@@ -13,9 +13,12 @@
 
 NearbySpy_MC.lua
 NearbySpy_Locale.lua
+NearbySpy_TalentsData.lua
+NearbySpy_Talents.lua
 NearbySpy_Zones.lua
 NearbySpy_Journal.lua
 NearbySpy_Inspect.lua
 NearbySpy_Items.lua
 NearbySpy_Card.lua
 NearbySpy.lua
+NearbySpy_TalentsUI.lua
