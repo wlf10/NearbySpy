@@ -2078,6 +2078,15 @@ local peerChatVisible = false -- session-only diagnostic; never persist raw traf
 -- PeerChannelMembers() — сколько участников в НАШЕМ канале по данным клиента.
 -- "?" — API нет; 0 — канал присоединён, но в нём никого (тогда нули приёма —
 -- не поломка, а отсутствие собеседников).
+-- PeerChannelApi() — каким путём клиент вообще может отдать состав канала.
+-- «?» в chanMembers без этого поля ничего не объясняет: неизвестно, нет API
+-- или мы не в канале.
+function PeerChannelApi()
+    if type(GetNumChannelMembers) == "function" then return "num" end
+    if type(GetChannelRosterInfo) == "function" then return "roster" end
+    return "none"
+end
+
 function PeerChannelMembers()
     local id = GetChannelName(PeerChannelName())
     if not id or id == 0 then return "no join" end
@@ -2199,6 +2208,7 @@ PeerSync = function()
         chanNoticeN = peerStats.noticeN or 0,
         chanNoticeLast = peerStats.noticeLast,
         chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
+        chanApi = (PeerChannelApi and PeerChannelApi()) or "?",
         chanAt = type(db.debug) == "table" and db.debug.chanAt or nil,
         chanList = (PeerChannelList and PeerChannelList()) or "?",
         selfEcho = peerStats.selfEcho,
