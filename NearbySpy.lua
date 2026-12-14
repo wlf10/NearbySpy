@@ -13889,7 +13889,35 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         end
         P("wiretest: " .. table.concat(out, " "))
         if PeerSync then pcall(PeerSync) end
-    elseif msg == "peer join" then
+    elseif msg == "peer join" or msg:match("^peer join%s+%S") then
+        -- С аргументом команда фиксирует ПРОИЗВОЛЬНОЕ имя канала: нужна, чтобы
+        -- отличить «сервер не пускает нас в nearbyspya» от «сервер не пускает
+        -- аддон-сообщения в каналы вообще» (живой замер 14.12.2026:
+        -- CHANNEL(3)=7, CHANNEL(nearbyspya)=7, PARTY=5 при живом канале id=3).
+        local testName = msg:match("^peer join%s+(%S+)")
+        if testName then
+            local api = C_ChatInfo and C_ChatInfo.SendAddonMessage
+            P(("peer join: тест канала %s"):format(testName))
+            if type(JoinTemporaryChannel) == "function" then
+                local ok, res = pcall(JoinTemporaryChannel, testName)
+                P(("peer join: temp(ok=%s res=%s), ждём 4 с"):format(tostring(ok), tostring(res)))
+            end
+            C_Timer.After(4, function()
+                local id = tonumber(GetChannelName(testName) or 0) or 0
+                local code = "n/a"
+                if type(api) == "function" and id > 0 then
+                    local ok2, c = pcall(api, NSP_CONST.PEER_PREFIX, "Z\tt", "CHANNEL", id)
+                    code = tostring(ok2) .. "/" .. tostring(c)
+                end
+                P(("peer join: %s → id=%d send=%s notice=%d"):format(
+                    testName, id, code, peerStats.noticeN or 0))
+                if id > 0 and type(LeaveChannelByName) == "function" then
+                    pcall(LeaveChannelByName, testName)
+                end
+                if PeerSync then pcall(PeerSync) end
+            end)
+            return
+        end
         -- Диагностика входа ОДНОЙ командой: выходим, входим по очереди всеми
         -- тремя API и печатаем результат каждого шага плюс итоговое состояние.
         -- Нужна потому, что SV пишется кодом, который был в памяти ДО /reload,
