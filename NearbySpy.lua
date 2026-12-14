@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.7.4
+    NearbySpy 1.7.5
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):

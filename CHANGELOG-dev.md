@@ -2,6 +2,25 @@
 
 Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (2026-10-11): the first public version starts from a clean slate, the history of internal development lives here.
 
+## 1.7.5 (2026-12-14, после выпущенной 1.7.4)
+
+    Дельта к 1.7.4 — обмен снова встал на мёртвом канале и не поднимался:
+    - канал nearbyspya перестал подтверждаться сервером (chanIdNow=3,
+      chanMembers=25, но chanNoticeN=0), отправка отбивалась кодом 7 при любых
+      аргументах CHANNEL, простой ре-вход ничего не давал (GetChannelName > 0 →
+      "already"). Канал теперь создаётся заново каждые сутки UTC: имя
+      nspy + base36(номер суток) + суффикс фракции, номер суток берётся из
+      GetServerTime (os.date("!%Y%m%d") в этом клиенте дату не отдаёт — был
+      баг nspy0a). Мёртвый nearbyspya больше не слушаем.
+    - показ канала переподключал его (JoinPermanentChannel) и выкидывал игрока
+      из чата; теперь показ только добавляет/убирает строки в окнах;
+    - кнопка миникарты пропадала после /reload: она строилась только на
+      PLAYER_LOGIN, добавлен PLAYER_ENTERING_WORLD (идемпотентно);
+    - в релизных архивах 1.7.0–1.7.4 не было NearbySpy_Card.lua, хотя TOC её
+      требует — клиент не грузил аддон целиком; pack_addon.py исправлен;
+    - диагностика: scanErrLast (текст ошибки скана), chanName, chanIdNow,
+      joinTried, relogN, команды /nspy peer join [имя], /nspy peer wiretest.
+
 ## 1.7.4 (2026-12-12, после выпущенной 1.7.3)
 
     Дельта к 1.7.3 — обмен по каналу не работал вовсе:
