@@ -2234,7 +2234,6 @@ PeerSync = function()
         -- legacy-канал для приёма от старых сборок
         chanName = (type(PeerChannelName) == "function") and PeerChannelName() or nil,
         chanLegacy = (type(PeerChannelLegacy) == "function") and PeerChannelLegacy() or nil,
-        legacyJoin = peerStats.legacyJoin,
         chanNoticeN = peerStats.noticeN or 0,
         -- сколько раз делали полный перецикл канала и когда последний раз
         relogN = peerStats.relogN or 0,
@@ -5164,16 +5163,11 @@ local function JoinPeerChannel()
         if okJoin then
             peerStats.joinTries = 0
             peerStats.chanDay = PeerDayKey and PeerDayKey() or 0
-            -- Прежнее имя слушаем отдельно: там ещё сидят клиенты со старыми
-            -- сборками, и их пакеты по префиксу приходят, только пока мы в
-            -- канале. Отправка идёт в сегодняшний канал.
-            if type(JoinTemporaryChannel) == "function" and PeerChannelLegacy then
-                local legacy = PeerChannelLegacy()
-                if legacy ~= PeerChannelName() then
-                    local okL = pcall(JoinTemporaryChannel, legacy)
-                    peerStats.legacyJoin = okL and "ok" or "fail"
-                end
-            end
+            -- Прежний канал (nearbyspya) больше НЕ слушаем: он мёртвый — сервер
+            -- не подтверждает в него вход (chanNoticeN=0 весь день 14.12.2026),
+            -- состав пустой, отправка отбивалась кодом 7. Владелец проверил:
+            -- «он не рабочий, там пусто». Обмен идёт только через суточный
+            -- канал (у него sendCode=0 и эхо возвращается).
             db.debug.joinAt = time()
         else
             -- Клиент держит каналы сразу после входа и в бою — Mastercraft ждёт
