@@ -47,3 +47,12 @@
 - `NearbySpy_Card.lua` was listed in the TOC but missing from every archive
   since 1.7.0, so the client could not load the addon from the downloaded zip.
   The packaging list now includes it.
+
+### Removed: leftover debug probes
+
+- The addon no longer ships its diagnostic probes: the /who test harness
+  (`/nspy whotest`, `/nspy whostop`, `/nspy whochat`, `/nspy whohw`, the
+  "who hw" scan route) and the one-off channel checks from this release cycle
+  (`/nspy peer join`, `/nspy peer wiretest`, `/nspy shellprobe`) are gone, with
+  their helper code — about a thousand lines. The assisted `/nspy who` scan and
+  the SavedVariables diagnostics stay.

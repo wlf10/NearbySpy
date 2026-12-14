@@ -19,7 +19,9 @@ Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (
     - в релизных архивах 1.7.0–1.7.4 не было NearbySpy_Card.lua, хотя TOC её
       требует — клиент не грузил аддон целиком; pack_addon.py исправлен;
     - диагностика: scanErrLast (текст ошибки скана), chanName, chanIdNow,
-      joinTried, relogN, команды /nspy peer join [имя], /nspy peer wiretest.
+      joinTried, relogN. Одноразовые пробы (/nspy whotest, whostop, whochat,
+      whohw, «who hw», peer join, peer wiretest, shellprobe) и их код удалены
+      — 1066 строк.
 
 ## 1.7.4 (2026-12-12, после выпущенной 1.7.3)
 
