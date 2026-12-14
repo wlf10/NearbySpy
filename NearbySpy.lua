@@ -6726,6 +6726,8 @@ function NspPruneDebug(db)
         -- /who: scan, throttle, gate probe
         whoResults = true, whoAdded = true, whoSoft = true, whoSample = true,
         whoSampleNoRace = true, whoThrottled = true,
+        -- сколько раз строили кнопку миникарты (PLAYER_LOGIN + каждый reload)
+        minimapBuilt = true,
         -- Диагностика маршрутов /who снята целиком (13.12.2026): клиент
         -- блокирует программный /who и функции FrameXML, ключи whoChat,
         -- whoChatLog, whoTest, whoHw, whoHwVerdict, whoToUi, whoShown,
@@ -13953,6 +13955,9 @@ end
 local frame = CreateFrame("Frame")
 frame:RegisterEvent("ADDON_LOADED")
 frame:RegisterEvent("PLAYER_LOGIN")
+-- кнопка миникарты нужна и после /reload: PLAYER_LOGIN приходит один раз за
+-- сессию клиента, а PLAYER_ENTERING_WORLD — на каждый вход в мир и reload
+frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 frame:RegisterEvent("NAME_PLATE_UNIT_ADDED")
 frame:RegisterEvent("PLAYER_TARGET_CHANGED")
 frame:RegisterEvent("PLAYER_FOCUS_CHANGED")
@@ -14173,6 +14178,16 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
         end
         D(L("STARTUP"):format(CountPlayers()))
         RequestGuildRoster()
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        -- Кнопка миникарты строится идемпотентно (BuildMinimapButton сам выходит,
+        -- если фрейм уже есть), поэтому зовём её и здесь: PLAYER_LOGIN приходит
+        -- ОДИН раз за сессию клиента, и после /reload его не будет — без этой
+        -- ветки иконка исчезала до перезапуска игры (жалоба 13.12.2026).
+        local okM, errM = pcall(BuildMinimapButton)
+        if not okM then DbgErr("minimap", errM) end
+        if MinimapButton_Update then pcall(MinimapButton_Update) end
+        local dbw = GetDB()
+        dbw.debug.minimapBuilt = (dbw.debug.minimapBuilt or 0) + 1
     elseif event == "NAME_PLATE_UNIT_ADDED" then
         local db = GetDB()
         db.debug.addedEvents = (db.debug.addedEvents or 0) + 1
