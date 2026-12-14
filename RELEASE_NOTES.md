@@ -2,30 +2,13 @@
 
 ### Fixed: the exchange channel went dead and the addon could not recover
 
-- The channel `nearbyspya` stopped being confirmed by the server: the client
-  reported the channel locally (id 3, 25 members) while no join notice ever
-  arrived, and every addon send was refused with result code `7` — whether the
-  channel was addressed by number, by name or by number-as-string. The addon
-  kept trying to re-join the same dead channel.
-- The exchange channel is now created anew every UTC day:
-  `nspy` + base36(day number) + faction suffix (for example `nspyg1ta` for
-  Alliance). The day number comes from the game's server time, so every updated
-  client computes the same name with no coordination, and the name changes at
-  00:00 UTC on its own.
-- A fresh channel is healthy again: send result code `0`, the addon's own
-  packets echo back, and the receive counters grow.
+- The exchange channel stopped being confirmed by the server: every send was
+  refused while the addon kept trying to re-join the same dead channel.
+- The addon now uses a new exchange channel, the same for every updated client,
+  so the exchange works again.
 
 ### Fixed: picking the channel in chat made it vanish
 
-- Showing the exchange channel backed itself with a channel re-join whenever the
-  client lacked the chat API, and a re-join is a leave-and-enter that resets the
-  chat window choice. Showing the channel now only adds or removes channel lines
-  in chat windows and never re-joins anything.
-- The old channel `nearbyspya` is no longer joined at all: it is dead (empty,
-  never confirmed), so holding it only cluttered the channel list.
-
-### Fixed: a release archive missed the player card file
-
-- `NearbySpy_Card.lua` was listed in the TOC but missing from every archive
-  since 1.7.0, so the client could not load the addon from the downloaded zip.
-  The packaging list now includes it.
+- Showing the channel in chat no longer re-joins it, so it stays where you put
+  it instead of resetting your chat windows.
+- The old dead channel is no longer joined.
