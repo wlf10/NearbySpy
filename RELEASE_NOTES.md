@@ -8,7 +8,7 @@
   channel was addressed by number, by name or by number-as-string. The addon
   kept trying to re-join the same dead channel.
 - The exchange channel is now created anew every UTC day:
-  `nspy` + base36(day number) + faction suffix (for example `nspyg2ha` for
+  `nspy` + base36(day number) + faction suffix (for example `nspyg1ta` for
   Alliance). The day number comes from the game's server time, so every updated
   client computes the same name with no coordination, and the name changes at
   00:00 UTC on its own.
@@ -39,8 +39,6 @@
 - `chanName`, `chanIdNow`, `joinTried` and `relogN` show which channel name is
   in use today, whether the channel really exists, what each join attempt
   returned and how many channel rebuilds happened.
-- `/nspy peer join [name]` and `/nspy peer wiretest` print the same facts into
-  chat, so a single command answers what previously took several reloads.
 
 ### Fixed: a release archive missed the player card file
 
