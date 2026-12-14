@@ -1,0 +1,87 @@
+"""Смена суток UTC проверяется раз в 30 секунд, а не на каждом тике.
+
+Тик идёт раз в 2 с (NSP_CONST.TICK_SECONDS = 2). Проверка суток сидит в том же
+цикле, что и скан неймплейтов, и её цена — вызов GetServerTime() на каждом
+тике. Владелец решил (14.12.2026): проверять раз в 30 с (каждый 15-й тик) —
+переключение в новый канал не обязано быть посекундным.
+
+Тест держит два поведения:
+  - на тиках, не кратных 15, PeerRejoin НЕ вызывается, даже если сутки сменились;
+  - на 15-м тике — вызывается, и chanDay обновляется.
+"""
+import unittest
+from pathlib import Path
+
+from lupa.lua51 import LuaRuntime
+
+SOURCE = (Path(__file__).resolve().parents[1] / "NearbySpy.lua").read_text(encoding="utf-8")
+
+
+def tick_block() -> str:
+    start = SOURCE.index("local function ScheduleTick()")
+    end = SOURCE.index("local function CountPlayers()", start)
+    return SOURCE[start:end]
+
+
+PRELUDE = """
+NSP_CONST = { TICK_SECONDS = 2, GUILD_REFRESH = 3600 }
+DB = { players = {}, debug = { ticks = 0, src = {} } }
+function GetDB() return DB end
+function time() return 1000 end
+function D(src, ...) end
+function DbgErr(src, err) end
+function ScanNameplates() return 0, 0 end
+function EnsureNameplates() end
+function RequestGuildRoster() end
+function PlayerZone() return "?" end
+function PlayerZoneId() return 0 end
+NSP_JOURNAL = nil
+
+DAY = 20801
+function PeerDayKey() return DAY end
+REJOINS = 0
+function PeerRejoin() REJOINS = REJOINS + 1 return true end
+peerStats = {}
+-- таймер запоминает колбэк; тест дёргает его сам нужное число раз
+NEXT = nil
+C_Timer = { After = function(_, fn) NEXT = fn end }
+"""
+
+
+def run(ticks, day_change_at=None):
+    """Прогнать `ticks` тиков; day_change_at — на каком тике сменить сутки."""
+    lua = LuaRuntime(unpack_returned_tuples=True)
+    chunk = (
+        PRELUDE
+        + tick_block()
+        + "\nScheduleTick()\n"
+        + "for i = 1, %d do\n" % ticks
+        + "  if %s == i then DAY = DAY + 1 end\n" % (day_change_at if day_change_at is not None else -1)
+        + "  local fn = NEXT; NEXT = nil; fn()\n"
+        + "  -- перепланируем: тело тика зовёт ScheduleTick() в конце\n"
+        + "  if NEXT == nil then ScheduleTick() end\n"
+        + "end\n"
+        + "return { rejoins = tostring(REJOINS), ticks = tostring(DB.debug.ticks),\n"
+        + "  chanDay = tostring(peerStats.chanDay) }\n"
+    )
+    res = lua.execute(chunk)
+    return {k: str(res[k]) for k in ("rejoins", "ticks", "chanDay")}
+
+
+class DayCheckIntervalTest(unittest.TestCase):
+    def test_no_check_before_the_15th_tick(self):
+        # сутки сменились на 3-м тике; до 14-го включительно перецикла быть не должно
+        out = run(ticks=14, day_change_at=3)
+        self.assertEqual(out["rejoins"], "0",
+                         "перецикл сработал на каждом тике вместо раз в 30 с: %s" % out)
+
+    def test_check_fires_on_the_15th_tick(self):
+        out = run(ticks=15, day_change_at=3)
+        self.assertEqual(out["rejoins"], "1",
+                         "на 15-м тике проверка суток не сработала: %s" % out)
+        self.assertEqual(out["chanDay"], "20802",
+                         "chanDay не обновился после перецикла: %s" % out)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

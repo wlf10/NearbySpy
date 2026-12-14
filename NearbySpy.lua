@@ -8105,8 +8105,11 @@ local function ScheduleTick()
             EnsureNameplates(db)
         end
         -- Смена суток UTC: имя канала меняется, старый надо оставить, новый
-        -- создать. Проверка дешёвая (os.date), делаем её на каждом тике.
-        if type(PeerDayKey) == "function" and type(PeerRejoin) == "function"
+        -- создать. Проверяем раз в 30 с (каждый 15-й тик по 2 с): переключение
+        -- не обязано быть посекундным, а вызов GetServerTime каждый тик — лишний
+        -- шум (решение владельца, 14.12.2026).
+        if (db.debug.ticks % 15) == 0
+            and type(PeerDayKey) == "function" and type(PeerRejoin) == "function"
             and (peerStats.chanDay or 0) ~= PeerDayKey() then
             if PeerRejoin() then
                 peerStats.chanDay = PeerDayKey()
