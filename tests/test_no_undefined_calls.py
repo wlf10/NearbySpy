@@ -72,7 +72,7 @@ find format rep match byte char len insert remove select
 CreateFrame GameTooltip UIParent GetLocale GetBuildInfo GetTime UnitName UnitClass
 UnitLevel UnitExists UnitIsUnit UnitGUID UnitFactionGroup UnitRace UnitPosition
 UnitIsPlayer UnitIsFriend UnitCanAttack UnitIsDead UnitIsConnected UnitHealth
-UnitHealthMax UnitPower UnitPowerMax GetRealmName GetChannelName GetChannelList
+UnitHealthMax UnitPower UnitPowerMax GetRealmName GetChannelName GetChannelList GetServerTime
 JoinChannelByName LeaveChannelByName SendChatMessage ChatFrame_AddMessageEventFilter
 ChatFrame_OpenChat ChatEdit_SendText
 ChatFrame_RemoveChannel DEFAULT_CHAT_FRAME GetCVar SetCVar GetCVarBool

@@ -1949,13 +1949,29 @@ end
 -- только от даты, поэтому все клиенты, у которых включён этот режим, считают
 -- одно и то же имя без обмена версиями.
 function PeerDayKey()
+    -- ⚠️ os.date("!%Y%m%d") в этом клиенте НЕ отдаёт дату: в живом SV
+    -- 14.12.2026 имя канала получилось "nspy0a" — в base36 ушёл ноль, то есть
+    -- все клиенты мира сидели бы в одном безымянном канале. Поэтому основной
+    -- источник — номер суток UTC из времени сервера: он не зависит ни от
+    -- локали, ни от поддержки форматов, ни от часов машины.
+    local okT, ts = pcall(function() return GetServerTime() end)
+    if okT and tonumber(ts) and tonumber(ts) > 0 then
+        return math.floor(tonumber(ts) / 86400)
+    end
+    -- фолбэки: os.date с UTC-флагом, затем обычный date()
     local ok, d = pcall(function() return os.date("!%Y%m%d") end)
-    if ok and d then return tonumber(d) or 0 end
+    if ok and type(d) == "string" and tonumber(d) then return tonumber(d) end
+    local ok2, d2 = pcall(function() return date("!%Y%m%d") end)
+    if ok2 and type(d2) == "string" and tonumber(d2) then return tonumber(d2) end
+    -- совсем без времени: сутки считаем по локальным часам клиента
+    local ok3, t3 = pcall(function() return time() end)
+    if ok3 and tonumber(t3) then return math.floor(tonumber(t3) / 86400) end
     return 0
 end
 
--- Имя канала на СЕГОДНЯ: nspy + base36(YYYYMMDD) + суффикс фракции.
--- Пример: 20261214 → base36 b3b8be → "nspyb3b8bea" (Альянс).
+-- Имя канала на СЕГОДНЯ: nspy + base36(номер суток UTC) + суффикс фракции.
+-- Номер суток = floor(GetServerTime()/86400): 14.12.2026 → 20801 → base36 "g2h"
+-- → "nspyg2ha" для Альянса. Имя меняется ровно в 00:00 UTC.
 -- Global on purpose — главный чанк стоит у потолка Lua 5.1 в 200 top-level locals.
 function PeerChannelName()
     return "nspy" .. PeerB36(PeerDayKey()) .. PeerFactionSuffix()

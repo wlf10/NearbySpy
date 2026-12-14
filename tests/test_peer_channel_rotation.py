@@ -30,15 +30,22 @@ def name_block() -> str:
 PRELUDE = """
 PEER_CHANNEL_BASE = "nearbyspy"
 function UnitFactionGroup() return FACTION end
--- os.date подменяем целиком: в тесте нужна заданная дата
-os = { date = function(fmt) return DAY end }
+-- Основной источник суток — время сервера (как в рабочем коде). 1797243000 —
+-- это 14.12.2026 14:30 UTC: номер суток 20801, base36 "g1t".
+SERVER_TS = 1797243000
+function GetServerTime() return SERVER_TS end
+-- фолбэки объявлены нарочно «неправильными»: если код начнёт брать дату из
+-- них, имя перестанет совпадать с ожидаемым и тест это поймает
+os = { date = function() return "19700101" end }
+function date() return "19700101" end
 """
 
 
 def build(day="20261214", faction="Alliance"):
+    """day — метка суток для ожиданий; SERVER_TS фиксирован."""
     lua = LuaRuntime(unpack_returned_tuples=True)
     chunk = (
-        'DAY = "%s"\nFACTION = "%s"\n' % (day, faction)
+        'FACTION = "%s"\n' % faction
         + PRELUDE
         + name_block()
         + "\nreturn { name = PeerChannelName(), legacy = PeerChannelLegacy(),\n"
@@ -51,18 +58,31 @@ def build(day="20261214", faction="Alliance"):
 class ChannelNameRotationTest(unittest.TestCase):
     def test_base36_is_correct(self):
         out = build()
-        self.assertEqual(out["b36"], "c29ni", "неверный base36 для даты: %s" % out["b36"])
+        self.assertEqual(out["b36"], "c29ni", "неверный base36: %s" % out["b36"])
         self.assertEqual(out["b36zero"], "0", "ноль должен давать '0': %s" % out["b36zero"])
         self.assertEqual(out["b36edge"], "z", "35 должен давать 'z': %s" % out["b36edge"])
 
-    def test_name_contains_day_hash_and_faction(self):
+    def test_name_uses_day_number_from_server_time(self):
+        # 1797243000 / 86400 = 20801 → base36 "g1t"
         out = build()
-        self.assertEqual(out["name"], "nspyc29nia",
+        self.assertEqual(out["name"], "nspyg1ta",
                          "имя канала не совпало с ожидаемым: %s" % out["name"])
 
     def test_next_day_gives_new_channel(self):
-        a = build(day="20261214")["name"]
-        b = build(day="20261215")["name"]
+        # сдвиг ровно на сутки = другой номер = другое имя
+        lua_a = build()
+        a = lua_a["name"]
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        b_chunk = (
+            'FACTION = "Alliance"\n'
+            "SERVER_TS = 1797243000 + 86400\n"
+            "function GetServerTime() return SERVER_TS end\n"
+            "os = { date = function() return '20261215' end }\n"
+            "function date() return '20261215' end\n"
+            + name_block()
+            + "\nreturn PeerChannelName()\n"
+        )
+        b = str(lua.execute(b_chunk))
         self.assertNotEqual(a, b, "на следующие сутки имя канала обязано измениться")
 
     def test_faction_suffix_keeps_channels_apart(self):
