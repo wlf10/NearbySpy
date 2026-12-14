@@ -2166,6 +2166,10 @@ PeerSync = function()
         -- через `and` — срез функции работает и без помощников (тесты режут
         -- только снимок, а не весь файл)
         chanVis = type(db.debug) == "table" and db.debug.chanVis or nil,
+        -- сколько людей в канале (13.12.2026): «в чате никого» и «в канале
+        -- никого» различимы только по этому числу
+        chanId = type(db.debug) == "table" and db.debug.chanId or nil,
+        chanMembers = type(db.debug) == "table" and db.debug.chanMembers or nil,
         ownFaction = (UnitFactionGroup and select(1, UnitFactionGroup("player"))) or "?",
         joinVia = type(db.debug) == "table" and type(db.debug.peerJoin) == "table"
             and db.debug.peerJoin.via or nil,
@@ -5443,6 +5447,33 @@ function PeerJoinChannelNow(db)
     return false, lastErr
 end
 
+-- PeerChanMembers() — СКОЛЬКО людей реально в канале обмена.
+-- Вопрос «почему в чате никого?» по одному SV не решается: приём пакетов и
+-- видимый состав — разные вещи. `GetNumChannelMembers` — обычная функция API
+-- (не защищённая), поэтому её можно звать из аддона; при её отсутствии
+-- оставляем -1 («не смогли посмотреть»), а не 0 — иначе «не знаю» выглядело
+-- бы как «в канале пусто».
+function PeerChanMembers()
+    local id, own = 0, PeerChannelName()
+    if type(GetChannelName) == "function" then
+        local okId, v = pcall(GetChannelName, own)
+        if okId then id = tonumber(v) or 0 end
+    end
+    local n = -1
+    if id > 0 and type(GetNumChannelMembers) == "function" then
+        local okN, c = pcall(GetNumChannelMembers, id)
+        if okN and tonumber(c) then n = tonumber(c) end
+    end
+    local okDb, db = pcall(GetDB)
+    if okDb and type(db) == "table" then
+        db.debug = db.debug or {}
+        db.debug.chanId = id
+        db.debug.chanMembers = n
+        db.debug.chanAt = time()
+    end
+    return n
+end
+
 local function JoinPeerChannel()
     local db = GetDB()
     if not db.peerEnabled then return end
@@ -5453,6 +5484,7 @@ local function JoinPeerChannel()
         local okJoin, why = PeerJoinChannelNow(db)
         db.debug = db.debug or {}
         db.debug.joinWhy = okJoin and nil or tostring(why)
+        if okJoin and type(PeerChanMembers) == "function" then pcall(PeerChanMembers) end
         if okJoin then
             peerStats.joinTries = 0
             db.debug.joinAt = time()
@@ -6749,6 +6781,7 @@ function NspPruneDebug(db)
         chanNames = true, chanRingN = true,
         -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
         selfProbe = true, chanVis = true, cardLog = true,
+        chanId = true, chanMembers = true, chanAt = true,
         -- справочник талантов, снятый с этого клиента (см. NspTalexExport)
         talentTrees = true,
         -- проба профессий: чужие ауры и касты (см. NspProfAuraProbe)
@@ -13818,6 +13851,9 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
             local okC, errC = pcall(function(...)
                 local a4, a9 = select(4, ...), select(9, ...)
                 peerStats.chanAny = (peerStats.chanAny or 0) + 1
+                -- состав канала: пишем при каждом канальном событии — так в SV
+                -- видно живое число участников, а не только «пакеты идут»
+                if type(PeerChanMembers) == "function" then pcall(PeerChanMembers) end
                 if IsPeerChannel(a9) or IsPeerChannel(a4) then
                     peerStats.chanSeen = (peerStats.chanSeen or 0) + 1
                 else
