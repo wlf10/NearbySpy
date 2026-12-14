@@ -41,16 +41,22 @@ C_Timer = { After = function(delay, fn) CALLS[#CALLS + 1] = "after:" .. tostring
 """
 
 
-def run(second_call_after=None):
+def run(second_call_after=None, sitting=None):
+    """sitting — имя канала, в котором сидим (peerStats.chanName) ДО первого вызова;
+    second_call_after — время (time()) для проверки троттлинга второго вызова."""
     lua = LuaRuntime(unpack_returned_tuples=True)
-    extra = ""
+    before = ""
+    if sitting is not None:
+        before += 'peerStats.chanName = "%s"\n' % sitting
+    after = ""
     if second_call_after is not None:
-        extra = "NOW = %d\nlocal again = PeerRejoin()\nAGAIN = tostring(again)\n" % second_call_after
+        after = "NOW = %d\nlocal again = PeerRejoin()\nAGAIN = tostring(again)\n" % second_call_after
     chunk = (
         PRELUDE
         + rejoin_block()
+        + before
         + "\nlocal first = PeerRejoin()\nFIRST = tostring(first)\n"
-        + extra
+        + after
         + "\nreturn { calls = table.concat(CALLS, ','), first = FIRST,\n"
         + "  again = tostring(AGAIN), relogN = tostring(peerStats.relogN) }\n"
     )
@@ -65,6 +71,18 @@ class PeerRejoinTest(unittest.TestCase):
         self.assertEqual(out["calls"],
                          "leave:nearbyspya,after:2,join",
                          "порядок должен быть leave → пауза → join: %s" % out)
+
+    def test_new_day_leaves_the_old_channel_name(self):
+        """Смена суток: выходим из канала, в котором сидели, а не из нового.
+
+        Сценарий владельца 14.12.2026: зашёл в понедельник, играл два часа,
+        начался вторник по UTC. PeerChannelName() в этот момент уже отдаёт
+        вторничное имя, поэтому прежний код звал Leave(вторничное) — старый
+        канал не отпускался и висел в списке каналов навсегда.
+        """
+        out = run(sitting="nspy111a")
+        self.assertEqual(out["calls"], "leave:nspy111a,after:2,join",
+                         "выход должен быть из канала, в котором сидели: %s" % out)
 
     def test_second_call_is_throttled(self):
         # сразу после первого (в пределах 30 с) — ничего не делаем

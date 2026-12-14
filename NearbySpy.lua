@@ -5135,9 +5135,13 @@ function PeerRejoin()
     if (peerStats.relogAt or 0) + 30 > now then return false end
     peerStats.relogAt = now
     peerStats.relogN = (peerStats.relogN or 0) + 1
-    local own = PeerChannelName()
+    -- Выходить надо из ПРЕЖНЕГО канала: при смене суток PeerChannelName() уже
+    -- новое имя, и Leave(новое) не отпускает старый — тот оставался в списке
+    -- каналов навсегда (владелец, 14.12.2026: «зашёл в понедельник, играл два
+    -- часа, начался вторник»). Имя, в котором сидим, запоминается при входе.
+    local leaving = peerStats.chanName or PeerChannelName()
     if type(LeaveChannelByName) == "function" then
-        pcall(LeaveChannelByName, own)
+        pcall(LeaveChannelByName, leaving)
     end
     if C_Timer and C_Timer.After then
         C_Timer.After(2, function() pcall(JoinPeerChannel) end)
@@ -5158,6 +5162,9 @@ local function JoinPeerChannel()
         if okJoin then
             peerStats.joinTries = 0
             peerStats.chanDay = PeerDayKey and PeerDayKey() or 0
+            -- Имя канала, в котором реально сидим: при смене суток надо выйти
+            -- именно из НЕГО, а не из вычисленного по новой дате.
+            peerStats.chanName = own
             -- Прежний канал (nearbyspya) больше НЕ слушаем: он мёртвый — сервер
             -- не подтверждает в него вход (chanNoticeN=0 весь день 14.12.2026),
             -- состав пустой, отправка отбивалась кодом 7. Владелец проверил:
