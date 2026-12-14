@@ -24,26 +24,8 @@
 - The old channel `nearbyspya` is no longer joined at all: it is dead (empty,
   never confirmed), so holding it only cluttered the channel list.
 
-### Added: diagnostics for the next round
-
-- `scanErrLast` keeps the text of a nameplate scan error (the counter alone —
-  `scanErr = 63` — could not explain anything, the text was swallowed by
-  `pcall`).
-- `chanName`, `chanIdNow`, `joinTried` and `relogN` show which channel name is
-  in use today, whether the channel really exists, what each join attempt
-  returned and how many channel rebuilds happened.
-
 ### Fixed: a release archive missed the player card file
 
 - `NearbySpy_Card.lua` was listed in the TOC but missing from every archive
   since 1.7.0, so the client could not load the addon from the downloaded zip.
   The packaging list now includes it.
-
-### Removed: leftover debug probes
-
-- The addon no longer ships its diagnostic probes: the /who test harness
-  (`/nspy whotest`, `/nspy whostop`, `/nspy whochat`, `/nspy whohw`, the
-  "who hw" scan route) and the one-off channel checks from this release cycle
-  (`/nspy peer join`, `/nspy peer wiretest`, `/nspy shellprobe`) are gone, with
-  their helper code — about a thousand lines. The assisted `/nspy who` scan and
-  the SavedVariables diagnostics stay.
