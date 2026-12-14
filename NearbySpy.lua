@@ -5026,15 +5026,19 @@ function PeerJoinChannelNow(db)
     if (GetChannelName(own) or 0) > 0 or PeerListed(own) then return true, "already" end
     local held = PeerChanHeld()
     if held then return false, held end
-    -- Порядок снова как в 1.7.3: JoinChannelByName первым. В 1.7.4 первым стоял
-    -- JoinTemporaryChannel, и это оказалось хуже: временный канал живёт только
-    -- пока в нём есть люди, поэтому после выхода всех канал исчезал, отправка
-    -- начинала отбиваться кодом 7 (живой SV 14.12: sendCode="7", chanRefused,
-    -- chanList без nearbyspya), а показ канала уходил в резервный ре-вход.
+    -- Порядок проверен живьём (14.12.2026), а не выведен из головы:
+    --   JoinTemporaryChannel первым → канал ЕСТЬ в списке, sendCode=0, обмен идёт
+    --     (10:52: joinVia=temp-chan, chanList содержит nearbyspya, sent=483,
+    --      batchIn=178);
+    --   JoinChannelByName первым     → канал НЕ создаётся (13:58: joinVia=by-name,
+    --      chanMembers="no join", chanList без nearbyspya, sendCode=7, e7=2).
+    -- Поэтому временный канал остаётся первым: в этом клиенте только он реально
+    -- создаёт канал. Потерю канала 13:02 дал не он, а резервный ре-вход при
+    -- показе канала (уже убран выше).
     local tries = {
-        { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
-        { type(JoinPermanentChannel) == "function" and JoinPermanentChannel, "permanent" },
         { type(JoinTemporaryChannel) == "function" and JoinTemporaryChannel, "temp-chan" },
+        { type(JoinPermanentChannel) == "function" and JoinPermanentChannel, "permanent" },
+        { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
     }
     local lastErr = "no api"
     for _, t in ipairs(tries) do
