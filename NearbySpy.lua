@@ -13861,6 +13861,34 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         if LeaveChannelByName then pcall(LeaveChannelByName, PeerChannelName()) end
         P(L("PEER_OFF"))
         if PeerSync then pcall(PeerSync) end
+    elseif msg == "peer wiretest" then
+        -- Какой именно вызов отправки клиент принимает: код 7 держится при
+        -- живом канале (живой SV 14.12: chanIdNow=1..3, chanMembers=38,
+        -- sendCode="7"). Проверяем четыре варианта и печатаем коды ответов.
+        local own = PeerChannelName()
+        local id = tonumber(GetChannelName(own) or 0) or 0
+        local api = C_ChatInfo and C_ChatInfo.SendAddonMessage
+        if type(api) ~= "function" then P("wiretest: нет C_ChatInfo.SendAddonMessage") return end
+        local payload = "Z\t" .. tostring(math.random(100000, 999999))
+        local out = { ("id=%d"):format(id) }
+        local variants = {
+            { "CHANNEL", id },
+            { "CHANNEL", own },
+            { "CHANNEL", tostring(id) },
+            { "PARTY", nil },
+        }
+        for _, v in ipairs(variants) do
+            local kind, target = v[1], v[2]
+            if target == nil then
+                local ok, code = pcall(api, NSP_CONST.PEER_PREFIX, payload, kind)
+                out[#out + 1] = ("%s(nil)=%s/%s"):format(kind, tostring(ok), tostring(code))
+            else
+                local ok, code = pcall(api, NSP_CONST.PEER_PREFIX, payload, kind, target)
+                out[#out + 1] = ("%s(%s)=%s/%s"):format(kind, tostring(target), tostring(ok), tostring(code))
+            end
+        end
+        P("wiretest: " .. table.concat(out, " "))
+        if PeerSync then pcall(PeerSync) end
     elseif msg == "peer join" then
         -- Диагностика входа ОДНОЙ командой: выходим, входим по очереди всеми
         -- тремя API и печатаем результат каждого шага плюс итоговое состояние.
