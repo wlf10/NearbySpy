@@ -73,21 +73,24 @@ DEFAULT_CHAT_FRAME.GetID = function() return 1 end
         self.assertIn("show=true", got)
         self.assertIn("ok=true", got)
 
-    def test_fallback_rejoin_happens_once_not_per_frame(self):
-        """Ре-вход — ОДИН за сессию: цикл по окнам сбрасывал выбор вкладки.
+    def test_showing_channel_never_rejoins_it(self):
+        """Показ канала НЕ переподключает канал — ни разу.
 
-        Живой SV 12.12.2026: `add=nil frames=10 rejoin;rejoin;…×10` — десять
-        ре-входов подряд, и канал «пропадал» у игрока при выборе вкладки.
+        История: 1.7.4 добавила резерв «нет ChatFrame_AddChannel → зовём
+        JoinPermanentChannel», а это выход и вход заново: у игрока сбрасывалась
+        выбранная вкладка, канал на миг исчезал — «включил отображение чата, и
+        меня выкинуло» (жалоба 14.12.2026). Любой Join*Channel здесь — регрессия.
         """
         g = self.lua.globals()
         g.ChatFrame_AddChannel = None          # как в клиенте: API нет
-        rejoins = []
-        g.lua_rejoins = rejoins
-        self.lua.execute("function JoinChannelByName(n, p, f, v) REJOINS = (REJOINS or 0) + 1 end")
+        self.lua.execute("REJOINS = 0")
+        self.lua.execute("function JoinChannelByName(n, p, f, v) REJOINS = REJOINS + 1 end")
+        self.lua.execute("function JoinPermanentChannel(n, p, f, v) REJOINS = REJOINS + 1 end")
+        self.lua.execute("function JoinTemporaryChannel(n) REJOINS = REJOINS + 1 end")
         g.SHOW(True)
         g.SHOW(True)
         g.SHOW(True)
-        self.assertEqual(1, int(g.REJOINS or 0), "ре-вход должен быть один за сессию")
+        self.assertEqual(0, int(g.REJOINS), "показ канала переподключил его: игрока выкинет")
 
 
 if __name__ == "__main__":

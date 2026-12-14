@@ -5026,10 +5026,15 @@ function PeerJoinChannelNow(db)
     if (GetChannelName(own) or 0) > 0 or PeerListed(own) then return true, "already" end
     local held = PeerChanHeld()
     if held then return false, held end
+    -- Порядок снова как в 1.7.3: JoinChannelByName первым. В 1.7.4 первым стоял
+    -- JoinTemporaryChannel, и это оказалось хуже: временный канал живёт только
+    -- пока в нём есть люди, поэтому после выхода всех канал исчезал, отправка
+    -- начинала отбиваться кодом 7 (живой SV 14.12: sendCode="7", chanRefused,
+    -- chanList без nearbyspya), а показ канала уходил в резервный ре-вход.
     local tries = {
-        { type(JoinTemporaryChannel) == "function" and JoinTemporaryChannel, "temp-chan" },
-        { type(JoinPermanentChannel) == "function" and JoinPermanentChannel, "permanent" },
         { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
+        { type(JoinPermanentChannel) == "function" and JoinPermanentChannel, "permanent" },
+        { type(JoinTemporaryChannel) == "function" and JoinTemporaryChannel, "temp-chan" },
     }
     local lastErr = "no api"
     for _, t in ipairs(tries) do
@@ -5131,29 +5136,18 @@ function NspShowPeerChannel(visible)
     end
     local okAll = true
     local why = {}
-    -- Резерв через ре-вход делаем ОДИН раз на окно 1 и один раз за сессию:
-    -- 12.12.2026 выяснилось, что цикл по 10 окнам дёргал JoinChannelByName
-    -- десять раз подряд, и каждый ре-вход сбрасывал выбор вкладки у игрока —
-    -- «выбираю канал в чате, а он пропадает».
+    -- ⚠️ НИКАКОГО переподключения канала ради его показа (14.12.2026).
+    -- В 1.7.4 здесь стоял резерв через JoinPermanentChannel на случай, когда
+    -- ChatFrame_AddChannel в клиенте нет (а его в бете НЕТ: в SV `add=nil`).
+    -- Join*Channel — это выход и вход заново: у игрока сбрасывалась выбранная
+    -- вкладка, канал на миг исчезал, и выглядело это как «включил отображение
+    -- чата — меня выкинуло». В 1.7.3 такого резерва не было и показ работал.
+    -- Правило: показ канала — только Add/Remove строк в окнах. Нет API —
+    -- значит показать нечем, и об этом честно пишем в SV, но канал не трогаем.
     local canAdd = type(ChatFrame_AddChannel) == "function"
     if visible and not canAdd then
-        if peerStats.rejoined then
-            why[#why + 1] = "rejoin skipped"
-            okAll = true
-        elseif type(JoinPermanentChannel) == "function" or type(JoinChannelByName) == "function" then
-            local fn = (type(JoinPermanentChannel) == "function") and JoinPermanentChannel
-                or JoinChannelByName
-            local frameID = (DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.GetID
-                and DEFAULT_CHAT_FRAME:GetID()) or 1
-            local ok = pcall(fn, name, nil, frameID, false)
-            peerStats.rejoined = true
-            okAll = ok
-            why[#why + 1] = (fn == JoinPermanentChannel and "permanent" or "rejoin")
-                .. (ok and "" or " failed")
-        else
-            okAll = false
-            why[#why + 1] = "no api"
-        end
+        okAll = false
+        why[#why + 1] = "add api missing"
     elseif visible then
         for _, f in ipairs(frames) do
             local ok, err = pcall(ChatFrame_AddChannel, f, name)
