@@ -23,15 +23,19 @@ def leave_block() -> str:
     return SOURCE[start:end]
 
 
-def run(channels, today="nspy222a", legacy="nearbyspya", has_api=True):
+def run(channels, today="nspy222a", legacy="nearbyspya", has_api=True, day_code="2"):
+    """day_code — base36 сегодняшних суток (от него считается ядро имени)."""
     lua = LuaRuntime(unpack_returned_tuples=True)
     ch_lua = ",".join('"%s"' % c for c in channels)
     prelude = """
     CHANNELS = { %s }
     TODAY = "%s"
     LEGACY = "%s"
+    DAY_CODE = "%s"
     function PeerChannelName() return TODAY end
     function PeerChannelLegacy() return LEGACY end
+    function PeerB36() return DAY_CODE end
+    function PeerDayKey() return 1 end
     LEFT = {}
     CALLS = {}
     function LeaveChannelByName(n) CALLS[#CALLS + 1] = n end
@@ -41,9 +45,8 @@ def run(channels, today="nspy222a", legacy="nearbyspya", has_api=True):
         if nm then return nm, i end
         return nil
     end
-    """ % (ch_lua, today, legacy)
+    """ % (ch_lua, today, legacy, day_code)
     if not has_api:
-        # убрать функцию целиком: «API нет» должен быть настоящим nil
         prelude = re.sub(r"\n    function GetChannelName\(i\).*?\n    end", "", prelude, flags=re.S)
     chunk = (
         prelude
@@ -57,11 +60,19 @@ def run(channels, today="nspy222a", legacy="nearbyspya", has_api=True):
 
 class LeaveOldChannelsTest(unittest.TestCase):
     def test_leaves_legacy_and_yesterdays_but_not_today(self):
-        left, n = run(["1. Общий", "nearbyspya", "nspy111a", "nspy222a", "nspy333h"])
+        left, n = run(["1. Общий", "nearbyspya", "nspy111a", "nspy222a", "nspy333h"], day_code="2")
         got = sorted(left.split(",")) if left else []
         self.assertEqual(got, ["nearbyspya", "nspy111a", "nspy333h"],
                          "покинуты не те каналы: %s" % got)
         self.assertEqual(n, 3, "счётчик покинутых: %s" % n)
+
+    def test_today_channel_survives_when_faction_is_unknown(self):
+        """Если UnitFactionGroup не отдал фракцию, today = "nspy1" без суффикса,
+        а канал называется "nspy1h" — выходить из него нельзя."""
+        left, n = run(["nspy1h", "nspy0h"], today="nspy1", day_code="1")
+        got = sorted(left.split(",")) if left else []
+        self.assertEqual(got, ["nspy0h"],
+                         "сегодняшний канал покинут при пустом суффиксе фракции: %s" % got)
 
     def test_foreign_channels_are_untouched(self):
         left, n = run(["1. Общий", "2. ОборонаЛокальный", "nspy222a"])

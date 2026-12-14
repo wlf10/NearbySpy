@@ -1988,13 +1988,27 @@ function PeerLeaveOldChannels()
         return left
     end
     local today = PeerChannelName()
+    -- ⚠️ Ядро имени БЕЗ суффикса фракции: если UnitFactionGroup в этот момент
+    -- не отдал фракцию, PeerChannelName() вернёт "nspyg1t", а сегодняшний канал
+    -- называется "nspyg1th" — и сравнение «nm ~= today» пропустило бы свой же
+    -- канал в выход (сообщение владельца 14.12.2026: «новый код выходит из
+    -- текущего чата»). Поэтому сверяем и ядро, и номер канала.
+    local todayCore = "nspy" .. (PeerB36 and PeerB36(PeerDayKey()) or "")
+    local okId, todayId = pcall(GetChannelName, today)
+    if not okId then todayId = nil end
     local legacy = PeerChannelLegacy()
     for i = 1, 20 do
         local ok, nm = pcall(GetChannelName, i)
         if ok and type(nm) == "string" and nm ~= "" then
             -- «наш» канал = старый nearbyspya* либо суточный nspy<base36>:
             local isOurs = (nm == legacy) or nm:match("^nspy[0-9a-z]+$") ~= nil
-            if isOurs and nm ~= today then
+            -- Сравнения ТОЧНЫЕ: префиксное «nm:sub(1, #todayCore) == todayCore»
+            -- ловит вчерашние каналы с той же начальной частью (todayCore
+            -- "nspy1" — префикс канала "nspy111a") и не даёт из них выйти.
+            local isToday = (nm == today) or (nm == todayCore)
+                or (nm == todayCore .. "a") or (nm == todayCore .. "h")
+                or (todayId ~= nil and i == todayId)
+            if isOurs and not isToday then
                 pcall(LeaveChannelByName, nm)
                 left[#left + 1] = nm
             end
