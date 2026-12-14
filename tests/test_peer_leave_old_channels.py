@@ -1,0 +1,78 @@
+"""При входе аддон явно выходит из ПРЕЖНИХ каналов обмена.
+
+Канал на сутки: вчерашний `nspy<base36>` и старый `nearbyspya` никто не
+покидает — аддон остаётся их членом до перезахода в игру, и список каналов
+растёт. Владелец (14.12.2026): «выходить явно из nearbyspya и всех возможных
+каналов с датами nspy----».
+
+Тест держит: выход из старого и вчерашних, НЕвыход из сегодняшнего, чужие
+каналы (Общий, Оборона) не трогаются, отсутствие API не роняет вызов.
+"""
+import re
+import unittest
+from pathlib import Path
+
+from lupa.lua51 import LuaRuntime
+
+SOURCE = (Path(__file__).resolve().parents[1] / "NearbySpy.lua").read_text(encoding="utf-8")
+
+
+def leave_block() -> str:
+    start = SOURCE.index("function PeerLeaveOldChannels()")
+    end = SOURCE.index("function PeerChannelLegacy()", start)
+    return SOURCE[start:end]
+
+
+def run(channels, today="nspy222a", legacy="nearbyspya", has_api=True):
+    lua = LuaRuntime(unpack_returned_tuples=True)
+    ch_lua = ",".join('"%s"' % c for c in channels)
+    prelude = """
+    CHANNELS = { %s }
+    TODAY = "%s"
+    LEGACY = "%s"
+    function PeerChannelName() return TODAY end
+    function PeerChannelLegacy() return LEGACY end
+    LEFT = {}
+    CALLS = {}
+    function LeaveChannelByName(n) CALLS[#CALLS + 1] = n end
+    -- этот клиент отдаёт по номеру (имя, id) — как в PeerChannelList
+    function GetChannelName(i)
+        local nm = CHANNELS[i]
+        if nm then return nm, i end
+        return nil
+    end
+    """ % (ch_lua, today, legacy)
+    if not has_api:
+        # убрать функцию целиком: «API нет» должен быть настоящим nil
+        prelude = re.sub(r"\n    function GetChannelName\(i\).*?\n    end", "", prelude, flags=re.S)
+    chunk = (
+        prelude
+        + leave_block()
+        + "\nlocal left = PeerLeaveOldChannels()\n"
+        + "return { left = table.concat(CALLS, ','), n = tostring(#CALLS) }\n"
+    )
+    res = lua.execute(chunk)
+    return res["left"] if res["left"] else "", int(res["n"])
+
+
+class LeaveOldChannelsTest(unittest.TestCase):
+    def test_leaves_legacy_and_yesterdays_but_not_today(self):
+        left, n = run(["1. Общий", "nearbyspya", "nspy111a", "nspy222a", "nspy333h"])
+        got = sorted(left.split(",")) if left else []
+        self.assertEqual(got, ["nearbyspya", "nspy111a", "nspy333h"],
+                         "покинуты не те каналы: %s" % got)
+        self.assertEqual(n, 3, "счётчик покинутых: %s" % n)
+
+    def test_foreign_channels_are_untouched(self):
+        left, n = run(["1. Общий", "2. ОборонаЛокальный", "nspy222a"])
+        self.assertEqual(left, "", "тронуты чужие каналы: %s" % left)
+        self.assertEqual(n, 0)
+
+    def test_no_api_is_safe(self):
+        left, n = run(["nearbyspya"], has_api=False)
+        self.assertEqual(left, "", "без GetChannelName что-то покинуто: %s" % left)
+        self.assertEqual(n, 0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

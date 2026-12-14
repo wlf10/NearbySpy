@@ -1975,6 +1975,34 @@ end
 -- Прежнее постоянное имя (до ротации). В нём ещё сидят клиенты со старыми
 -- сборками, поэтому его СЛУШАЕМ (вход только на приём), но не используем для
 -- отправки.
+-- PeerLeaveOldChannels() — выйти из ПРЕЖНИХ каналов обмена: старого nearbyspya и
+-- всех суточных nspy<base36-дата><фракция>, кроме сегодняшнего.
+-- Зачем: канал на сутки пересоздаётся, а покинуть вчерашний некому — аддон
+-- остаётся его членом до перезахода в игру, и список каналов пухнет (владелец,
+-- 14.12.2026: «выходить явно из nearbyspya и всех возможных каналов с датами
+-- nspy----»). Перебираем каналы персонажа через GetChannelName(index).
+-- Возвращает список покинутых имён.
+function PeerLeaveOldChannels()
+    local left = {}
+    if type(GetChannelName) ~= "function" or type(LeaveChannelByName) ~= "function" then
+        return left
+    end
+    local today = PeerChannelName()
+    local legacy = PeerChannelLegacy()
+    for i = 1, 20 do
+        local ok, nm = pcall(GetChannelName, i)
+        if ok and type(nm) == "string" and nm ~= "" then
+            -- «наш» канал = старый nearbyspya* либо суточный nspy<base36>:
+            local isOurs = (nm == legacy) or nm:match("^nspy[0-9a-z]+$") ~= nil
+            if isOurs and nm ~= today then
+                pcall(LeaveChannelByName, nm)
+                left[#left + 1] = nm
+            end
+        end
+    end
+    return left
+end
+
 function PeerChannelLegacy()
     return PEER_CHANNEL_BASE .. PeerFactionSuffix()
 end
@@ -2228,6 +2256,8 @@ PeerSync = function()
         -- имя канала на сегодня (меняется в 00:00 UTC) и признак входа в
         -- legacy-канал для приёма от старых сборок
         chanName = (type(PeerChannelName) == "function") and PeerChannelName() or nil,
+        -- какие прежние каналы обмена покинули при этом входе (через запятую)
+        chanLeft = peerStats.chanLeft,
         chanLegacy = (type(PeerChannelLegacy) == "function") and PeerChannelLegacy() or nil,
         chanNoticeN = peerStats.noticeN or 0,
         -- сколько раз делали полный перецикл канала и когда последний раз
@@ -5170,6 +5200,14 @@ local function JoinPeerChannel()
             -- состав пустой, отправка отбивалась кодом 7. Владелец проверил:
             -- «он не рабочий, там пусто». Обмен идёт только через суточный
             -- канал (у него sendCode=0 и эхо возвращается).
+            -- Явно выходим из прежних каналов обмена (nearbyspya и вчерашние
+            -- суточные), чтобы они не висели в списке каналов до перезахода.
+            if type(PeerLeaveOldChannels) == "function" then
+                local okL, left = pcall(PeerLeaveOldChannels)
+                if okL and type(left) == "table" and #left > 0 then
+                    peerStats.chanLeft = table.concat(left, ",")
+                end
+            end
             db.debug.joinAt = time()
         else
             -- Клиент держит каналы сразу после входа и в бою — Mastercraft ждёт
