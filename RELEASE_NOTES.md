@@ -24,13 +24,6 @@
 - The old channel `nearbyspya` is no longer joined at all: it is dead (empty,
   never confirmed), so holding it only cluttered the channel list.
 
-### Fixed: the minimap button disappeared after /reload
-
-- The button was created only on `PLAYER_LOGIN`, which the client fires once per
-  game session — after a `/reload` the icon stayed gone until the game was
-  restarted. It is now also built on `PLAYER_ENTERING_WORLD` (the builder is
-  idempotent, so no second button appears).
-
 ### Added: diagnostics for the next round
 
 - `scanErrLast` keeps the text of a nameplate scan error (the counter alone —
