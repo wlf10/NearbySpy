@@ -54,15 +54,23 @@ class PeerChannelNameTests(unittest.TestCase):
         )
         return str(lua.globals()["PeerChannelName"]())
 
-    def test_alliance_channel(self):
-        self.assertEqual("nearbyspya", self.name_for("'Alliance'"))
+    def test_alliance_channel_ends_with_a(self):
+        # 14.12.2026: имя канала теперь ротационное — nspy<base36 даты><фракция>
+        name = self.name_for("'Alliance'")
+        self.assertTrue(name.startswith("nspy"), "имя без префикса nspy: %s" % name)
+        self.assertTrue(name.endswith("a"), "у Альянса нет суффикса a: %s" % name)
 
-    def test_horde_channel(self):
-        self.assertEqual("nearbyspyh", self.name_for("'Horde'"))
+    def test_horde_channel_ends_with_h(self):
+        name = self.name_for("'Horde'")
+        self.assertTrue(name.startswith("nspy"), "имя без префикса nspy: %s" % name)
+        self.assertTrue(name.endswith("h"), "у Орды нет суффикса h: %s" % name)
 
-    def test_unknown_faction_uses_the_base_channel(self):
+    def test_unknown_faction_uses_no_suffix(self):
         # нейтральный/нестандартный сервер: не выдумываем суффикс
-        self.assertEqual("nearbyspy", self.name_for("nil"))
+        name = self.name_for("nil")
+        self.assertTrue(name.startswith("nspy"), "имя без префикса nspy: %s" % name)
+        self.assertFalse(name.endswith("a") or name.endswith("h"),
+                         "неизвестной фракции приписан суффикс: %s" % name)
 
     def test_no_underscore_in_any_name(self):
         # клиент не принимает подчёркивание в имени канала — это и была ошибка
@@ -77,7 +85,13 @@ class PeerChannelNameTests(unittest.TestCase):
         ]
         lua = LuaRuntime(unpack_returned_tuples=True)
         lua.execute("UnitFactionGroup = function() error('boom') end\n" + block)
-        self.assertEqual("nearbyspy", str(lua.globals()["PeerChannelName"]()))
+        name = str(lua.globals()["PeerChannelName"]())
+        # сломанный API фракции не должен ломать имя: остаётся ротационное имя
+        # без суффикса (nspy<base36 даты>)
+        self.assertTrue(name.startswith("nspy"),
+                        "сломанный UnitFactionGroup сломал имя канала: %s" % name)
+        self.assertFalse(name.endswith("a") or name.endswith("h"),
+                         "при сломанном API приписан суффикс фракции: %s" % name)
 
 
 class PeerJoinTests(unittest.TestCase):

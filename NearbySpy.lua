@@ -1922,15 +1922,50 @@ local PEER_CHANNEL_BASE = "nearbyspy"
 -- входе, а их сообщения по-прежнему прячем из чата (это тот же протокол).
 local PEER_CHANNEL_LEGACY = { "nearbyspydata", "nearbyspydata_a", "nearbyspydata_h" }
 
--- Имя канала для текущего персонажа. Global on purpose — главный чанк стоит у
--- потолка Lua 5.1 в 200 top-level locals.
-function PeerChannelName()
+-- Суффикс фракции: каналы Альянса и Орды не должны пересекаться.
+function PeerFactionSuffix()
     local ok, faction = pcall(UnitFactionGroup, "player")
-    if not ok or type(faction) ~= "string" then return PEER_CHANNEL_BASE end
-    if faction == "Alliance" then return PEER_CHANNEL_BASE .. "a" end
-    if faction == "Horde" then return PEER_CHANNEL_BASE .. "h" end
-    -- фракция неизвестна (ранний вызов, нестандартный сервер) — общий канал
-    return PEER_CHANNEL_BASE
+    if not ok or type(faction) ~= "string" then return "" end
+    if faction == "Alliance" then return "a" end
+    if faction == "Horde" then return "h" end
+    return ""
+end
+
+-- Base36 — чтобы имя канала было коротким и детерминированным.
+function PeerB36(n)
+    n = math.floor(tonumber(n) or 0)
+    if n <= 0 then return "0" end
+    local digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    local out = ""
+    while n > 0 do
+        local d = n % 36
+        out = digits:sub(d + 1, d + 1) .. out
+        n = math.floor(n / 36)
+    end
+    return out
+end
+
+-- Ключ СУТОК по UTC (YYYYMMDD числом). Ротация канала раз в сутки: имя зависит
+-- только от даты, поэтому все клиенты, у которых включён этот режим, считают
+-- одно и то же имя без обмена версиями.
+function PeerDayKey()
+    local ok, d = pcall(function() return os.date("!%Y%m%d") end)
+    if ok and d then return tonumber(d) or 0 end
+    return 0
+end
+
+-- Имя канала на СЕГОДНЯ: nspy + base36(YYYYMMDD) + суффикс фракции.
+-- Пример: 20261214 → base36 b3b8be → "nspyb3b8bea" (Альянс).
+-- Global on purpose — главный чанк стоит у потолка Lua 5.1 в 200 top-level locals.
+function PeerChannelName()
+    return "nspy" .. PeerB36(PeerDayKey()) .. PeerFactionSuffix()
+end
+
+-- Прежнее постоянное имя (до ротации). В нём ещё сидят клиенты со старыми
+-- сборками, поэтому его СЛУШАЕМ (вход только на приём), но не используем для
+-- отправки.
+function PeerChannelLegacy()
+    return PEER_CHANNEL_BASE .. PeerFactionSuffix()
 end
 -- Протокол отправки — N7: компактные поля (20.11.2026).
 -- N6 кодировал одним символом класс/расу/фракцию и игру; N7 делает то же с
@@ -2179,6 +2214,11 @@ PeerSync = function()
         viaWhisper = peerStats.viaWhisper or 0,
         chanRefused = peerStats.chanRefused and true or false,
         outRestricted = (PeerOutRestricted and PeerOutRestricted()) or nil,
+        -- имя канала на сегодня (меняется в 00:00 UTC) и признак входа в
+        -- legacy-канал для приёма от старых сборок
+        chanName = (type(PeerChannelName) == "function") and PeerChannelName() or nil,
+        chanLegacy = (type(PeerChannelLegacy) == "function") and PeerChannelLegacy() or nil,
+        legacyJoin = peerStats.legacyJoin,
         chanNoticeN = peerStats.noticeN or 0,
         -- сколько раз делали полный перецикл канала и когда последний раз
         relogN = peerStats.relogN or 0,
@@ -5107,6 +5147,17 @@ local function JoinPeerChannel()
         db.debug.joinWhy = okJoin and nil or tostring(why)
         if okJoin then
             peerStats.joinTries = 0
+            peerStats.chanDay = PeerDayKey and PeerDayKey() or 0
+            -- Прежнее имя слушаем отдельно: там ещё сидят клиенты со старыми
+            -- сборками, и их пакеты по префиксу приходят, только пока мы в
+            -- канале. Отправка идёт в сегодняшний канал.
+            if type(JoinTemporaryChannel) == "function" and PeerChannelLegacy then
+                local legacy = PeerChannelLegacy()
+                if legacy ~= PeerChannelName() then
+                    local okL = pcall(JoinTemporaryChannel, legacy)
+                    peerStats.legacyJoin = okL and "ok" or "fail"
+                end
+            end
             db.debug.joinAt = time()
         else
             -- Клиент держит каналы сразу после входа и в бою — Mastercraft ждёт
@@ -8927,6 +8978,14 @@ local function ScheduleTick()
         end
         if (db.debug.ticks % 15) == 0 then
             EnsureNameplates(db)
+        end
+        -- Смена суток UTC: имя канала меняется, старый надо оставить, новый
+        -- создать. Проверка дешёвая (os.date), делаем её на каждом тике.
+        if type(PeerDayKey) == "function" and type(PeerRejoin) == "function"
+            and (peerStats.chanDay or 0) ~= PeerDayKey() then
+            if PeerRejoin() then
+                peerStats.chanDay = PeerDayKey()
+            end
         end
         if (db.debug.ticks % (NSP_CONST.GUILD_REFRESH / NSP_CONST.TICK_SECONDS)) == 0 then
             RequestGuildRoster()
