@@ -6424,7 +6424,7 @@ function NspPruneDebug(db)
         dropsDropped = true, craftsScanned = true,
         cardOpens = true, cardCloses = true, cardDress = true,
         guildOnline = true, guildSeen = true, zoneMap = true,
-        itemNamesRun = true, itemStatsKeys = true, scanErr = true,
+        itemNamesRun = true, itemStatsKeys = true, scanErr = true, scanErrLast = true,
         -- one-time migrations and their counters
         migrationDropped = true, realmMigFixed = true, realmMigMerged = true,
         realmMigDropped = true, raceCanonicalised = true, raceJunkCleared = true,
@@ -8874,7 +8874,14 @@ local function ScheduleTick()
             db.debug.lastPlates = plates
             db.debug.lastPlayers = players
         else
+            -- ⚠️ pcall отдаёт ТЕКСТ ошибки вторым значением, а он раньше
+            -- терялся: в SV оставался только счётчик scanErr (живой 14.12.2026:
+            -- scanErr=63), и причину нельзя было узнать ни по файлу, ни по
+            -- логам клиента — в Errors/ дампов нет, ошибка проглочена pcall.
+            -- Поэтому пишем и счётчик, и текст (короткий, чтобы не раздувать SV).
             db.debug.scanErr = (db.debug.scanErr or 0) + 1
+            db.debug.scanErrLast = tostring(plates):sub(1, 180)
+            DbgErr("nameplate", plates)
         end
         if (db.debug.ticks % 15) == 0 then
             EnsureNameplates(db)
