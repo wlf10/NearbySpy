@@ -2081,10 +2081,26 @@ local peerChatVisible = false -- session-only diagnostic; never persist raw traf
 function PeerChannelMembers()
     local id = GetChannelName(PeerChannelName())
     if not id or id == 0 then return "no join" end
-    if type(GetNumChannelMembers) ~= "function" then return "?" end
-    local ok, n = pcall(GetNumChannelMembers, tonumber(id) or 0)
-    if not ok then return "?" end
-    return tonumber(n) or "?"
+    id = tonumber(id) or 0
+    -- Быстрый путь. В клиенте Forever этой функции НЕТ (живой SV 14.12.2026:
+    -- chanMembers="?"), поэтому нужен второй: перебор состава канала.
+    if type(GetNumChannelMembers) == "function" then
+        local ok, n = pcall(GetNumChannelMembers, id)
+        if ok and tonumber(n) then return tonumber(n) end
+    end
+    -- GetChannelRosterInfo(id, i) — старая функция состава канала: отдаёт имя,
+    -- владельца и модератора, на первом nil список кончается. Потолок 500 —
+    -- предохранитель от бесконечного цикла, если клиент отвечает всегда.
+    if type(GetChannelRosterInfo) == "function" then
+        local n = 0
+        for i = 1, 500 do
+            local ok, nm = pcall(GetChannelRosterInfo, id, i)
+            if not ok or type(nm) ~= "string" or nm == "" then break end
+            n = n + 1
+        end
+        return n
+    end
+    return "?"
 end
 
 -- PeerChannelList() — присоединённые каналы, в имени которых есть наша база.
@@ -2169,7 +2185,6 @@ PeerSync = function()
         -- сколько людей в канале (13.12.2026): «в чате никого» и «в канале
         -- никого» различимы только по этому числу
         chanId = type(db.debug) == "table" and db.debug.chanId or nil,
-        chanMembers = type(db.debug) == "table" and db.debug.chanMembers or nil,
         ownFaction = (UnitFactionGroup and select(1, UnitFactionGroup("player"))) or "?",
         joinVia = type(db.debug) == "table" and type(db.debug.peerJoin) == "table"
             and db.debug.peerJoin.via or nil,
@@ -2184,6 +2199,7 @@ PeerSync = function()
         chanNoticeN = peerStats.noticeN or 0,
         chanNoticeLast = peerStats.noticeLast,
         chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
+        chanAt = type(db.debug) == "table" and db.debug.chanAt or nil,
         chanList = (PeerChannelList and PeerChannelList()) or "?",
         selfEcho = peerStats.selfEcho,
         -- Отказы сервера на частоте («THROTTLED»). Без этого поля счётчик жил
@@ -5447,33 +5463,6 @@ function PeerJoinChannelNow(db)
     return false, lastErr
 end
 
--- PeerChanMembers() — СКОЛЬКО людей реально в канале обмена.
--- Вопрос «почему в чате никого?» по одному SV не решается: приём пакетов и
--- видимый состав — разные вещи. `GetNumChannelMembers` — обычная функция API
--- (не защищённая), поэтому её можно звать из аддона; при её отсутствии
--- оставляем -1 («не смогли посмотреть»), а не 0 — иначе «не знаю» выглядело
--- бы как «в канале пусто».
-function PeerChanMembers()
-    local id, own = 0, PeerChannelName()
-    if type(GetChannelName) == "function" then
-        local okId, v = pcall(GetChannelName, own)
-        if okId then id = tonumber(v) or 0 end
-    end
-    local n = -1
-    if id > 0 and type(GetNumChannelMembers) == "function" then
-        local okN, c = pcall(GetNumChannelMembers, id)
-        if okN and tonumber(c) then n = tonumber(c) end
-    end
-    local okDb, db = pcall(GetDB)
-    if okDb and type(db) == "table" then
-        db.debug = db.debug or {}
-        db.debug.chanId = id
-        db.debug.chanMembers = n
-        db.debug.chanAt = time()
-    end
-    return n
-end
-
 local function JoinPeerChannel()
     local db = GetDB()
     if not db.peerEnabled then return end
@@ -5484,7 +5473,6 @@ local function JoinPeerChannel()
         local okJoin, why = PeerJoinChannelNow(db)
         db.debug = db.debug or {}
         db.debug.joinWhy = okJoin and nil or tostring(why)
-        if okJoin and type(PeerChanMembers) == "function" then pcall(PeerChanMembers) end
         if okJoin then
             peerStats.joinTries = 0
             db.debug.joinAt = time()
@@ -13853,7 +13841,17 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
                 peerStats.chanAny = (peerStats.chanAny or 0) + 1
                 -- состав канала: пишем при каждом канальном событии — так в SV
                 -- видно живое число участников, а не только «пакеты идут»
-                if type(PeerChanMembers) == "function" then pcall(PeerChanMembers) end
+                if type(PeerChannelMembers) == "function" then
+                    pcall(function()
+                        local dbC = GetDB()
+                        if type(dbC) == "table" then
+                            dbC.debug = dbC.debug or {}
+                            dbC.debug.chanMembers = PeerChannelMembers()
+                            dbC.debug.chanId = tonumber(GetChannelName(PeerChannelName()) or 0) or 0
+                            dbC.debug.chanAt = time()
+                        end
+                    end)
+                end
                 if IsPeerChannel(a9) or IsPeerChannel(a4) then
                     peerStats.chanSeen = (peerStats.chanSeen or 0) + 1
                 else
