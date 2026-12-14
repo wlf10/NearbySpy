@@ -8085,7 +8085,11 @@ end
 local function ScheduleTick()
     C_Timer.After(NSP_CONST.TICK_SECONDS, function()
         local db = GetDB()
-        db.debug.ticks = (db.debug.ticks or 0) + 1
+        -- Счётчик тиков ДЛЯ РАСПИСАНИЙ живёт в памяти (peerStats.tick): db.debug
+        -- — наблюдаемое поле, его чистит prune по белому списку, и завязывать на
+        -- него логику нельзя (сброс/удаление ключа меняет расписание молча).
+        peerStats.tick = (peerStats.tick or 0) + 1
+        db.debug.ticks = (db.debug.ticks or 0) + 1   -- для SV: видно, что тик идёт
         db.debug.lastTickAt = time()
         local ok, plates, players = pcall(ScanNameplates)
         if ok then
@@ -8101,25 +8105,25 @@ local function ScheduleTick()
             db.debug.scanErrLast = tostring(plates):sub(1, 180)
             DbgErr("nameplate", plates)
         end
-        if (db.debug.ticks % 15) == 0 then
+        if (peerStats.tick % 15) == 0 then
             EnsureNameplates(db)
         end
         -- Смена суток UTC: имя канала меняется, старый надо оставить, новый
         -- создать. Проверяем раз в 30 с (каждый 15-й тик по 2 с): переключение
         -- не обязано быть посекундным, а вызов GetServerTime каждый тик — лишний
         -- шум (решение владельца, 14.12.2026).
-        if (db.debug.ticks % 15) == 0
+        if (peerStats.tick % 15) == 0
             and type(PeerDayKey) == "function" and type(PeerRejoin) == "function"
             and (peerStats.chanDay or 0) ~= PeerDayKey() then
             if PeerRejoin() then
                 peerStats.chanDay = PeerDayKey()
             end
         end
-        if (db.debug.ticks % (NSP_CONST.GUILD_REFRESH / NSP_CONST.TICK_SECONDS)) == 0 then
+        if (peerStats.tick % (NSP_CONST.GUILD_REFRESH / NSP_CONST.TICK_SECONDS)) == 0 then
             RequestGuildRoster()
         end
         -- digest into the ring every 5 min (1.5.1): SV shows who feeds the database
-        if (db.debug.ticks % 150) == 0 then
+        if (peerStats.tick % 150) == 0 then
             local n, parts = 0, {}
             for _ in pairs(db.players) do n = n + 1 end
             for k, v in pairs(db.debug.src or {}) do parts[#parts + 1] = k .. "=" .. v end
@@ -8131,7 +8135,7 @@ local function ScheduleTick()
         -- Journal heartbeat, once a minute: playtime and zone time are
         -- accumulated live so a killed client does not lose the session
         -- (the next login closes it at the last beat).
-        if (db.debug.ticks % 30) == 0 and NSP_JOURNAL then
+        if (peerStats.tick % 30) == 0 and NSP_JOURNAL then
             local okJ, errJ = pcall(NSP_JOURNAL.Beat, db, PlayerZone(), PlayerZoneId())
             if not okJ then DbgErr("journalBeat", errJ) end
         end

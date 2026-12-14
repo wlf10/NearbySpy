@@ -48,7 +48,7 @@ C_Timer = { After = function(_, fn) NEXT = fn end }
 """
 
 
-def run(ticks, day_change_at=None):
+def run(ticks, day_change_at=None, wipe_debug=False):
     """Прогнать `ticks` тиков; day_change_at — на каком тике сменить сутки."""
     lua = LuaRuntime(unpack_returned_tuples=True)
     chunk = (
@@ -57,18 +57,31 @@ def run(ticks, day_change_at=None):
         + "\nScheduleTick()\n"
         + "for i = 1, %d do\n" % ticks
         + "  if %s == i then DAY = DAY + 1 end\n" % (day_change_at if day_change_at is not None else -1)
+        + ("  DB.debug.ticks = nil\n" if wipe_debug else "")
         + "  local fn = NEXT; NEXT = nil; fn()\n"
         + "  -- перепланируем: тело тика зовёт ScheduleTick() в конце\n"
         + "  if NEXT == nil then ScheduleTick() end\n"
         + "end\n"
-        + "return { rejoins = tostring(REJOINS), ticks = tostring(DB.debug.ticks),\n"
-        + "  chanDay = tostring(peerStats.chanDay) }\n"
+        + "return { rejoins = tostring(REJOINS), ticks = tostring(peerStats.tick),\n"
+        + "  dbTicks = tostring(DB.debug.ticks), chanDay = tostring(peerStats.chanDay) }\n"
     )
     res = lua.execute(chunk)
-    return {k: str(res[k]) for k in ("rejoins", "ticks", "chanDay")}
+    return {k: str(res[k]) for k in ("rejoins", "ticks", "dbTicks", "chanDay")}
 
 
 class DayCheckIntervalTest(unittest.TestCase):
+    def test_schedule_does_not_depend_on_the_debug_counter(self):
+        """Расписание не должно зависеть от db.debug.ticks.
+
+        db.debug — наблюдаемое поле, его чистит prune по белому списку. Если
+        ключ пропадёт (или сбросится), расписание не должно поехать: счётчик
+        тиков для логики живёт в памяти (peerStats.tick).
+        """
+        out = run(ticks=15, day_change_at=3, wipe_debug=True)
+        self.assertEqual(out["rejoins"], "1",
+                         "при обнулении db.debug.ticks расписание сломалось: %s" % out)
+        self.assertEqual(out["ticks"], "15", "peerStats.tick не досчитал: %s" % out)
+
     def test_no_check_before_the_15th_tick(self):
         # сутки сменились на 3-м тике; до 14-го включительно перецикла быть не должно
         out = run(ticks=14, day_change_at=3)

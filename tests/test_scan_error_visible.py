@@ -27,6 +27,7 @@ def tick_block() -> str:
 PRELUDE = """
 -- заглушки окружения: тик должен дойти до pcall-ветки и остановиться
 NSP_CONST = { TICK_SECONDS = 3, GUILD_REFRESH = 900 }
+peerStats = {}
 newThisSession = 0
 DB = { players = {}, debug = { ticks = 0, src = {} } }
 function GetDB() return DB end
