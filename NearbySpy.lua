@@ -8088,9 +8088,21 @@ local function ScheduleTick()
         -- Счётчик тиков ДЛЯ РАСПИСАНИЙ живёт в памяти (peerStats.tick): db.debug
         -- — наблюдаемое поле, его чистит prune по белому списку, и завязывать на
         -- него логику нельзя (сброс/удаление ключа меняет расписание молча).
+        -- Счётчик тиков остаётся ТОЛЬКО для наблюдаемости: это номер срабатывания,
+        -- а не секунды (C_Timer.After даёт дрейф). Расписания считаются по time()
+        -- — unix-секундам: «прошло ли >= N секунд» (владелец, 14.12.2026).
+        local nowT = time()
         peerStats.tick = (peerStats.tick or 0) + 1
         db.debug.ticks = (db.debug.ticks or 0) + 1   -- для SV: видно, что тик идёт
-        db.debug.lastTickAt = time()
+        db.debug.lastTickAt = nowT
+        -- Раз в N секунд: true, если отметка устарела (или её ещё нет); отметка
+        -- сдвигается на nowT, чтобы не срабатывать дважды подряд.
+        local function PeerDue(key, period)
+            local last = peerStats[key]
+            if last and (nowT - last) < period then return false end
+            peerStats[key] = nowT
+            return true
+        end
         local ok, plates, players = pcall(ScanNameplates)
         if ok then
             db.debug.lastPlates = plates
@@ -8105,25 +8117,25 @@ local function ScheduleTick()
             db.debug.scanErrLast = tostring(plates):sub(1, 180)
             DbgErr("nameplate", plates)
         end
-        if (peerStats.tick % 15) == 0 then
+        if PeerDue("nextNameplates", 30) then
             EnsureNameplates(db)
         end
         -- Смена суток UTC: имя канала меняется, старый надо оставить, новый
         -- создать. Проверяем раз в 30 с (каждый 15-й тик по 2 с): переключение
         -- не обязано быть посекундным, а вызов GetServerTime каждый тик — лишний
         -- шум (решение владельца, 14.12.2026).
-        if (peerStats.tick % 15) == 0
+        if PeerDue("nextDayCheck", 30)
             and type(PeerDayKey) == "function" and type(PeerRejoin) == "function"
             and (peerStats.chanDay or 0) ~= PeerDayKey() then
             if PeerRejoin() then
                 peerStats.chanDay = PeerDayKey()
             end
         end
-        if (peerStats.tick % (NSP_CONST.GUILD_REFRESH / NSP_CONST.TICK_SECONDS)) == 0 then
+        if PeerDue("nextGuild", NSP_CONST.GUILD_REFRESH or 3600) then
             RequestGuildRoster()
         end
         -- digest into the ring every 5 min (1.5.1): SV shows who feeds the database
-        if (peerStats.tick % 150) == 0 then
+        if PeerDue("nextDigest", 300) then
             local n, parts = 0, {}
             for _ in pairs(db.players) do n = n + 1 end
             for k, v in pairs(db.debug.src or {}) do parts[#parts + 1] = k .. "=" .. v end
@@ -8135,7 +8147,7 @@ local function ScheduleTick()
         -- Journal heartbeat, once a minute: playtime and zone time are
         -- accumulated live so a killed client does not lose the session
         -- (the next login closes it at the last beat).
-        if (peerStats.tick % 30) == 0 and NSP_JOURNAL then
+        if PeerDue("nextJournal", 60) and NSP_JOURNAL then
             local okJ, errJ = pcall(NSP_JOURNAL.Beat, db, PlayerZone(), PlayerZoneId())
             if not okJ then DbgErr("journalBeat", errJ) end
         end

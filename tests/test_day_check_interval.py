@@ -25,9 +25,11 @@ def tick_block() -> str:
 
 PRELUDE = """
 NSP_CONST = { TICK_SECONDS = 2, GUILD_REFRESH = 3600 }
+newThisSession = 0
 DB = { players = {}, debug = { ticks = 0, src = {} } }
 function GetDB() return DB end
-function time() return 1000 end
+NOW = 1000
+function time() return NOW end
 function D(src, ...) end
 function DbgErr(src, err) end
 function ScanNameplates() return 0, 0 end
@@ -48,18 +50,19 @@ C_Timer = { After = function(_, fn) NEXT = fn end }
 """
 
 
-def run(ticks, day_change_at=None, wipe_debug=False):
-    """Прогнать `ticks` тиков; day_change_at — на каком тике сменить сутки."""
+def run(ticks, day_change_at=None, wipe_debug=False, step=2, start_at=1000):
+    """Прогнать `ticks` тиков по `step` секунд; day_change_at — на каком тике
+    сменить сутки; wipe_debug — обнулять db.debug.ticks перед каждым тиком."""
     lua = LuaRuntime(unpack_returned_tuples=True)
     chunk = (
         PRELUDE
         + tick_block()
-        + "\nScheduleTick()\n"
+        + "\npeerStats.chanDay = DAY\nNOW = %d\nScheduleTick()\n" % start_at
         + "for i = 1, %d do\n" % ticks
         + "  if %s == i then DAY = DAY + 1 end\n" % (day_change_at if day_change_at is not None else -1)
         + ("  DB.debug.ticks = nil\n" if wipe_debug else "")
         + "  local fn = NEXT; NEXT = nil; fn()\n"
-        + "  -- перепланируем: тело тика зовёт ScheduleTick() в конце\n"
+        + "  NOW = NOW + %d\n" % step
         + "  if NEXT == nil then ScheduleTick() end\n"
         + "end\n"
         + "return { rejoins = tostring(REJOINS), ticks = tostring(peerStats.tick),\n"
@@ -77,23 +80,31 @@ class DayCheckIntervalTest(unittest.TestCase):
         ключ пропадёт (или сбросится), расписание не должно поехать: счётчик
         тиков для логики живёт в памяти (peerStats.tick).
         """
-        out = run(ticks=15, day_change_at=3, wipe_debug=True)
+        out = run(ticks=16, day_change_at=3, wipe_debug=True)
         self.assertEqual(out["rejoins"], "1",
                          "при обнулении db.debug.ticks расписание сломалось: %s" % out)
-        self.assertEqual(out["ticks"], "15", "peerStats.tick не досчитал: %s" % out)
+        self.assertEqual(out["ticks"], "16", "peerStats.tick не досчитал: %s" % out)
 
-    def test_no_check_before_the_15th_tick(self):
-        # сутки сменились на 3-м тике; до 14-го включительно перецикла быть не должно
+    def test_no_check_before_30_seconds(self):
+        # сутки сменились на 3-м тике (t=4 c); до 29-й секунды перецикла быть не должно
         out = run(ticks=14, day_change_at=3)
         self.assertEqual(out["rejoins"], "0",
-                         "перецикл сработал на каждом тике вместо раз в 30 с: %s" % out)
+                         "перецикл сработал раньше 30 с: %s" % out)
 
-    def test_check_fires_on_the_15th_tick(self):
-        out = run(ticks=15, day_change_at=3)
+    def test_check_fires_after_30_seconds(self):
+        out = run(ticks=16, day_change_at=3)
         self.assertEqual(out["rejoins"], "1",
-                         "на 15-м тике проверка суток не сработала: %s" % out)
+                         "проверка суток не сработала после 30 с: %s" % out)
         self.assertEqual(out["chanDay"], "20802",
                          "chanDay не обновился после перецикла: %s" % out)
+
+    def test_drifted_tick_does_not_shift_the_schedule(self):
+        """Тик с дрейфом (3 с вместо 2) — расписание идёт по времени, а не по числу
+        срабатываний: при шаге 3 с 30-секундная проверка наступает через 11 тиков,
+        а не через 15."""
+        out = run(ticks=12, day_change_at=1, step=3)
+        self.assertEqual(out["rejoins"], "1",
+                         "при дрейфующем тике расписание разъехалось: %s" % out)
 
 
 if __name__ == "__main__":
