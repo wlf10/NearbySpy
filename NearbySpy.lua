@@ -2162,6 +2162,13 @@ PeerSync = function()
         -- через `and` — срез функции работает и без помощников (тесты режут
         -- только снимок, а не весь файл)
         chanVis = type(db.debug) == "table" and db.debug.chanVis or nil,
+        -- id нашего канала в момент снимка: 0 = не в канале. Отличает
+        -- «вход не выполнился» от «GetChannelName не находит по имени».
+        chanIdNow = (type(GetChannelName) == "function"
+            and tonumber((GetChannelName(PeerChannelName()))) or 0) or 0,
+        -- чем закончилась каждая попытка входа (temp/permanent/by-name)
+        joinTried = (type(db.debug) == "table" and type(db.debug.peerJoin) == "table")
+            and db.debug.peerJoin.tried or nil,
         ownFaction = (UnitFactionGroup and select(1, UnitFactionGroup("player"))) or "?",
         joinVia = type(db.debug) == "table" and type(db.debug.peerJoin) == "table"
             and db.debug.peerJoin.via or nil,
@@ -5041,14 +5048,21 @@ function PeerJoinChannelNow(db)
         { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
     }
     local lastErr = "no api"
+    -- Трассировка ВСЕХ попыток входа. Раньше в SV попадал только последний
+    -- успешный via, поэтому «joinWhy=by-name» не говорил, падают ли temp и
+    -- permanent и с какой ошибкой (живой SV 14.12.2026 14:08: by-name, при том
+    -- что первым стоит temp-chan).
+    local tried = {}
     for _, t in ipairs(tries) do
         local fn, via = t[1], t[2]
         if fn then
             local ok, res = pcall(fn, own)
+            tried[#tried + 1] = via .. "=" .. (ok and tostring(res) or ("ERR " .. tostring(res)))
             if type(db) == "table" then
                 db.debug = db.debug or {}
                 db.debug.peerJoin = { channel = own, ok = ok and true or false,
-                    result = tostring(res), via = via, at = time() }
+                    result = tostring(res), via = via, at = time(),
+                    tried = table.concat(tried, "; ") }
             end
             if ok then return true, via end
             lastErr = via .. ":" .. tostring(res)
