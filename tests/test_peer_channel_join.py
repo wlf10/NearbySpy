@@ -135,11 +135,21 @@ class SendResultCodeTests(unittest.TestCase):
         self.assertRegex(self.src, r"num == 4 or num == 7",
                          "коды 4/7 снова считаются успехом")
 
-    def test_code_seven_asks_for_a_rejoin(self):
+    def test_code_seven_asks_for_a_full_rejoin_cycle(self):
+        """После кода 7 нужен ПОЛНЫЙ перецикл, а не просто Join.
+
+        Живой SV 14.12.2026: chanIdNow=3, chanMembers=38 (локально «в канале»),
+        chanNoticeN=0 (сервер вход не подтвердил), sendCode="7". Простой Join
+        видит GetChannelName > 0 и возвращает "already" — то есть не делает
+        ничего, и подтверждение не появляется никогда. Поэтому в блоке отказа
+        обязан стоять PeerRejoin (leave + join).
+        """
         i = self.src.index("num == 4 or num == 7")
         block = self.src[i:i + 900]
-        self.assertIn("JoinPeerChannel", block,
-                      "после отказов нет повторного входа")
+        self.assertIn("PeerRejoin", block,
+                      "после отказов нет полного перецикла канала")
+        self.assertIn("LeaveChannelByName", self.src[self.src.index("function PeerRejoin()"):],
+                      "перецикл не выходит из канала — Join будет отброшен как already")
 
     def test_refusal_falls_back_to_whisper(self):
         """Mastercraft и LayerSwap уходят на шёпот аддон-сообщением — и мы тоже."""

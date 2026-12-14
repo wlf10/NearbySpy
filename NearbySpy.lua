@@ -2180,6 +2180,8 @@ PeerSync = function()
         chanRefused = peerStats.chanRefused and true or false,
         outRestricted = (PeerOutRestricted and PeerOutRestricted()) or nil,
         chanNoticeN = peerStats.noticeN or 0,
+        -- сколько раз делали полный перецикл канала и когда последний раз
+        relogN = peerStats.relogN or 0,
         chanNoticeLast = peerStats.noticeLast,
         chanMembers = (PeerChannelMembers and PeerChannelMembers()) or "?",
         chanList = (PeerChannelList and PeerChannelList()) or "?",
@@ -3109,12 +3111,10 @@ function PeerWireSend(db, payload, channel)
                 if num == 7 then peerStats.e7 = (peerStats.e7 or 0) + 1 end
                 -- Один повторный вход — вдруг канал просто отвалился
                 -- (Mastercraft: «send 7 twice» → rejoin).
-                if (peerStats.e7 or 0) >= 2 and not peerStats.rejoinAsked then
-                    peerStats.rejoinAsked = true
-                    if C_Timer and C_Timer.After then
-                        C_Timer.After(2, function() pcall(JoinPeerChannel) end)
-                    end
-                end
+                -- Полный перецикл канала (leave+join): код 7 при живом локально
+                -- канале означает, что сервер вход не подтвердил — простой Join
+                -- тут бесполезен, он видит GetChannelName > 0 и выходит сразу.
+                if type(PeerRejoin) == "function" then pcall(PeerRejoin) end
                 -- Запасной транспорт, как у Mastercraft и LayerSwap: аддон-сообщение
                 -- шёпотом тем, кого видели недавно. В чате его не видно.
                 local targets = PeerWhisperTargets(db, 2)
@@ -5069,6 +5069,30 @@ function PeerJoinChannelNow(db)
         end
     end
     return false, lastErr
+end
+
+-- PeerRejoin() — ПОЛНЫЙ перецикл канала: выйти и войти заново.
+-- Зачем: при отказе отправки кодом 7 клиент локально «в канале» (GetChannelName
+-- отдаёт id, GetNumChannelMembers — состав), но сервер вход НЕ подтвердил
+-- (chanNoticeN=0). Прежний ре-вход звал только JoinPeerChannel, а тот на первом
+-- шаге видит GetChannelName > 0 и возвращает "already" — то есть не делал
+-- ничего, и подтверждения не появлялось никогда (живой SV 14.12.2026 14:15:
+-- chanIdNow=3, chanMembers=38, ни одного уведомления о входе, sendCode="7",
+-- e7=2, batchIn=0). Выход снимает локальную запись, после чего вход реальный.
+-- Троттлинг: не чаще одного раза в 30 с, чтобы не спамить сервер каналами.
+function PeerRejoin()
+    local now = time()
+    if (peerStats.relogAt or 0) + 30 > now then return false end
+    peerStats.relogAt = now
+    peerStats.relogN = (peerStats.relogN or 0) + 1
+    local own = PeerChannelName()
+    if type(LeaveChannelByName) == "function" then
+        pcall(LeaveChannelByName, own)
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(2, function() pcall(JoinPeerChannel) end)
+    end
+    return true
 end
 
 local function JoinPeerChannel()
