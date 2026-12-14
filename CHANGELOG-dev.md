@@ -2,6 +2,17 @@
 
 Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (2026-10-11): the first public version starts from a clean slate, the history of internal development lives here.
 
+## 1.7.6 (2026-12-14, после выпущенной 1.7.5)
+
+    Дельта к 1.7.5 — старые каналы обмена копились:
+    - при входе явно выходим из nearbyspya и всех суточных nspy<base36>, кроме
+      сегодняшнего (PeerLeaveOldChannels); защита от выхода из своего канала при
+      неопределённой фракции (точные сравнения ядра имени и id канала);
+    - PeerRejoin выходит из ПРЕЖНЕГО канала (peerStats.chanName), а не из
+      вычисленного по новой дате — при смене суток старый не отпускался;
+    - расписания тика переведены с числа тиков на time(): PeerDue(key, период);
+    - db.debug.ticks остался только наблюдаемым (расписания — на peerStats).
+
 ## 1.7.5 (2026-12-14, после выпущенной 1.7.4)
 
     Дельта к 1.7.4 — обмен снова встал на мёртвом канале и не поднимался:

@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.7.5
+    NearbySpy 1.7.6
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -1972,9 +1972,6 @@ function PeerChannelName()
     return "nspy" .. PeerB36(PeerDayKey()) .. PeerFactionSuffix()
 end
 
--- Прежнее постоянное имя (до ротации). В нём ещё сидят клиенты со старыми
--- сборками, поэтому его СЛУШАЕМ (вход только на приём), но не используем для
--- отправки.
 -- PeerLeaveOldChannels() — выйти из ПРЕЖНИХ каналов обмена: старого nearbyspya и
 -- всех суточных nspy<base36-дата><фракция>, кроме сегодняшнего.
 -- Зачем: канал на сутки пересоздаётся, а покинуть вчерашний некому — аддон
@@ -2017,6 +2014,8 @@ function PeerLeaveOldChannels()
     return left
 end
 
+-- Прежнее постоянное имя (до ротации). В него больше НЕ входим и не слушаем
+-- (канал мёртвый), но имя нужно, чтобы выйти из него, если персонаж там остался.
 function PeerChannelLegacy()
     return PEER_CHANNEL_BASE .. PeerFactionSuffix()
 end
@@ -8199,7 +8198,7 @@ local function ScheduleTick()
         -- Journal heartbeat, once a minute: playtime and zone time are
         -- accumulated live so a killed client does not lose the session
         -- (the next login closes it at the last beat).
-        if PeerDue("nextJournal", 60) and NSP_JOURNAL then
+        if NSP_JOURNAL and PeerDue("nextJournal", 60) then
             local okJ, errJ = pcall(NSP_JOURNAL.Beat, db, PlayerZone(), PlayerZoneId())
             if not okJ then DbgErr("journalBeat", errJ) end
         end
