@@ -16,10 +16,12 @@
         server answers only a hardware click (hardware gate in C++, programmatic
         who is dead), so the addon types the query into the box and the user
         clicks the search button;
-      - /who via chat (/nspy whochat) — MEASURED DEAD: the chat-typed query is
-        blocked by the client (ADDON_ACTION_BLOCKED on SendWho) even with the who
-        window closed, so the key stays "the user clicks the magnifier". The
-        probe is kept for re-measuring after a client build change.
+      - /who automation: REMOVED. The client blocks programmatic /who and the
+        FrameXML helpers an addon used to poke (SendWho, ChatEdit_*,
+        StaticPopup_Hide, LFGParentFrame tabs) — it disables the addon and
+        shows "Interface action failed because of an AddOn". What is left is
+        assisted mode: the addon types the query into the search box, the
+        player clicks the magnifier.
     Commands: /nearbyspy (or /nspy) — window with the list; suggest/who/
               whoclass/whorace — assisted /who (you click the search button),
               who speed — surface layer: level bands of 10 from the top, a band
@@ -61,7 +63,6 @@ local newThisSession = 0
 local whoScan = nil           -- active layered scan {zone, sent, results, added, current, suggest}
 local whoQueue = {}           -- queue of ranges {lo, hi}
 local SaveScanState           -- forward: the scan queue is mirrored into SV (defined below)
-local whoTest = nil           -- active /nspy whotest probe (defined with the probe)
 local WHO_TEST_BOX_TEXT = nil -- what the search box actually contained at click time
 local WHO_TEST_REOPEN_LOG = nil -- what the forced reopen did (hid/showed counts)
 
@@ -3416,6 +3417,22 @@ end
 -- метки времени — цифра неизвестно чья и неизвестно за какой период. Свои
 -- вызовы идут в blocked (+ blockedAt со временем), чужие — в blockedOther с
 -- именем аддона, чтобы их не путали с нашими. global: в чанке 193 локала из 200.
+-- Скрыть диалог «Interface action failed because of an AddOn», НЕ вызывая
+-- функций Blizzard-интерфейса. StaticPopup_Hide — обычная функция FrameXML,
+-- аддону она недоступна так же, как who-система: вызов из аддона сам попадает
+-- под гейт (в живом SV это видно как blocked["UNKNOWN()"]), то есть «гаситель»
+-- попапа работал ровно наоборот — добавлял новую блокировку к той, из-за
+-- которой попап и появился. Гасим по объекту фрейма: Hide() — обычный метод.
+function NspHideBlockPopup()
+    for i = 1, 4 do
+        local f = _G["StaticPopup" .. i]
+        if f and f.Hide and f.which
+            and (f.which == "ADDON_ACTION_BLOCKED" or f.which == "ADDON_ACTION_FORBIDDEN") then
+            pcall(f.Hide, f)
+        end
+    end
+end
+
 function NspNoteBlock(db, addon, func, nowT, event)
     if type(db) ~= "table" or type(db.debug) ~= "table" then return false end
     local ours = type(addon) == "string" and addon:find("NearbySpy", 1, true) ~= nil
@@ -6708,15 +6725,11 @@ function NspPruneDebug(db)
         lastErrorMsg = true, printRing = true, msgLog = true,
         -- /who: scan, throttle, gate probe
         whoResults = true, whoAdded = true, whoSoft = true, whoSample = true,
-        whoSampleNoRace = true, whoThrottled = true, whoTest = true,
-        -- /who текстом в чате: серия пробы, её вердикт и кольцо строк
-        whoChat = true, whoChatLog = true, whoChatVerdict = true,
-        -- /who по клику в мире (hardware-событие): серия и вердикт
-        whoHw = true, whoHwVerdict = true,
-        -- показывать ли окно поиска при маршруте hw ("off"/"on"/"failed")
-        whoToUi = true,
-        -- сколько раз перехвачен показ окна поиска и когда последний раз
-        whoShown = true, whoShownAt = true,
+        whoSampleNoRace = true, whoThrottled = true,
+        -- Диагностика маршрутов /who снята целиком (13.12.2026): клиент
+        -- блокирует программный /who и функции FrameXML, ключи whoChat,
+        -- whoChatLog, whoTest, whoHw, whoHwVerdict, whoToUi, whoShown,
+        -- whoShownAt убраны из кода.
         -- какие hardware-события доходят до аддона (left/right/wheel_up/…)
         hwTrig = true,
         -- замеры перерисовки окна: сколько стоит одно обновление и его части
@@ -7062,422 +7075,18 @@ local function MaxLevel()
     return LEVEL_CAP[game] or 60
 end
 
-local whoShownByMe = {}    -- frames we showed to send /who
-local whoHiddenPanels = {} -- foreign LFG panels hidden by us (HideWhoFrame will restore them)
-
+-- Окно /who аддон НЕ открывает и не гасит (13.12.2026).
+-- Раньше здесь были Show/Hide по цепочке WhoFrame → LFGWhoListFrame →
+-- LFGParentFrame и вызов Blizzard-функции LFGParentFrameTab3_OnClick. Клиент
+-- считает это действием «только для интерфейса» и блокирует аддон, показывая
+-- попап «Interface action failed because of an AddOn». Assisted-режим окно не
+-- требует: текст кладём в строку поиска, кнопку нажимает игрок.
 local function EnsureWhoVisible()
-    -- whoever is open — remember; HideWhoFrame removes only what we showed.
-    -- WhoFrame does not exist in this client (08.10 test: empty tree) —
-    -- take the real parent of the WhoFrameEditBox input
-    pcall(function()
-        local f = WhoFrame or (WhoFrameEditBox and WhoFrameEditBox:GetParent())
-        while f and f.Show do
-            if not f:IsShown() then
-                f:Show()
-                whoShownByMe[f] = true
-            end
-            f = f:GetParent()
-        end
-    end)
-    -- 08.10: user complaint — opening shows the "dungeon finder" tab instead of
-    -- players. Switch the tab: click LFGParentFrame tabs until the named foreign
-    -- panels (Listing/Browse) go dark — that's the who tab; then mute leftovers
-    -- and bring the who panel back if the tab removed it.
-    pcall(function()
-        -- Switching to the who tab via the client's GLOBAL function (08.10, exact
-        -- build 1.60.1.70205 analyzed from sources):
-        --   tabs: 1=Listing, 2=Browse, 3=Who;
-        --   window OnShow itself restores the previous/first tab (hence "first of three");
-        --   clicking the tabs themselves fails — the Templates.lua mixin calls local
-        --   LFGParentFrame_SetActiveTab, unreachable from another file → nil;
-        --   LFGParentFrameTab3_OnClick() — the official path: SetTab(3) + show
-        --   LFGWhoListFrame + hide Listing/Browse + tab highlight.
-        if type(LFGParentFrameTab3_OnClick) == "function" then
-            LFGParentFrameTab3_OnClick()
-        end
-    end)
-    pcall(function()
-        -- fallback in case the global function is missing: mute foreign panels
-        -- and guarantee the who panel is shown
-        for _, pn in ipairs({ "LFGListingFrame", "LFGBrowseFrame" }) do
-            local p = _G[pn]
-            if p and p.Hide and p:IsShown() then
-                p:Hide()
-                whoHiddenPanels[p] = true
-            end
-        end
-        local who = LFGWhoListFrame or (WhoFrameEditBox and WhoFrameEditBox:GetParent())
-        if who and who.Show and not who:IsShown() then
-            who:Show()
-            whoShownByMe[who] = true
-        end
-    end)
+    return false
 end
 
-local function HideWhoFrame()
-    D("who window: HideWhoFrame called")
-    pcall(function()
-        for f in pairs(whoShownByMe) do
-            if f.Hide then f:Hide() end
-        end
-    end)
-    whoShownByMe = {}
-    pcall(function()
-        for f in pairs(whoHiddenPanels) do
-            if f.Show then f:Show() end
-        end
-    end)
-    whoHiddenPanels = {}
-    if WhoFrame and WhoFrame:IsShown() then WhoFrame:Hide() end
-    -- ⚠️ SetWhoToUi(false) этот клиент ИГНОРИРУЕТ (замер 07.12.2026: whoToUi="off",
-    -- а окно всё равно открывается), и показывает он не WhoFrame, а окно поиска
-    -- внутри LFG-родителя. Поэтому гасим всю известную цепочку по именам.
-    for _, name in ipairs({ "WhoFrame", "LFGWhoListFrame", "LFGParentFrame" }) do
-        local f = _G[name]
-        if f and f.Hide and f.IsShown then
-            local ok, shown = pcall(f.IsShown, f)
-            if ok and shown then pcall(f.Hide, f) end
-        end
-    end
-end
-
--- ============ /nspy whotest — is programmatic /who still possible? ============
--- The client blocks programmatic who since build 70291: SendWho is gated to a
--- hardware click, and the click path stopped producing replies. Builds change,
--- so this probe measures the CURRENT build instead of trusting the note. It is
--- diagnostic only and never runs on its own.
---
--- Three paths, deliberately without SetFocus: focusing an EditBox
--- programmatically has crashed this client (CSimpleEditBox code=11).
--- The query is configurable: /nspy whotest 10-15, /nspy whotest gap 120 5 10-15
--- three paths; with a range given all three use it, so the paths are compared
--- on the same query
-local WHO_TEST_DEFAULT_RANGES = { "1-10", "11-20", "21-30" }
-local function WhoTestStepsFor(range, reopen)
-    if range then
-        return {
-            { key = "button",  query = range, reopen = reopen },
-            { key = "handler", query = range },
-            { key = "api",     query = range },
-        }
-    end
-    return {
-        { key = "button",  query = WHO_TEST_DEFAULT_RANGES[1], reopen = reopen },  -- Click("LeftButton") on the magnifier
-        { key = "handler", query = WHO_TEST_DEFAULT_RANGES[2] },  -- the button's own OnClick script
-        { key = "api",     query = WHO_TEST_DEFAULT_RANGES[3] },  -- C_FriendList.SendWho
-    }
-end
-local WHO_TEST_WAIT = 15   -- seconds to wait for a reply before the next step
-
-local function WhoTestSay(line)
-    P("whotest: " .. line)
-    R("whotest: " .. line)   -- also into the SV ring: readable after logout
-end
-
-local WhoTestFinish, FinishWhoTestCleanup   -- forward: used before their definitions
-
--- Force the who window through a real Hide→Show cycle and report what moved.
--- Needed because the client only accepts a programmatic search right after the
--- window has actually been shown: measured 06.11.2026, the first click after a
--- show goes through and every next one is refused, while the box still takes
--- the text (so it looks like "typed but the search never ran").
-local function WhoTestForceReopen()
-    local hid, shown, chainLen = 0, 0, 0
-    pcall(function()
-        local f = WhoFrame or (WhoFrameEditBox and WhoFrameEditBox:GetParent())
-        local chain = {}
-        while f and f.Hide do
-            chain[#chain + 1] = f
-            f = f:GetParent()
-        end
-        chainLen = #chain
-        for i = 1, #chain do
-            if chain[i]:IsShown() then
-                chain[i]:Hide()
-                hid = hid + 1
-            end
-        end
-        for i = #chain, 1, -1 do
-            local fr = chain[i]
-            if fr.Show and not fr:IsShown() then
-                fr:Show()
-                shown = shown + 1
-            end
-        end
-    end)
-    return hid, shown, chainLen
-end
-
-local function WhoTestSend(step)
-    local q = step.query
-    if step.key == "button" then
-        local btn = LFGWhoListFrame and LFGWhoListFrame.WhoSearch
-        if not (btn and btn.Click) then return false, "WhoSearch button not found" end
-        pcall(function()
--- ⚠️ C_FriendList.SetWhoToUi — защищённая функция who-системы:
-            -- клиент блокирует аддон за такое действие. Не вызываем.
-            -- Окно /who открывает сам игрок — это и есть assisted-режим.
-        end)
-        WHO_TEST_BOX_TEXT = nil
-        WHO_TEST_REOPEN_LOG = nil
-        if step.reopen then
-            local hid, shown, chain = WhoTestForceReopen()
-            WHO_TEST_REOPEN_LOG = ("reopen: %d frame(s) in chain, hid %d, showed %d")
-                :format(chain or 0, hid or 0, shown or 0)
-        end
-        pcall(function() if WhoFrameEditBox then WhoFrameEditBox:SetText(q) end end)
-        -- read the box back: if SetText silently fails, the click searches the
-        -- PREVIOUS text and every "reply" is the old result shown again
-        pcall(function()
-            if WhoFrameEditBox and WhoFrameEditBox.GetText then
-                WHO_TEST_BOX_TEXT = WhoFrameEditBox:GetText()
-            end
-        end)
-        local ok, err = pcall(btn.Click, btn, "LeftButton")
-        if not ok then return false, "Click raised: " .. tostring(err) end
-        return true
-    elseif step.key == "handler" then
-        local btn = LFGWhoListFrame and LFGWhoListFrame.WhoSearch
-        local h = btn and btn.GetScript and btn:GetScript("OnClick")
-        if type(h) ~= "function" then return false, "the button has no OnClick script" end
-        pcall(function() if WhoFrameEditBox then WhoFrameEditBox:SetText(q) end end)
-        local ok, err = pcall(h, btn, "LeftButton")
-        if not ok then return false, "OnClick raised: " .. tostring(err) end
-        return true
-    elseif step.key == "api" then
-        if not (C_FriendList and C_FriendList.SendWho) then return false, "C_FriendList.SendWho is absent" end
-        local ok, err = pcall(C_FriendList.SendWho, q)
-        if not ok then return false, "SendWho raised: " .. tostring(err) end
-        return true
-    end
-    return false, "unknown path"
-end
-
-function WhoTestFinish()
-    local t = whoTest
-    whoTest = nil
-    if not t then return end
-    local hits = 0
-    for _, r in ipairs(t.log or {}) do
-        if r.reply then hits = hits + 1 end
-    end
-    WhoTestSay(("done — %d of %d path(s) got a reply"):format(hits, #(t.log or {})))
-    if hits == 0 then
-        WhoTestSay("verdict: programmatic who is dead on this build; keep the assisted mode")
-    else
-        WhoTestSay("verdict: programmatic who WORKS on this build — an automatic scan is possible again")
-    end
-    local db = GetDB()
-    db.debug.whoTest = t.log
-    FinishWhoTestCleanup()
-end
-
--- separate so the cleanup is visible and cannot be skipped by an early return
-function FinishWhoTestCleanup()
-    pcall(function()
-        if WhoFrameEditBox then WhoFrameEditBox:SetText("") end
-    end)
-    pcall(HideWhoFrame)
-end
-
-local function WhoTestNext()
-    local t = whoTest
-    if not t then return end
-    -- close out the step we were waiting on
-    local prev = t.log[#t.log]
-    if prev and prev.reply == nil then
-        prev.reply = (t.replies > t.repliesBefore)
-        prev.num = t.lastNum
-        prev.sig = t.lastSig
-        prev.box = prev.box or t.boxAtSend
-        if prev.reply then
-            -- identical player sets for two different queries = the client
-            -- redrew a cached list; such a "reply" proves nothing
-            local cached = false
-            if prev.sig and prev.sig ~= "" then
-                for i = #t.log - 1, 1, -1 do
-                    local earlier = t.log[i]
-                    if earlier.sig == prev.sig then cached = true break end
-                end
-            end
-            prev.cached = cached
-            WhoTestSay(("[%s] %s → REPLY %d rows%s"):format(
-                prev.key, prev.query, prev.num or 0,
-                cached and " (SAME players as an earlier step — cached redraw, not a real reply)" or ""))
-        else
-            WhoTestSay(("[%s] %s → no reply"):format(prev.key, prev.query))
-        end
-        -- the read-back only exists on the button path (that is where SetText
-        -- matters): an empty or different box means the click searched old text
-        if prev.key == "button" and tostring(prev.box or "") ~= prev.query then
-            local shown = tostring(prev.box or "")
-            if shown == "" then shown = "<empty>" end
-            WhoTestSay(("[%s] WARNING: box contained \"%s\" but the query was \"%s\" — SetText did not land")
-                :format(prev.key, shown, prev.query))
-        end
-        t.lastSig = nil
-    end
-    t.step = t.step + 1
-    local step = t.steps[t.step]
-    if not step then WhoTestFinish() return end
-    t.repliesBefore = t.replies
-    local entry = { key = step.key, query = step.query, reply = nil }
-    t.log[#t.log + 1] = entry
-    WHO_TEST_BOX_TEXT = nil
-    EnsureWhoVisible()
-    local ok, why = WhoTestSend(step)
-    local wait = t.wait or WHO_TEST_WAIT
-    if not ok then
-        entry.reply = false
-        WhoTestSay(("[%s] %s → send failed: %s"):format(step.key, step.query, tostring(why)))
-        -- keep going: a missing path says nothing about the others
-        t.boxAtSend = WHO_TEST_BOX_TEXT
-        t.log[#t.log].box = WHO_TEST_BOX_TEXT
-    else
-        t.boxAtSend = WHO_TEST_BOX_TEXT
-        t.log[#t.log].box = WHO_TEST_BOX_TEXT
-        WhoTestSay(("sent [%s] \"%s\" (box: \"%s\"%s), waiting %ds")
-            :format(step.key, step.query, tostring(WHO_TEST_BOX_TEXT or "?"),
-                WHO_TEST_REOPEN_LOG and ("; " .. WHO_TEST_REOPEN_LOG) or "", wait))
-    end
-    C_Timer.After(wait, function() WhoTestNext() end)
-end
-
-local WHO_TEST_GAP_QUERIES = { "1-10", "11-20", "21-30", "31-40", "41-50", "51-60" }
-
--- Distinct queries for a cooldown run. Repeating one query is useless here:
--- an unchanged search box may just redraw the cached list, and then a "reply"
--- proves nothing about the gate. With a range given, split it into different
--- sub-windows; without one, cycle the six decades.
-local function WhoTestDistinctQueries(range, count)
-    local out = {}
-    local lo, hi = (range or ""):match("^(%d+)%-(%d+)$")
-    lo, hi = tonumber(lo), tonumber(hi)
-    if lo and hi and hi > lo then
-        local span = hi - lo + 1
-        if count >= span then
-            -- more steps than levels: fall back to a single level each, then
-            -- wrap around with a shifted window so no two are identical
-            for i = 1, count do
-                local lvl = lo + ((i - 1) % span)
-                out[i] = ("%d-%d"):format(lvl, math.min(lvl + 1, hi))
-            end
-        else
-            -- even slices of the window, each non-empty and distinct
-            local size = math.max(1, math.floor(span / count))
-            for i = 1, count do
-                local a = lo + (i - 1) * size
-                local b = (i == count) and hi or math.min(a + size - 1, hi)
-                out[i] = ("%d-%d"):format(a, b)
-            end
-        end
-    else
-        for i = 1, count do
-            out[i] = WHO_TEST_GAP_QUERIES[(i - 1) % #WHO_TEST_GAP_QUERIES + 1]
-        end
-    end
-    -- guard: if the slicing produced repeats, shift the tail (cannot happen
-    -- with the math above, but a silent duplicate would poison the measurement)
-    for i = 2, #out do
-        if out[i] == out[i - 1] then
-            local lvl = lo and (lo + ((i - 1) % math.max(1, (hi or lo) - lo + 1))) or nil
-            if lvl then out[i] = ("%d-%d"):format(lvl, math.min(lvl + 1, hi)) end
-        end
-    end
-    return out
-end
-local WHO_TEST_GAP_MAX = 6        -- queries in a cooldown run
-local WHO_TEST_GAP_MAXWAIT = 600  -- s: cap on the gap, so the probe cannot hang
-local WHO_TEST_GAP_DEFAULT = 120  -- s: gap when only a range/count is given
-
--- arg grammar (all parts optional):
---   [gap] [<seconds>] [<count>] [<lo>-<hi>]
---   ""                 → three paths, default ranges
---   "10-15"            → three paths, each with 10-15
---   "gap 120 5 10-15"  → five button clicks, 120 s apart, all 10-15
-local function ParseWhoTestArg(arg)
-    local res, gapMode = {}, false
-    local words = {}
-    for w in tostring(arg or ""):gmatch("%S+") do words[#words + 1] = w end
-    local i = 1
-    while i <= #words do
-        local w = words[i]
-        local lo, hi = w:match("^(%d+)%-(%d+)$")
-        if w == "reopen" then
-            res.reopen = true
-        elseif w == "gap" then
-            gapMode = true
-            local n = tonumber(words[i + 1])
-            if n then res.gap = n i = i + 1 end
-        elseif lo then
-            lo, hi = tonumber(lo), tonumber(hi)
-            if lo and hi and lo >= 1 and hi <= 80 and hi > lo then
-                res.range = ("%d-%d"):format(lo, hi)
-            end
-        else
-            local n = tonumber(w)
-            if n then
-                if res.gap then res.count = n else res.gap = n end
-            end
-        end
-        i = i + 1
-    end
-    res.gapMode = gapMode
-    return res
-end
-
-local function StartWhoTest(arg)
-    if whoTest then
-        whoTest = nil
-        FinishWhoTestCleanup()
-        P("whotest: cancelled")
-        return
-    end
-    if whoScan then
-        P("whotest: stop the running scan first (/nspy who)")
-        return
-    end
-    local btn = LFGWhoListFrame and LFGWhoListFrame.WhoSearch
-    P(("whotest: build check — button=%s, OnClick=%s, SendWho=%s")
-        :format(tostring(btn ~= nil and btn.Click ~= nil),
-            tostring(btn ~= nil and btn.GetScript ~= nil and type(btn:GetScript("OnClick")) == "function"),
-            tostring(C_FriendList ~= nil and C_FriendList.SendWho ~= nil)))
-
-    -- "gap <seconds> [count] [range]": repeated BUTTON clicks with a fixed
-    -- pause, to find out whether the block is a cooldown that expires
-    -- (measured 06.11.2026: a click worked again 141 s after a blocked one).
-    local a = ParseWhoTestArg(arg)
-    if a.gapMode then
-        local gap = math.min(math.max(a.gap or WHO_TEST_GAP_DEFAULT, 10), WHO_TEST_GAP_MAXWAIT)
-        local count = math.min(math.max(a.count or 5, 2), WHO_TEST_GAP_MAX)
-        local queries = WhoTestDistinctQueries(a.range, count)
-        local steps = {}
-        for i = 1, count do
-            steps[i] = { key = "button", query = queries[i], reopen = a.reopen }
-        end
-        P(("whotest: cooldown run — %d button clicks, %ds apart, reopen=%s (total ~%d min)")
-            :format(count, gap, tostring(a.reopen and true or false), math.floor(count * gap / 60 + 0.5)))
-        P(("whotest: distinct queries — %s"):format(table.concat(queries, ", ")))
-        whoTest = { step = 0, replies = 0, repliesBefore = 0, lastNum = nil, log = {},
-                    steps = steps, wait = gap }
-    else
-        local steps = WhoTestStepsFor(a.range, a.reopen)
-        if a.range then
-            P(("whotest: three paths on the same query \"%s\""):format(a.range))
-        end
-        whoTest = { step = 0, replies = 0, repliesBefore = 0, lastNum = nil, log = {},
-                    steps = steps }
-    end
-    WhoTestNext()
-end
-
--- The /who zone filter token depends on the client locale:
--- enUS — z-"Zone", ruRU — з-"Зона" (Cyrillic!). With a Latin z on an RU client
--- the server silently drops the query — that's exactly why zone scans failed.
--- /who filter tokens are LOCALIZED in every locale: RU — з-/к-/р-,
--- EN — z-/c-/r-, zhCN — its own characters. The client keeps them in the
--- WHO_TAG_ZONE / WHO_TAG_CLASS / WHO_TAG_RACE globals (GlobalStrings) — read
--- from there, covers any language. Fallback — per-locale table.
+-- Префиксы фильтров /who по локалям: клиент отдаёт их глобалами, а если
+-- глобал пуст, остаётся проверенный запас (07.12.2026 — «з-/к-/р-» на RU).
 local WHO_TOKEN_FALLBACK = {
     ruRU = { zone = "з-", class = "к-", race = "р-" },
     enUS = { zone = "z-", class = "c-", race = "r-" },
@@ -7704,584 +7313,11 @@ local function FinishZoneScan(reason)
     pcall(function()
         if WhoFrameEditBox then WhoFrameEditBox:SetText("") end
     end)
-    HideWhoFrame()
     D(("/who %s: scan done%s — queries %d, found %d, new %d, splits %d, race splits %d%s"):format(
         s.zone, reason and (" (" .. reason .. ")") or "", s.sent, s.results, s.added,
         s.splits or 0, s.raceSplits or 0,
         (s.deadFilter and s.deadFilter > 0)
             and ("; level filter ignored on " .. s.deadFilter .. " slice(s)") or ""))
-end
-
--- ============ /who через ЧАТ: команду набирает сам аддон ============
--- Программная отправка /who (кнопка лупы, её OnClick, C_FriendList.SendWho)
--- заперта клиентским гейтом с билда 70291. Четвёртый маршрут: положить текст
--- "/who <фильтр>" в строку чата и отправить его как обычную команду —
--- ChatFrame_OpenChat + ChatEdit_SendText. SetFocus не трогаем: он ронял этот
--- клиент (CSimpleEditBox code=11).
---
--- Два потребителя: проба /nspy whochat (серия разных запросов, вердикт по
--- серии) и сам скан с маршрутом route="chat" (/nspy who chat). Всё измеренное
--- пишется в SV (db.debug.whoChat, db.debug.whoChatLog) — чат-лога в клиенте
--- нет, поэтому читать результат надо после /reload, а не перепечатывать из чата.
-local WHOC = {}
-
-WHOC.GAP = 22          -- интервал между запросами, с
-WHOC.JITTER = 8        -- разброс, с: ровный метроном — бот-паттерн
-WHOC.TIMEOUT = 20      -- сколько ждём ответа, прежде чем считать шаг пустым
-WHOC.RETRY = 2         -- повторов на один запрос в скане
--- без аргумента: по одному уровню, разброс по всей шкале (разные запросы
--- обязательны — повтор одного и того же может вернуть перерисованный кэш)
-WHOC.DEFAULT = { "1-1", "5-5", "10-10", "20-20", "30-30", "40-40", "50-50", "60-60" }
-
-function WHOC.Say(line)
-    P("whochat: " .. line)
-    local db = GetDB()
-    db.debug.whoChatLog = db.debug.whoChatLog or {}
-    local log = db.debug.whoChatLog
-    log[#log + 1] = line
-    while #log > 80 do table.remove(log, 1) end
-end
-
-function WHOC.Box()
-    local eb = _G.ChatFrame1EditBox
-    if not eb and type(ChatFrame1) == "table" and ChatFrame1.editBox then eb = ChatFrame1.editBox end
-    return eb
-end
-
--- Состояние окна /who: гейт клиента принимает отправку только СРАЗУ ПОСЛЕ
--- показа окна, поэтому шаг обязан его записывать — иначе «ответа нет» не отличить
--- от «окно было открыто, и отправку заперли».
-function WHOC.WinShown()
-    local f = _G.WhoFrame or (_G.WhoFrameEditBox and WhoFrameEditBox.GetParent and WhoFrameEditBox:GetParent())
-    if not f then return "none" end
-    local ok, shown = pcall(function() return f:IsShown() end)
-    if not ok then return "?" end
-    return shown and "open" or "closed"
-end
-
-function WHOC.Blocked()
-    local db = GetDB()
-    local blocked = type(db.debug) == "table" and db.debug.blocked
-    return (type(blocked) == "table" and tonumber(blocked["SendWho()"])) or 0
-end
-
--- Отправка одного запроса. onDone(ok, info) зовётся, когда шаг завершён.
---
--- Две фазы, потому что клиент применяет текст в строке чата НЕ мгновенно: живой
--- SV (07.12.2026) показал, что шаг читал текст ПРЕДЫДУЩЕЙ команды ("/nspy whochat"
--- вместо "/who 1-1"), а на следующем шаге — предыдущий запрос. Поэтому текст
--- ставится, читается обратно через кадр и при расхождении ставится снова.
--- Отправка — ChatEdit_SendText: это ТОТ ЖЕ вызов, что делает Enter в строке чата,
--- физическая клавиша не нужна. Если текст так и не лёг — шаг считается неудачей,
--- иначе уйдёт чужая строка, а «ответ» окажется перерисованным старым списком.
-WHOC.PUT_DELAY = 0.25    -- с: сколько ждать применения текста в строке
-WHOC.PUT_TRIES = 3       -- попыток положить текст (SetText → ChatFrame_OpenChat)
-
-function WHOC.Send(query, onDone)
-    onDone = onDone or function() end
-    local eb = WHOC.Box()
-    if not eb then return onDone(false, "нет строки чата (ChatFrame1EditBox)") end
-    if type(ChatEdit_SendText) ~= "function" then
-        return onDone(false, "ChatEdit_SendText отсутствует")
-    end
-    local cmd = "/who " .. query
-    local tries = 0
-
-    local function readBox()
-        if type(eb.GetText) ~= "function" then return nil end
-        local text = nil
-        local okGet = pcall(function() text = eb:GetText() end)
-        if not okGet then return nil end
-        return text
-    end
-
-    local function put(round)
-        local okPut
-        if round == 1 then
-            -- прямой SetText: штатная строка чата после команды ещё «занята»
-            -- предыдущим текстом, а SetText ставит новый сразу
-            okPut = pcall(function() eb:SetText(cmd); if eb.Show then eb:Show() end end)
-        else
-            -- Повтор ставит текст в ту же строку. ChatFrame_OpenChat не зовём:
-            -- это функция интерфейса Blizzard, за неё клиент блокирует аддон.
-            okPut = pcall(function() eb:SetText(cmd); if eb.Show then eb:Show() end end)
-        end
-        return okPut
-    end
-
-    local attempt
-    attempt = function()
-        tries = tries + 1
-        local text = readBox()
-        if text ~= cmd then
-            if tries >= WHOC.PUT_TRIES then
-                return onDone(false, ("в строке \"%s\" вместо \"%s\"")
-                    :format(tostring(text or "<нет>"), cmd))
-            end
-            local okPut = put(tries)
-            if not okPut then return onDone(false, "текст не лёг в строку чата") end
-            return C_Timer.After(WHOC.PUT_DELAY, attempt)
-        end
-        -- второй аргумент false: не копить наши запросы в истории чата
-        local okSend, errSend = pcall(ChatEdit_SendText, eb, false)
-        if not okSend then return onDone(false, "ChatEdit_SendText: " .. tostring(errSend)) end
-        onDone(true, cmd)
-    end
-
-    if not put(1) then return onDone(false, "текст не лёг в строку чата") end
-    C_Timer.After(WHOC.PUT_DELAY, attempt)
-end
-
--- Аргументы пробы: /nspy whochat [диапазон] [запросов] [пауза]
---   /nspy whochat            5 разных уровней, 22 с
---   /nspy whochat 10-15 5 25 диапазон 10-15, 5 запросов, 25 с
-function WHOC.Queries(arg)
-    local range, nums, reopen = nil, {}, false
-    for w in tostring(arg or ""):gmatch("%S+") do
-        local lo, hi = w:match("^(%d+)%-(%d+)$")
-        lo, hi = tonumber(lo), tonumber(hi)
-        if lo and hi and lo >= 1 and hi >= lo and hi <= 100 then
-            range = w
-        elseif w == "reopen" then
-            -- закрывать окно /who перед каждым запросом: команда из чата сама его
-            -- покажет, и отправка попадёт в «первую после показа»
-            reopen = true
-        elseif tonumber(w) then
-            nums[#nums + 1] = tonumber(w)
-        end
-    end
-    local count = math.min(math.max(nums[1] or 5, 2), 8)
-    local gap = math.min(math.max(nums[2] or WHOC.GAP, 5), 120)
-    local queries = {}
-    if range then
-        queries = WhoTestDistinctQueries(range, count)
-    else
-        for i = 1, count do
-            queries[i] = WHOC.DEFAULT[((i - 1) % #WHOC.DEFAULT) + 1]
-        end
-    end
-    return queries, gap, reopen
-end
-
-function WHOC.Start(arg)
-    if WHOC.probe then
-        WHOC.probe = nil
-        WHOC.Say("проба отменена")
-        return
-    end
-    if whoScan then
-        P("whochat: сначала останови скан (/nspy whostop)")
-        return
-    end
-    local queries, gap, reopen = WHOC.Queries(arg)
-    if #queries < 2 then
-        P("whochat: нужно минимум два разных запроса (/nspy whochat 1-6 5 25)")
-        return
-    end
-    WHOC.Say(("%d запрос(ов), пауза %d с, всего ~%d мин"):format(
-        #queries, gap, math.floor((#queries * gap) / 60 + 0.5)))
-    WHOC.Say("запросы: " .. table.concat(queries, ", "))
-    local eb = WHOC.Box()
-    if not eb then
-        WHOC.Say("строки чата нет (ChatFrame1EditBox) — маршрут недоступен")
-        return
-    end
-    if reopen then
-        WHOC.Say("перед каждым запросом окно /who закрывается (reopen)")
-    end
-    WHOC.probe = { i = 0, queries = queries, gap = gap, reopen = reopen,
-        log = {}, replies = 0, repliesBefore = 0 }
-    WHOC.Next()
-end
-
-function WHOC.Finish()
-    local t = WHOC.probe
-    WHOC.probe = nil
-    if not t then return end
-    local hits, sent = 0, 0
-    for _, r in ipairs(t.log) do
-        if r.reply ~= nil then sent = sent + 1 end
-        if r.reply then hits = hits + 1 end
-    end
-    local verdict
-    if sent == 0 then
-        verdict = "ни один запрос не ушёл — маршрут недоступен"
-    elseif hits == 0 then
-        verdict = "МЁРТВ: ответов нет, остаётся assisted-режим"
-    elseif hits == sent then
-        verdict = "РАБОТАЕТ: ответили все — автоскан через чат возможен"
-    else
-        verdict = "НЕСТАБИЛЕН: автоскан не запускать"
-    end
-    WHOC.Say(("итог: ответов %d из %d — %s"):format(hits, sent, verdict))
-    local db = GetDB()
-    db.debug.whoChat = t.log
-    db.debug.whoChatVerdict = { hits = hits, sent = sent, at = time(), text = verdict }
-    pcall(function()
-        local eb = WHOC.Box()
-        if eb then eb:Hide() end
-    end)
-end
-
--- один шаг серии: закрыть предыдущий шаг, отправить следующий
-function WHOC.Next()
-    local t = WHOC.probe
-    if not t then return end
-    local prev = t.log[#t.log]
-    if prev and prev.reply == nil and not prev.pending then
-        prev.num = t.lastNum
-        prev.sig = t.lastSig
-        prev.reply = (t.replies > prev.repliesBefore)
-        prev.blocked = WHOC.Blocked() - (prev.blockedBefore or 0)
-        prev.soft = (GetDB().debug.whoSoft or 0) - (prev.softBefore or 0)
-        prev.winAfter = WHOC.WinShown()
-        if prev.reply then
-            local cached = false
-            if prev.sig and prev.sig ~= "" then
-                for i = #t.log - 1, 1, -1 do
-                    if t.log[i].sig == prev.sig then cached = true break end
-                end
-            end
-            prev.cached = cached
-            local extra = ""
-            if cached then
-                extra = extra .. ", набор имён как у прошлого шага — перерисован кэш"
-            end
-            if (prev.blocked or 0) > 0 then
-                extra = extra .. (", блокировок клиента " .. prev.blocked)
-            end
-            WHOC.Say(("[%d/%d] /who %s → ОТВЕТ %d строк%s"):format(
-                prev.idx, #t.queries, prev.query, prev.num or 0, extra))
-        else
-            WHOC.Say(("[%d/%d] /who %s → ответа нет (блокировок %d, троттлинг %d)"):format(
-                prev.idx, #t.queries, prev.query, prev.blocked or 0, prev.soft or 0))
-        end
-    end
-    t.i = t.i + 1
-    local query = t.queries[t.i]
-    if not query then return WHOC.Finish() end
-    t.repliesBefore = t.replies
-    t.lastSig, t.lastNum = nil, nil
-    local entry = { idx = t.i, query = query, reply = nil, pending = true,
-        repliesBefore = t.replies, blockedBefore = WHOC.Blocked(),
-        softBefore = GetDB().debug.whoSoft or 0, at = time() }
-    if t.reopen then
-        local hid, shown = WhoTestForceReopen()
-        entry.reopen = ("hid %d, showed %d"):format(hid or 0, shown or 0)
-    end
-    entry.win = WHOC.WinShown()
-    t.log[#t.log + 1] = entry
-    WHOC.Send(query, function(ok, info)
-        if WHOC.probe ~= t then return end   -- серию отменили, пока слали
-        entry.pending = nil
-        entry.box = info
-        if ok then
-            WHOC.Say(("[%d/%d] набрал в чате \"/who %s\" (окно %s%s), жду %d с"):format(
-                t.i, #t.queries, query, tostring(entry.win or "?"),
-                entry.reopen and ("; " .. entry.reopen) or "", t.gap))
-        else
-            -- шаг не ушёл: ответа на него уже не будет
-            entry.reply = false
-            WHOC.Say(("[%d/%d] /who %s → отправить не смог: %s"):format(
-                t.i, #t.queries, query, tostring(info)))
-        end
-        C_Timer.After(t.gap, function() WHOC.Next() end)
-    end)
-end
-
--- ============ /who по клику в мире (настоящее hardware-событие) ============
--- Гейт требует НАСТОЯЩЕГО ввода, но не обязательно по лупе: клик по миру — уже
--- проверенное hardware-событие (по нему уходит peer-канал: db.debug.peerDrain.world
--- ~40 тыс. кликов при 0 отказов гейта). Если SendWho звать прямо из этого
--- обработчика, шанс, что гейт его пропустит, есть — и тогда скан идёт без окна и
--- без прицеливания в маленькую кнопку: игрок просто играет, каждый клик
--- отправляет один запрос.
---
--- Три маршрута, каждый проверяется СВОЕЙ серией (не в одном шаге):
---   api    — C_FriendList.SendWho(q)
---   parse  — "/who q" в строку чата + ChatEdit_ParseText(box, 1) (второй вход в
---            ту же команду, отличный от ChatEdit_SendText)
---   button — Click() по лупе (окно открывает EnsureWhoVisible)
-WHOC.HW_TIMEOUT = 6     -- с: ждём ответ, прежде чем считать клик неудачным
-WHOC.HW_BURST_DELAY = 2 -- с: шаг внутри пачки (первый запрос уходит сразу в клике)
-WHOC.HW_RETRY = 2       -- повторов (кликов) на один запрос
-
-function WHOC.HWSend(q, route)
-    if route == "parse" then
-        local eb = WHOC.Box()
-        if not eb then return false, "нет строки чата" end
-        local cmd = "/who " .. q
-        local ok = pcall(function() eb:SetText(cmd) end)
-        if not ok then return false, "текст не лёг в строку чата" end
-        if type(ChatEdit_ParseText) ~= "function" then return false, "ChatEdit_ParseText отсутствует" end
-        local okP, errP = pcall(ChatEdit_ParseText, eb, 1)
-        if not okP then return false, "ChatEdit_ParseText: " .. tostring(errP) end
-        return true, cmd
-    elseif route == "button" then
-        local btn = _G.LFGWhoListFrame and LFGWhoListFrame.WhoSearch
-        if not (btn and btn.Click) then return false, "кнопка лупы не найдена" end
-        EnsureWhoVisible()
-        pcall(function()
--- ⚠️ C_FriendList.SetWhoToUi — защищённая функция who-системы:
-            -- клиент блокирует аддон за такое действие. Не вызываем.
-            -- Окно /who открывает сам игрок — это и есть assisted-режим.
-        end)
-        pcall(function() if WhoFrameEditBox then WhoFrameEditBox:SetText(q) end end)
-        local ok, err = pcall(btn.Click, btn, "LeftButton")
-        if not ok then return false, "Click упал: " .. tostring(err) end
-        return true, "/who " .. q
-    end
-    if not (C_FriendList and C_FriendList.SendWho) then return false, "C_FriendList.SendWho отсутствует" end
-    local ok, err = pcall(C_FriendList.SendWho, q)
-    if not ok then return false, "SendWho: " .. tostring(err) end
-    return true, "/who " .. q
-end
-
--- ============ перехват показа окна поиска ============
--- Клиент открывает окно /who сам и SetWhoToUi(false) игнорирует (замер
--- 07.12.2026: whoToUi="off", окно всё равно появляется). Поэтому вешаем OnShow
--- на окно и гасим его ТОЛЬКО внутри короткого окна после нашей отправки
--- (suppressUntil). Вне этого интервала хук ничего не делает — обычный поиск
--- игрока и окно LFG не трогаются.
-WHOC.suppressUntil = 0
-WHOC.WINDOWS = { "WhoFrame", "LFGWhoListFrame", "LFGParentFrame" }
-
--- закрыть окно поиска, ТОЛЬКО если его показал наш запрос; окно, открытое
--- игроком (вне suppressUntil), не трогаем — иначе скан воюет с игроком
-function WHOC.HideIfOurs()
-    if WHOC.winByUs then HideWhoFrame() end
-end
-
-function WHOC.GuardAll()
-    if WHOC.guarded then return end
-    WHOC.guarded = true
-    for _, name in ipairs(WHOC.WINDOWS) do
-        local f = _G[name]
-        if f and f.HookScript then
-            pcall(function()
-                f:HookScript("OnShow", function()
-                    local nowT = time()
-                    -- чьё окно: наше (показано сразу после отправки) или игрока.
-                    -- По этой метке таймерное скрытие решает, можно ли гасить:
-                    -- окно, открытое игроком, скан не трогает.
-                    local ours = nowT <= (WHOC.suppressUntil or 0)
-                    WHOC.winByUs = ours
-                    WHOC.winAt = nowT
-                    if not ours then return end
-                    local db = GetDB()
-                    -- считаем ОДИН перехват на отправку: за один запрос клиент
-                    -- показывает несколько фреймов (WhoFrame + LFG-цепочка)
-                    if WHOC.countedFor ~= WHOC.suppressUntil then
-                        WHOC.countedFor = WHOC.suppressUntil
-                        db.debug.whoShown = (db.debug.whoShown or 0) + 1
-                        db.debug.whoShownAt = time()
-                    end
-                    if f.Hide then pcall(f.Hide, f) end
-                end)
-            end)
-        end
-    end
-end
-
--- ============ скан /who по клику в мире (маршрут "hw") ============
--- Замер 07.12.2026: C_FriendList.SendWho, вызванный из обработчика клика по миру
--- (WorldFrame OnMouseDown — настоящее hardware-событие), НЕ блокируется: серия
--- api дала 4 ответа из 4 с первой попытки, blocked = 0. Поэтому скан больше не
--- требует ни окна /who, ни прицеливания в лупу: каждый клик игрока отправляет
--- один запрос. Интервал выдерживается от кликов (не чаще HW_GAP+джиттер), чтобы
--- не ловить серверный троттл.
-WHOC.HW_GAP = 8          -- с: минимальный интервал между запросами
-WHOC.HW_JITTER = 6
-WHOC.HW_REPLY_WAIT = 20  -- с: сколько ждём ответ, прежде чем просить клик заново
-WHOC.HW_STALL = 45       -- с: столько молчания кликов — и напоминаем в чат
-
-function WHOC.ScanArm(q, query)
-    local s = whoScan
-    if not s then return end
-    s.hwPending = { q = q, query = query }
-    s.hwReadyAt = time() + WHOC.HW_GAP + math.random() * WHOC.HW_JITTER
-    local myStep = s.step or 0
-    C_Timer.After(WHOC.HW_STALL, function()
-        local cur = whoScan
-        if not cur or cur ~= s or (cur.step or 0) ~= myStep then return end
-        if not cur.hwPending then return end
-        P(("who hw: жду клик в мире — готов /who %s"):format(query))
-    end)
-end
-
--- вызывается из обработчика клика по миру
-function WHOC.ScanClick()
-    local s = whoScan
-    if not s or s.route ~= "hw" then return end
-    local p = s.hwPending
-    if not p then return end
-    if time() < (s.hwReadyAt or 0) then return end
-    s.hwPending = nil
-    -- результаты — аддону, а не в окно: SetWhoToUi(false) снимает показ окна
-    -- поиска (иначе аддон закрывал его через 1.5–4.5 с, и оно мигало).
-    -- whoToUi пишем в SV: геттера у этого API нет, поэтому храним, что выставили.
-    -- ⚠️ C_FriendList.SetWhoToUi — защищённая функция who-системы: клиент
-    -- блокирует аддон за такое действие. Флаг не трогаем; окно поиска гасим
-    -- своим перехватом (WHOC.GuardAll ниже).
-    GetDB().debug.whoToUi = "not-set"
-    -- окно, которое клиент сейчас покажет, гасим сразу на входе (OnShow-хук),
-    -- а не через полсекунды: интервал — 3 с от отправки
-    WHOC.GuardAll()
-    WHOC.suppressUntil = time() + 3
-    s.step = (s.step or 0) + 1
-    local myStep = s.step
-    local q = p.q
-    q.answered = nil
-    s.current = q
-    s.sent = (s.sent or 0) + 1
-    local ok, why = WHOC.HWSend(p.query, "api")
-    SaveScanState()
-    if ok then
-        D(("/who hw: sent %s"):format(p.query))
-        -- окно поиска клиент открывает сам и флаг SetWhoToUi не соблюдает: гасим
-        -- его сразу после отправки, чтобы не мигало на весь экран. Данные всё
-        -- равно приходят событием WHO_LIST_UPDATE, окно для сбора не нужно.
-        C_Timer.After(0.4 + math.random() * 0.6, WHOC.HideIfOurs)
-    else
-        P(("who hw: %s отправить не смог: %s"):format(p.query, tostring(why)))
-    end
-    if s.sent % 20 == 0 then
-        P(("who hw: %d запросов, найдено %d, новых %d, осталось %d")
-            :format(s.sent, s.results or 0, s.added or 0, #whoQueue))
-    end
-    C_Timer.After(WHOC.HW_REPLY_WAIT, function()
-        local cur = whoScan
-        if not cur or cur ~= s or (cur.step or 0) ~= myStep then return end
-        if q.answered then return end
-        q.hwTries = (q.hwTries or 0) + 1
-        cur.hwNoReply = (cur.hwNoReply or 0) + 1
-        if q.hwTries > WHOC.RETRY then
-            cur.hwDead = (cur.hwDead or 0) + 1
-            P(("who hw: на %s нет ответа после %d кликов — скан остановлен")
-                :format(p.query, q.hwTries))
-            FinishZoneScan("stopped: no replies to world-click /who")
-        else
-            cur.hwPending = { q = q, query = p.query }
-            cur.hwReadyAt = 0
-            P(("who hw: /who %s без ответа — щёлкни в мире ещё раз"):format(p.query))
-        end
-    end)
-end
-
-function WHOC.HWStart(arg)
-    if WHOC.hw then
-        WHOC.hw = nil
-        WHOC.Say("проба по клику отменена")
-        return
-    end
-    if whoScan then
-        P("whohw: сначала останови скан (/nspy whostop)")
-        return
-    end
-    if WHOC.probe then
-        P("whohw: сначала останови серию в чате (/nspy whochat)")
-        return
-    end
-    local text = tostring(arg or "")
-    -- "burst N": сколько запросов пробовать за ОДИН клик: 1 — только сразу в
-    -- клике; >1 — проверяем, проходит ли и тик через HW_BURST_DELAY после него
-    local burst = tonumber(text:match("burst%s*(%d+)")) or 1
-    local route = "api"
-    if text:find("parse", 1, true) then route = "parse"
-    elseif text:find("button", 1, true) then route = "button" end
-    local queries = WHOC.Queries(text)
-    if #queries < 2 then
-        P("whohw: нужно минимум два разных запроса (/nspy whohw 1-6 5 api)")
-        return
-    end
-    WHOC.Say(("%d запрос(ов) по клику в мире, маршрут %s, пачка %d"):format(#queries, route, burst))
-    WHOC.Say(("щелкни ЛКМ в мире — уйдёт первый запрос, ответ жду %d с"):format(WHOC.HW_TIMEOUT))
-    WHOC.hw = { i = 0, queries = queries, route = route, log = {}, replies = 0,
-        tries = 0, busy = false, burst = burst, awaiting = {} }
-end
-
-function WHOC.HWFinish()
-    local t = WHOC.hw
-    WHOC.hw = nil
-    if not t then return end
-    local hits, total = 0, #t.log
-    local byPos, posTotal = {}, {}
-    for _, r in ipairs(t.log) do
-        local pos = r.burst or 1
-        posTotal[pos] = (posTotal[pos] or 0) + 1
-        if r.reply then
-            hits = hits + 1
-            byPos[pos] = (byPos[pos] or 0) + 1
-        end
-    end
-    local verdict
-    if total == 0 then
-        verdict = "ни одного клика не поймано"
-    elseif hits == 0 then
-        verdict = "МЁРТВ: клик в мире не открывает /who (маршрут " .. t.route .. ")"
-    elseif hits == total then
-        verdict = "РАБОТАЕТ: каждый клик даёт ответ (маршрут " .. t.route .. ")"
-    else
-        verdict = ("ЧАСТИЧНО: ответили %d из %d"):format(hits, total)
-    end
-    if (t.burst or 1) > 1 then
-        local parts = {}
-        for pos = 1, t.burst do
-            parts[#parts + 1] = ("%d-й: %d/%d"):format(pos, byPos[pos] or 0, posTotal[pos] or 0)
-        end
-        verdict = verdict .. "; по позициям в пачке — " .. table.concat(parts, ", ")
-    end
-    WHOC.Say(("итог: ответов %d из %d — %s"):format(hits, total, verdict))
-    local db = GetDB()
-    db.debug.whoHw = t.log
-    db.debug.whoHwVerdict = { hits = hits, sent = total, route = t.route,
-        burst = t.burst or 1, byPos = byPos, posTotal = posTotal, at = time(), text = verdict }
-end
-
--- вызывается из обработчика клика по миру (WorldFrame OnMouseDown).
--- Пачка: первый запрос уходит СИНХРОННО в обработчике клика (hardware-контекст),
--- остальные — таймером через HW_BURST_DELAY. Это ответ на вопрос «работает ли тик
--- после клика»: если отвечают и 2-й/3-й запрос пачки, кликать надо раз в N
--- запросов, а не на каждый.
-function WHOC.HWClick()
-    local t = WHOC.hw
-    if not t or t.busy then return end
-    if t.i >= #t.queries then return WHOC.HWFinish() end
-    t.busy = true
-    local burst = math.max(1, math.min(t.burst or 1, 5))
-    local fired = 0
-    local fire
-    fire = function()
-        if WHOC.hw ~= t then return end
-        if fired >= burst or t.i >= #t.queries then
-            t.busy = false
-            WHOC.Say("нажми ЛКМ в мире — следующая пачка")
-            return
-        end
-        fired = fired + 1
-        t.i = t.i + 1
-        local q = t.queries[t.i]
-        local entry = { idx = t.i, query = q, at = time(), burst = fired,
-            blockedBefore = WHOC.Blocked() }
-        t.log[#t.log + 1] = entry
-        local ok, info = WHOC.HWSend(q, t.route)
-        entry.box = info
-        if ok then
-            WHOC.Say(("[%d/%d] клик → /who %s (в пачке %d)"):format(t.i, #t.queries, q, fired))
-            t.awaiting[#t.awaiting + 1] = entry
-        else
-            entry.reply = false
-            WHOC.Say(("[%d/%d] /who %s → отправить не смог: %s"):format(
-                t.i, #t.queries, q, tostring(info)))
-        end
-        if fired < burst and t.i < #t.queries then
-            C_Timer.After(fired * WHOC.HW_BURST_DELAY, fire)
-        else
-            t.busy = false
-            WHOC.Say("нажми ЛКМ в мире — следующая пачка")
-        end
-    end
-    fire()
 end
 
 -- catch the server's anti-bot message ("Интересная операция, связанная с модификацией"):
@@ -8377,9 +7413,6 @@ local function PumpWhoQueue()
         if filter ~= "" then filter = filter .. " " end
         local query = filter .. ("%d-%d"):format(q.lo, q.hi)
         if whoScan.route == "hw" then
-            -- маршрут «клик в мире»: запрос уйдёт со следующим кликом игрока
-            WHOC.ScanArm(q, query)
-            return
         end
         if whoScan.suggest then
             -- assisted mode (70291: programmatic who is dead): the addon types
@@ -8843,7 +7876,6 @@ local function StartZoneScan(zone, manual, mode, suggest, forceNew, route)
     whoScan = { zone = zone, mode = mode, sent = 0, results = 0, added = 0, started = time(),
         suggest = (route ~= "hw") and (suggest or nil) or nil, route = route or nil,
         total = #whoQueue }
-    if route == "hw" then WHOC.GuardAll() end
     -- Флаг whoToUi не выставляем: это защищённая функция who-системы, клиент
     -- блокирует аддон. Окно поиска гасится перехватом, а не флагом.
     SaveScanState()
@@ -8882,17 +7914,6 @@ local function HandleWhoList()
     -- Флаг whoToUi не трогаем ни в какую сторону: это защищённая функция
     -- who-системы, и клиент блокирует аддон за её вызов. Если ответы пустые —
     -- сообщаем словами, а не «чиним» флагом.
-    if whoScan and whoScan.route == "hw" and (tonumber(num) or 0) == 0
-        and (whoScan.sent or 0) >= 2 and (whoScan.results or 0) == 0
-        and not whoScan.emptyWarned then
-        whoScan.emptyWarned = true
-        P("who hw: клиент отдаёт пустые ответы — открой окно поиска вручную")
-    end
-    if whoTest then
-        -- a reply arrived while the probe waits — this is what the probe measures
-        whoTest.replies = whoTest.replies + 1
-        whoTest.lastNum = num
-    end
     local added = 0
     local names = {}   -- reply contents, for the dead-level-filter guard
     local x, y = PlayerXY()
@@ -8999,59 +8020,9 @@ local function HandleWhoList()
         if not okRow then DbgErr("whoRow", errRow) end
     end
     db.debug.whoAdded = (db.debug.whoAdded or 0) + added
-    if whoTest then
-        -- signature of THIS reply's player set: two different queries must
-        -- never return the same players, so an identical signature means the
-        -- client redrew a cached list instead of sending a new request
-        local copy = {}
-        for i = 1, #names do copy[i] = names[i] end
-        table.sort(copy)
-        whoTest.lastSig = (#copy > 0) and table.concat(copy, ",") or ""
-        whoTest.lastCount = num
-    end
-    if WHOC.hw then
-        -- ответ на серию по клику в мире. В пачке ответы приходят по порядку,
-        -- поэтому атрибуция FIFO: первый неотвеченный запрос забирает ответ.
-        -- Записи старше 8 с выбрасываем — иначе поздний ответ закроет чужой шаг.
-        local ht = WHOC.hw
-        ht.replies = ht.replies + 1
-        ht.lastNum = num
-        local nowT = time()
-        while #ht.awaiting > 0 and (nowT - (tonumber(ht.awaiting[1].at) or nowT)) > 8 do
-            table.remove(ht.awaiting, 1)
-        end
-        local he = table.remove(ht.awaiting, 1)
-        if he and he.reply == nil then
-            he.reply = true
-            he.num = num
-        end
-        ht.lastSig = nil
-        local hcopy = {}
-        for i = 1, #names do hcopy[i] = names[i] end
-        table.sort(hcopy)
-        ht.lastSig = (#hcopy > 0) and table.concat(hcopy, ",") or ""
-    end
-    if WHOC.probe then
-        -- ответ на текущий шаг пробы через чат: считаем его и снимаем отпечаток
-        -- набора имён (одинаковый набор на двух шагах = перерисованный кэш)
-        WHOC.probe.replies = WHOC.probe.replies + 1
-        WHOC.probe.lastNum = num
-        local pcopy = {}
-        for i = 1, #names do pcopy[i] = names[i] end
-        table.sort(pcopy)
-        WHOC.probe.lastSig = (#pcopy > 0) and table.concat(pcopy, ",") or ""
-    end
-    -- hide the Who window only after our own scan, with a human-like delay
-    -- (instant hiding after every reply is a bot pattern for the anti-cheat);
-    -- in suggest mode we don't touch the window — the user clicks the magnifier on it
-    if whoScan and whoScan.suggest then
-        -- keep the window open
-    elseif whoScan and whoScan.route == "hw" then
-        -- маршруту hw окно не нужно, но чужое (открытое игроком) не закрываем
-        C_Timer.After(1.5 + math.random() * 3, WHOC.HideIfOurs)
-    elseif whoScan then
-        C_Timer.After(1.5 + math.random() * 3, HideWhoFrame)
-    end
+    -- Окно /who аддон не открывает и не гасит: это окна Blizzard, и клиент
+    -- блокирует такое вмешательство (13.12.2026). Assisted-режим: текст кладём
+    -- в строку поиска, кнопку нажимает игрок, окно остаётся как есть.
 
     if whoScan then
         -- reply to the layered scan query
@@ -13701,11 +12672,6 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         if type(NSPSHELL) == "table" then NSPSHELL.Select("settings") end
         local okS, opened = pcall(NspOpenOptions)
         if not okS then P(L("ERR_WINDOW") .. tostring(opened)) end
-    elseif msg == "whotest" or msg:match("^whotest%s") then
-        -- diagnostic: probe the programmatic /who gate on this build
-        --   /nspy whotest              three send paths, 15 s each
-        --   /nspy whotest gap 150 4    four button clicks, 150 s apart
-        StartWhoTest(msg:match("^whotest%s+(.*)$"))
     elseif msg == "fav" or msg:match("^fav%s+") then
         if type(NSP_CARD) ~= "table" or type(NSP_CARD.OpenFavorites) ~= "function" then
             P("fav: module is missing (NearbySpy_Card.lua not loaded)")
@@ -13842,19 +12808,6 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         else
             P(L("SCAN_NOT_RUNNING"))
         end
-    elseif msg == "whohw" or msg:match("^whohw%s") then
-        -- Проба: /who по клику в мире (hardware-событие).
-        --   /nspy whohw                 5 запросов, маршрут api
-        --   /nspy whohw 1-6 4 parse     маршрут ChatEdit_ParseText
-        --   /nspy whohw 1-6 4 button    маршрут Click() по лупе
-        WHOC.HWStart(msg:match("^whohw%s*(.*)$"))
-    elseif msg == "whochat" or msg:match("^whochat%s") then
-        -- Проба маршрута «/who текстом в чате»: серия разных запросов, вердикт
-        -- по серии (одиночный ответ — это бесплатный первый запрос гейта).
-        --   /nspy whochat             5 разных уровней, 22 с
-        --   /nspy whochat 10-15 5 25  диапазон, число запросов, пауза
-        -- Повтор команды отменяет серию.
-        WHOC.Start(msg:match("^whochat%s*(.*)$"))
     elseif msg == "suggest" or msg == "who" or msg == "whoclass" or msg == "whorace"
         or msg == "who new" or msg == "whospeed" or msg == "who speed"
         or msg == "who speed new" or msg == "who hw" or msg == "whoclass hw" then
@@ -13864,13 +12817,16 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         --
         -- Маршрут "who chat" (запрос текстом в строке чата) ЗАКРЫТ: замер
         -- 07.12.2026 показал ADDON_ACTION_BLOCKED на SendWho даже при закрытом
-        -- окне. Диагностика осталась в /nspy whochat (в справку не выводится).
+        -- окне. Диагностика маршрутов /who снята целиком (13.12.2026).
         local forceNew = (msg == "who new" or msg == "who speed new")
         if msg == "who new" then msg = "who" end
         if msg == "who speed new" then msg = "who speed" end
-        -- "who hw" — автоскан по клику в мире (единственный маршрут, который
-        -- проходит hardware-гейт без окна: замер 07.12.2026, 4 ответа из 4)
-        local useHw = (msg == "who hw" or msg == "whoclass hw")
+        -- Маршрут «who hw» (скан по кликам в мире) снят 13.12.2026: он слал
+        -- запросы через C_FriendList.SendWho, а клиент блокирует программный
+        -- /who и показывает попап. Скан теперь только assisted: текст в строку
+        -- поиска, кнопку нажимает игрок.
+        if msg == "who hw" then msg = "who" end
+        if msg == "whoclass hw" then msg = "whoclass" end
         if whoScan then
             FinishZoneScan("stopped manually")
             if forceNew then
@@ -13885,20 +12841,10 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             local mode = ({ suggest = "class", who = "level", whoclass = "class",
                 whorace = "race", whospeed = "speed", ["who speed"] = "speed",
                 ["who hw"] = "level", ["whoclass hw"] = "class" })[msg]
-            local ok, info
-            if useHw then
-                ok, info = StartZoneScan(PlayerZone() or "?", true, mode, nil, forceNew, "hw")
-            else
-                ok, info = StartZoneScan(PlayerZone() or "?", true, mode, true, forceNew)
-            end
+            local ok, info = StartZoneScan(PlayerZone() or "?", true, mode, true, forceNew)
             if ok then
-                if useHw then
-                    P(("who hw: %s, клик в мире = один запрос (пауза %d-%d с)")
-                        :format(tostring(info), WHOC.HW_GAP, WHOC.HW_GAP + WHOC.HW_JITTER))
-                else
-                    P(L("SUGGEST_STARTED"))
-                    if mode == "speed" then P(L("WHO_SPEED_ON")) end
-                end
+                P(L("SUGGEST_STARTED"))
+                if mode == "speed" then P(L("WHO_SPEED_ON")) end
             else
                 P(L("SUGGEST_FAILED") .. tostring(info))
             end
@@ -14715,8 +13661,6 @@ if WorldFrame and WorldFrame.HookScript then
         local db = GetDB()
         db.debug.hwTrig = db.debug.hwTrig or {}
         db.debug.hwTrig[src] = (db.debug.hwTrig[src] or 0) + 1
-        if WHOC.ScanClick then WHOC.ScanClick() end
-        if WHOC.HWClick then WHOC.HWClick() end
     end
     WorldFrame:HookScript("OnMouseDown", function()
         PeerTryDrain("world")
@@ -15350,22 +14294,11 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
             -- беспокоить игрока нечем. Гасим попап и НЕ трогаем чужие: если
             -- заблокировали другой аддон, его диалог не наше дело.
             -- pcall: в кастомном клиенте попапа может не быть вовсе.
-            if StaticPopup_Hide then
-                pcall(StaticPopup_Hide, "ADDON_ACTION_BLOCKED")
-                pcall(StaticPopup_Hide, "ADDON_ACTION_FORBIDDEN")
-                -- Близзард показывает попап по тому же событию и может сделать это
-                -- ПОСЛЕ нас: повторяем хайд на следующем кадре, иначе диалог
-                -- остаётся на экране и жалоба возвращается.
-                if C_Timer and C_Timer.After then
-                    -- Близзард показывает попап по тому же событию и может сделать
-                    -- это ПОЗЖЕ нас: повторяем хайд. Владелец поймал попап именно
-                    -- на отправке /who из чата (07.12.2026).
-                    for _, delay in ipairs({ 0, 0.2, 1 }) do
-                        C_Timer.After(delay, function()
-                            pcall(StaticPopup_Hide, "ADDON_ACTION_BLOCKED")
-                            pcall(StaticPopup_Hide, "ADDON_ACTION_FORBIDDEN")
-                        end)
-                    end
+            -- Гасим сам фрейм, а не через StaticPopup_Hide: см. NspHideBlockPopup.
+            NspHideBlockPopup()
+            if C_Timer and C_Timer.After then
+                for _, delay in ipairs({ 0, 0.2, 1 }) do
+                    C_Timer.After(delay, NspHideBlockPopup)
                 end
             end
         elseif addon == "UNKNOWN()" or addon == "" or addon == "nil" then
@@ -15378,19 +14311,12 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
             -- рассуждает NspNoteSendRet). Чужие блокировки без имени не трогаем,
             -- только когда рядом нет нашей отправки.
             local at = type(dbB.debug) == "table" and tonumber(dbB.debug.sendRetAt)
-            if at and (time() - at) <= 1 and StaticPopup_Hide then
+            if at and (time() - at) <= 1 then
                 D("client blocked an unnamed call right after our send — popup suppressed")
-                pcall(StaticPopup_Hide, "ADDON_ACTION_BLOCKED")
-                pcall(StaticPopup_Hide, "ADDON_ACTION_FORBIDDEN")
+                NspHideBlockPopup()
                 if C_Timer and C_Timer.After then
-                    -- Близзард показывает попап по тому же событию и может сделать
-                    -- это ПОЗЖЕ нас: повторяем хайд. Владелец поймал попап именно
-                    -- на отправке /who из чата (07.12.2026).
                     for _, delay in ipairs({ 0, 0.2, 1 }) do
-                        C_Timer.After(delay, function()
-                            pcall(StaticPopup_Hide, "ADDON_ACTION_BLOCKED")
-                            pcall(StaticPopup_Hide, "ADDON_ACTION_FORBIDDEN")
-                        end)
+                        C_Timer.After(delay, NspHideBlockPopup)
                     end
                 end
             end
