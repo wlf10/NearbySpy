@@ -13861,6 +13861,40 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         if LeaveChannelByName then pcall(LeaveChannelByName, PeerChannelName()) end
         P(L("PEER_OFF"))
         if PeerSync then pcall(PeerSync) end
+    elseif msg == "peer join" then
+        -- Диагностика входа ОДНОЙ командой: выходим, входим по очереди всеми
+        -- тремя API и печатаем результат каждого шага плюс итоговое состояние.
+        -- Нужна потому, что SV пишется кодом, который был в памяти ДО /reload,
+        -- и свежие поля приходят на круг позже — а тут ответ в чат сразу.
+        local own = PeerChannelName()
+        if type(LeaveChannelByName) == "function" then pcall(LeaveChannelByName, own) end
+        P(("peer join: вышли из %s, входим через 2 с"):format(own))
+        C_Timer.After(2, function()
+            local parts = {}
+            local apis = {
+                { type(JoinTemporaryChannel) == "function" and JoinTemporaryChannel, "temp" },
+                { type(JoinPermanentChannel) == "function" and JoinPermanentChannel, "perm" },
+                { type(JoinChannelByName) == "function" and JoinChannelByName, "name" },
+            }
+            for _, a in ipairs(apis) do
+                local fn, label = a[1], a[2]
+                if fn then
+                    local ok, res = pcall(fn, own)
+                    parts[#parts + 1] = ("%s=%s/%s"):format(label, tostring(ok), tostring(res))
+                    if ok then break end
+                else
+                    parts[#parts + 1] = label .. "=нет-api"
+                end
+            end
+            C_Timer.After(3, function()
+                local id = tonumber(GetChannelName(own) or 0) or 0
+                local members = (type(GetNumChannelMembers) == "function")
+                    and tostring(select(2, pcall(GetNumChannelMembers, id))) or "нет-api"
+                P(("peer join: %s | id=%d members=%s notice=%d"):format(
+                    table.concat(parts, " "), id, members, peerStats.noticeN or 0))
+                if PeerSync then pcall(PeerSync) end
+            end)
+        end)
     elseif msg == "peer chat on" or msg == "peer chat off" then
         local visible = msg == "peer chat on"
         local ok, result = pcall(SetPeerChatVisible, visible)
