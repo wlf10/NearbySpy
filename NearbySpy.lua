@@ -1956,8 +1956,29 @@ end
 -- Номер суток = floor(GetServerTime()/86400): 14.12.2026 → 20801 → base36 "g1t"
 -- → "nspyg1ta" для Альянса. Имя меняется ровно в 00:00 UTC.
 -- Global on purpose — главный чанк стоит у потолка Lua 5.1 в 200 top-level locals.
+-- Версия модуля для имени канала обмена: "1.7.6" -> "176".
+-- Берём из метаданных аддона (TOC), фолбэк — "0".
+function PeerChanVersion()
+    local v
+    if type(GetAddOnMetadata) == "function" then
+        local ok, r = pcall(GetAddOnMetadata, "NearbySpy", "Version")
+        if ok then v = r end
+    end
+    if not v and C_AddOns and type(C_AddOns.GetAddOnMetadata) == "function" then
+        local ok, r = pcall(C_AddOns.GetAddOnMetadata, "NearbySpy", "Version")
+        if ok then v = r end
+    end
+    if type(v) ~= "string" or v == "" then v = "0" end
+    local digits = v:gsub("[^%d]", "")
+    if digits == "" then digits = "0" end
+    return digits
+end
+
+-- Имя канала обмена: nspy + версия модуля + суффикс фракции.
+-- Так имя меняется вместе с версией аддона (обновление = новый канал, если
+-- старое имя залипло), а не каждый день. Решение владельца 15.12.2026.
 function PeerChannelName()
-    return "nspy" .. PeerB36(PeerDayKey()) .. PeerFactionSuffix()
+    return "nspy" .. PeerChanVersion() .. PeerFactionSuffix()
 end
 
 -- PeerLeaveOldChannels() — выйти из ПРЕЖНИХ каналов обмена: старого nearbyspya и
@@ -1986,6 +2007,7 @@ function PeerLeaveOldChannels()
     -- фракции. Просто «начинается с nspy» нельзя: владелец создал себе канал
     -- "nspya" вручную (15.12.2026) — такой аддон трогать не должен.
     local function IsDayChannel(nm)
+        if type(NspIsOurChannel) == "function" then return NspIsOurChannel(nm) end
         local tail = nm:sub(5)
         if tail == "" then return false end
         local cands = { tail }
@@ -13769,9 +13791,12 @@ function NspIsOurChannel(nm)
     for _, legacy in ipairs(PEER_CHANNEL_LEGACY) do
         if base == legacy then return true end
     end
-    -- Суточный канал: nspy + base36(номер суток UTC) + необязательный суффикс
-    -- фракции. Диапазон 20000..30000 отсекает ручные имена вроде "nspya"
-    -- (владелец создал такой сам 15.12.2026 — его трогать нельзя).
+    -- Текущее имя: nspy + версия модуля (цифры) + необязательный суффикс
+    -- фракции: nspy176a / nspy176h / nspy176.
+    if base:match("^nspy%d+[ah]?$") then return true end
+    -- Старые суточные имена: nspy + base36(номер суток UTC) + суффикс фракции.
+    -- Диапазон 20000..30000 отсекает ручные имена вроде "nspya" (владелец
+    -- создал такой сам 15.12.2026 — его трогать нельзя).
     local tail = base:match("^nspy([0-9a-z]+)$")
     if tail then
         local cands = { tail }
