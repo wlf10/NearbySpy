@@ -53,7 +53,7 @@ function JoinChannelByName(n) CALLS[#CALLS + 1] = "by-name:" .. n; return 0 end
 function GetChannelList() return end
 function LeaveChannelByName(n) CHANNELS[n] = 0; CALLS[#CALLS + 1] = "leave:" .. n end
 function InCombatLockdown() return false end
-function PeerLeaveOldChannels() return {} end
+function PeerLeaveOldChannels() CALLS[#CALLS + 1] = "leave-old"; return {} end
 function NspShowPeerChannel() return true end
 function PeerSelfProbe() end
 function DbgErr() end
@@ -178,7 +178,11 @@ class ChannelMachineTest(unittest.TestCase):
         ok, why = m.ensure()
         self.assertTrue(ok)
         self.assertEqual(why, "assume", "после /reload канал переподключают: %s" % why)
-        self.assertEqual(m.calls(), [], "после /reload с живым каналом дёргали канал")
+        enters = [c for c in m.calls() if c.endswith(":nspyg1ua")]
+        self.assertEqual(enters, [], "после /reload с живым каналом входили заново: %s" % enters)
+        # assume тоже должен убирать старые каналы (иначе старый висит в списке)
+        self.assertIn("leave-old", m.calls(),
+                      "после /reload старые каналы не покидаются: %s" % m.calls())
 
     def test_combat_holds_the_join(self):
         m = Machine(extra="function PeerChanHeld() return 'combat' end\n")

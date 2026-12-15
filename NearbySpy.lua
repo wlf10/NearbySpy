@@ -5403,6 +5403,16 @@ function NspChanAfterJoin(db)
             end
         end
     end
+    -- Выход из прежних каналов обмена (суточные прошлых дней, каналы прошлых
+    -- версий, legacy). Раньше стояло только в join-ветке NspChanEnsure, а после
+    -- /reload мы попадаем в assume (канал уже есть) — и старый nspy176a висел
+    -- в списке каналов (живой SV 15.12.2026: chanLeft пуст, leaveDbg не писался).
+    if type(PeerLeaveOldChannels) == "function" then
+        local okL, left = pcall(PeerLeaveOldChannels)
+        if okL and type(left) == "table" and #left > 0 then
+            peerStats.chanLeft = table.concat(left, ",")
+        end
+    end
     -- Показ канала в чате: только Add/Remove строк, без переподключения
     -- (решение 14.12.2026: переподключение сбрасывало выбранное окно чата).
     if type(NspShowPeerChannel) == "function" then
@@ -5488,12 +5498,6 @@ function NspChanEnsure(force)
     -- новая попытка входа — новый цикл: повтор того же отказа снова считается
     st.downWhy = nil
     NspChanAfterJoin(db)
-    if type(PeerLeaveOldChannels) == "function" then
-        local okL, left = pcall(PeerLeaveOldChannels)
-        if okL and type(left) == "table" and #left > 0 then
-            peerStats.chanLeft = table.concat(left, ",")
-        end
-    end
     -- 8. Подтверждение проверим через 3 с (notice может прийти раньше и
     -- поднимет joined сам).
     if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
