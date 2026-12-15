@@ -5160,10 +5160,16 @@ function PeerJoinChannelNow(db, force, shift)
     -- Поэтому временный канал остаётся первым: в этом клиенте только он реально
     -- создаёт канал. Потерю канала 13:02 дал не он, а резервный ре-вход при
     -- показе канала (уже убран выше).
+    -- ПОСТОЯННЫЙ канал первым (15.12.2026): временный канал исчезает, когда
+    -- в нём никого не остаётся, и имя остаётся занятым «залипшим» каналом —
+    -- потом сервер не пускает в это имя другим способом (живой случай: под
+    -- альянсом nspyg1ua числил 203 участника, notice=0, sendCode=7, а
+    -- permanent/by-name тоже не подтверждались, пока имя держал temp-канал).
+    -- Постоянный канал не исчезает между сессиями и держит членство сам.
     local tries = {
-        { type(JoinTemporaryChannel) == "function" and JoinTemporaryChannel, "temp-chan" },
         { type(JoinPermanentChannel) == "function" and JoinPermanentChannel, "permanent" },
         { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
+        { type(JoinTemporaryChannel) == "function" and JoinTemporaryChannel, "temp-chan" },
     }
     -- Ротация порядка после серии безуспешных попыток: pcall-успех первого
     -- способа ничего не доказывает (temp-канал после перезапуска клиента

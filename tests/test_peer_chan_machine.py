@@ -100,7 +100,7 @@ class ChannelMachineTest(unittest.TestCase):
         m = Machine()
         ok, why = m.ensure()
         self.assertTrue(ok, why)
-        self.assertIn("temp-chan:nspyg1ua", m.calls())
+        self.assertIn("permanent:nspyg1ua", m.calls())
         m.fire(3)                       # проверка подтверждения через 3 с
         st = m.stats()
         self.assertEqual(st["chanState"], "down",
@@ -138,7 +138,7 @@ class ChannelMachineTest(unittest.TestCase):
         calls = m.calls()
         self.assertIn("leave:nspyg1ta", calls,
                       "при смене суток не вышли из вчерашнего канала: %s" % calls)
-        self.assertIn("temp-chan:nspyg1ua", calls,
+        self.assertIn("permanent:nspyg1ua", calls,
                       "при смене суток не вошли в сегодняшний канал: %s" % calls)
 
     def test_phantom_id_after_failed_attempt_leaves_before_join(self):
@@ -163,14 +163,14 @@ class ChannelMachineTest(unittest.TestCase):
         m.run("NSP_CHAN = { joined = false, tries = 1, nextTry = 0, log = {} }")
         m.ensure()
         first = [c for c in m.calls() if c.endswith(":nspyg1ua") and not c.startswith("leave:")]
-        self.assertTrue(first and first[0].startswith("permanent:"),
-                        "со второй попытки вход должен начинаться с permanent: %s" % m.calls())
+        self.assertTrue(first and first[0].startswith("by-name:"),
+                        "со второй попытки вход должен начинаться с by-name: %s" % m.calls())
         m2 = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
         m2.run("NSP_CHAN = { joined = false, tries = 2, nextTry = 0, log = {} }")
         m2.ensure()
         first2 = [c for c in m2.calls() if c.endswith(":nspyg1ua") and not c.startswith("leave:")]
-        self.assertTrue(first2 and first2[0].startswith("by-name:"),
-                        "с третьей попытки вход должен начинаться с by-name: %s" % m2.calls())
+        self.assertTrue(first2 and first2[0].startswith("temp-chan:"),
+                        "с третьей попытки вход должен начинаться с temp-chan: %s" % m2.calls())
 
     def test_phantom_id_after_reload_is_assumed_not_rejoined(self):
         """После /reload канал жив: не выходим и не входим заново."""

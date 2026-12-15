@@ -53,35 +53,34 @@ class ChannelJoinOrderTests(unittest.TestCase):
         calls = [str(x) for x in lua.globals().calls.values()]
         return bool(joined), str(why), calls, lua
 
-    def test_temporary_channel_is_tried_first(self):
-        """JoinTemporaryChannel первым — единственный путь, который создаёт канал.
+    def test_permanent_channel_is_tried_first(self):
+        """Постоянный канал первым (15.12.2026).
 
-        Замер 14.12.2026 на живом клиенте:
-          temp первым  → joinVia=temp-chan, chanList содержит nearbyspya,
-                         sendCode="0", обмен идёт (sent=483, batchIn=178);
-          by-name первым → joinVia=by-name, chanMembers="no join", chanList без
-                         nearbyspya, sendCode="7", e7=2 — канала просто нет.
-        Поэтому порядок возвращён к 1.7.4, а причина потери канала была в
-        резервном ре-входе при показе канала (убран отдельно).
+        Временный канал исчезает, когда в нём никого не остаётся, и имя
+        остаётся занятым «залипшим» каналом — потом сервер не пускает в это же
+        имя другим способом (живой случай под альянсом: nspyg1ua числил 203
+        участника, notice=0, sendCode=7, а permanent/by-name тоже не
+        подтверждались, пока имя держал temp-канал). Постоянный канал
+        переживает выход последнего участника и держит членство сам.
         """
         joined, why, calls, _ = self.run_join()
         self.assertTrue(joined)
-        self.assertEqual("temp-chan", why)
-        self.assertEqual(["temp-chan:nearbyspya"], calls,
-                         "первым должен идти JoinTemporaryChannel")
-
-    def test_permanent_is_the_fallback_when_temporary_is_missing(self):
-        joined, why, calls, _ = self.run_join(extra="JoinTemporaryChannel = nil\n")
-        self.assertTrue(joined)
         self.assertEqual("permanent", why)
-        self.assertEqual(["permanent:nearbyspya"], calls)
+        self.assertEqual(["permanent:nearbyspya"], calls,
+                         "первым должен идти JoinPermanentChannel")
 
-    def test_by_name_is_the_last_resort(self):
-        joined, why, calls, _ = self.run_join(
-            extra="JoinTemporaryChannel = nil\nJoinPermanentChannel = nil\n")
+    def test_by_name_is_the_fallback_when_permanent_is_missing(self):
+        joined, why, calls, _ = self.run_join(extra="JoinPermanentChannel = nil\n")
         self.assertTrue(joined)
         self.assertEqual("by-name", why)
         self.assertEqual(["by-name:nearbyspya"], calls)
+
+    def test_temporary_channel_is_the_last_resort(self):
+        joined, why, calls, _ = self.run_join(
+            extra="JoinPermanentChannel = nil\nJoinChannelByName = nil\n")
+        self.assertTrue(joined)
+        self.assertEqual("temp-chan", why)
+        self.assertEqual(["temp-chan:nearbyspya"], calls)
 
     def test_existing_membership_does_not_rejoin(self):
         joined, why, calls, _ = self.run_join(extra="CHANNELS['nearbyspya'] = 4\n")
@@ -115,7 +114,7 @@ C_ChatInfo = { InChatMessagingLockdown = function() return true end }
     def test_join_result_is_written_to_saved_variables(self):
         joined, why, calls, lua = self.run_join()
         peer_join = lua.globals().db["debug"]["peerJoin"]
-        self.assertEqual("temp-chan", str(peer_join["via"]))
+        self.assertEqual("permanent", str(peer_join["via"]))
         self.assertTrue(bool(peer_join["ok"]))
 
 
