@@ -36,8 +36,13 @@ function time() return NOW end
 CALLS = {}
 function LeaveChannelByName(n) CALLS[#CALLS + 1] = "leave:" .. n end
 function JoinPeerChannel() CALLS[#CALLS + 1] = "join" end
-function PeerJoinChannelNow(db, force)
-    CALLS[#CALLS + 1] = "joinn:" .. tostring(force)
+function NspChanState()
+    if type(NSP_CHAN) ~= "table" then NSP_CHAN = { log = {} } end
+    return NSP_CHAN
+end
+function NspChanLog() end
+function NspChanEnsure(force)
+    CALLS[#CALLS + 1] = "ensure:" .. tostring(force)
     return true, "temp-chan"
 end
 function GetDB() return { peerEnabled = true, debug = {} } end
@@ -76,7 +81,7 @@ class PeerRejoinTest(unittest.TestCase):
         out = run()
         self.assertEqual(out["first"], "true", "перецикл не сработал: %s" % out)
         self.assertEqual(out["calls"],
-                         "leave:nearbyspya,after:2,joinn:true",
+                         "leave:nearbyspya,after:2,ensure:true",
                          "порядок должен быть leave → пауза → join: %s" % out)
 
     def test_new_day_leaves_the_old_channel_name(self):
@@ -88,7 +93,7 @@ class PeerRejoinTest(unittest.TestCase):
         канал не отпускался и висел в списке каналов навсегда.
         """
         out = run(sitting="nspy111a")
-        self.assertEqual(out["calls"], "leave:nspy111a,after:2,joinn:true",
+        self.assertEqual(out["calls"], "leave:nspy111a,after:2,ensure:true",
                          "выход должен быть из канала, в котором сидели: %s" % out)
 
     def test_second_call_is_throttled(self):

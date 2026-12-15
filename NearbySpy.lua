@@ -2276,6 +2276,10 @@ PeerSync = function()
         chanName = (type(PeerChannelName) == "function") and PeerChannelName() or nil,
         -- какие прежние каналы обмена покинули при этом входе (через запятую)
         chanLeft = peerStats.chanLeft,
+        -- машина канала: состояние, причина и последние 8 переходов
+        chanState = peerStats.chanState,
+        chanWhy = peerStats.chanWhy,
+        chanLog = peerStats.chanLog,
         chanLegacy = (type(PeerChannelLegacy) == "function") and PeerChannelLegacy() or nil,
         chanNoticeN = peerStats.noticeN or 0,
         -- сколько раз делали полный перецикл канала и когда последний раз
@@ -3207,7 +3211,10 @@ function PeerWireSend(db, payload, channel)
             local num = tonumber(code)
             if num == 4 or num == 7 then
                 peerStats.chanRefused = true
-                if num == 7 then peerStats.e7 = (peerStats.e7 or 0) + 1 end
+                if num == 7 then
+                    peerStats.e7 = (peerStats.e7 or 0) + 1
+                    if type(NspChanDown) == "function" then NspChanDown("code7") end
+                end
                 -- Один повторный вход — вдруг канал просто отвалился
                 -- (Mastercraft: «send 7 twice» → rejoin).
                 -- Полный перецикл канала (leave+join): код 7 при живом локально
@@ -3234,10 +3241,14 @@ function PeerWireSend(db, payload, channel)
             db.debug.peerTransport = "addon"
             peerStats.viaAddon = (peerStats.viaAddon or 0) + 1
         end
-        if peerStats.chanRefused then peerStats.chanRefused = false end
-        -- Успешная отправка (код 0) — тоже подтверждение: сервер знает наш канал.
-        peerStats.joinedAt = time()
-        peerStats.joinedSrc = "send"
+        -- Успешная отправка (код 0) — подтверждение: сервер знает наш канал.
+        if type(NspChanUp) == "function" then
+            NspChanUp("send")
+        else
+            if peerStats.chanRefused then peerStats.chanRefused = false end
+            peerStats.joinedAt = time()
+            peerStats.joinedSrc = "send"
+        end
         return true, r1, "addon"
     end
     -- ⚠️ Видимый путь (обычный текст в канал) видят ВСЕ участники канала.
@@ -5178,143 +5189,285 @@ function PeerJoinChannelNow(db, force)
     return false, lastErr
 end
 
--- PeerRejoin() — ПОЛНЫЙ перецикл канала: выйти и войти заново.
--- Зачем: при отказе отправки кодом 7 клиент локально «в канале» (GetChannelName
--- отдаёт id, GetNumChannelMembers — состав), но сервер вход НЕ подтвердил
--- (chanNoticeN=0). Прежний ре-вход звал только JoinPeerChannel, а тот на первом
--- шаге видит GetChannelName > 0 и возвращает "already" — то есть не делал
--- ничего, и подтверждения не появлялось никогда (живой SV 14.12.2026 14:15:
--- chanIdNow=3, chanMembers=38, ни одного уведомления о входе, sendCode="7",
--- e7=2, batchIn=0). Выход снимает локальную запись, после чего вход реальный.
--- Троттлинг: не чаще одного раза в 30 с, чтобы не спамить сервер каналами.
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- Машина состояния канала обмена (15.12.2026)
+--
+-- До неё «мы в канале?» решали ПЯТЬ мест по-разному: GetChannelName > 0,
+-- PeerListed, notice сервера, sendCode, chanDay в памяти. Они расходились —
+-- и каждая поломка была про рассогласование между ними: аддон считал себя в
+-- канале, когда сервер его не знал (GetChannelName отдаёт фантомный id,
+-- sendCode=7), или наоборот выходил из живого канала после /reload (память
+-- chanDay пуста). Теперь источник правды один — NSP_CHAN.
+--
+-- Правила:
+--   * joined = сервер подтвердил членство: notice по НАШЕМУ каналу (не
+--     YOU_LEFT) или успешная отправка кодом 0. GetChannelName — подсказка,
+--     не доказательство (фантом после Leave/обрыва);
+--   * неудача/неподтверждение -> NspChanDown: tries+1, backoff 2/5/10/30/60;
+--   * смена суток UTC (имя канала другое) -> Leave старого + вход нового;
+--   * после обрыва/фантома вход идёт через Leave (иначе Join вернёт already);
+--   * всё, что происходит, пишется в кольцо NSP_CHAN.log (последние 8
+--     переходов) и в SV: chanState/chanWhy/chanLog.
+-- Все имена глобальные: главный чанк стоит у потолка Lua 5.1 в 200 локалов.
+-- ═══════════════════════════════════════════════════════════════════════
+
+-- Задержки повторов входа, сек.
+NSP_CHAN_BACKOFF = { 2, 5, 10, 30, 60 }
+
+function NspChanState()
+    if type(NSP_CHAN) ~= "table" then
+        NSP_CHAN = { joined = false, tries = 0, nextTry = 0, log = {}, logN = 0, pending = false }
+    end
+    if type(NSP_CHAN.log) ~= "table" then NSP_CHAN.log = {} end
+    return NSP_CHAN
+end
+
+-- Часы для кольца: os.date в этом клиенте не отдаёт дату (см. PeerDayKey),
+-- поэтому считаем от времени сервера.
+function NspChanClock()
+    local ok, ts = pcall(function() return GetServerTime() end)
+    if not ok or not tonumber(ts) then ok, ts = pcall(function() return time() end) end
+    if not ok or not tonumber(ts) then return "00:00:00" end
+    local m = math.floor(tonumber(ts) % 86400)
+    return ("%02d:%02d:%02d"):format(math.floor(m / 3600), math.floor((m % 3600) / 60), m % 60)
+end
+
+function NspChanLog(ev, why)
+    local st = NspChanState()
+    st.logN = (st.logN or 0) + 1
+    local line = NspChanClock() .. " " .. tostring(ev)
+    if why ~= nil and tostring(why) ~= "" then line = line .. " " .. tostring(why) end
+    st.log[#st.log + 1] = line:sub(1, 120)
+    while #st.log > 8 do table.remove(st.log, 1) end
+    peerStats.chanLog = table.concat(st.log, " ; ")
+    peerStats.chanState = st.joined and "joined" or "down"
+    peerStats.chanWhy = st.why
+end
+
+-- NspChanId(name) — id канала по имени (0 = нет). Возврат GetChannelName
+-- обрезаем pcall-присваиванием: функция отдаёт ДВА значения (id, имя), и
+-- прямое tonumber(GetChannelName(x)) падало «bad argument #2 to tonumber».
+function NspChanId(name)
+    if type(GetChannelName) ~= "function" then return 0 end
+    local ok, id = pcall(GetChannelName, name or PeerChannelName())
+    if not ok then return 0 end
+    return tonumber(id) or 0
+end
+
+function NspChanBackoff(tries)
+    local i = tonumber(tries) or 1
+    if i < 1 then i = 1 end
+    if i > #NSP_CHAN_BACKOFF then i = #NSP_CHAN_BACKOFF end
+    return NSP_CHAN_BACKOFF[i]
+end
+
+-- NspChanSchedule(delay) — одна отложенная попытка «дожать» канал.
+function NspChanSchedule(delay)
+    local st = NspChanState()
+    if st.pending then return end
+    if type(C_Timer) ~= "table" or type(C_Timer.After) ~= "function" then return end
+    st.pending = true
+    C_Timer.After(tonumber(delay) or 5, function()
+        st.pending = false
+        local db = (type(GetDB) == "function") and GetDB() or nil
+        if db and db.peerEnabled == false then return end
+        local ok, err = pcall(NspChanEnsure)
+        if not ok then DbgErr("chanEnsure", err) end
+    end)
+end
+
+-- NspChanUp(src) — сервер подтвердил членство (notice или успешная отправка).
+function NspChanUp(src)
+    local st = NspChanState()
+    local now = time()
+    st.name = PeerChannelName()
+    st.joined = true
+    st.joinedAt = now
+    st.joinedSrc = tostring(src or "?")
+    st.tries = 0
+    st.nextTry = 0
+    st.why = nil
+    peerStats.joinedAt = now
+    peerStats.joinedSrc = st.joinedSrc
+    peerStats.joinTries = 0
+    peerStats.chanRefused = false
+    peerStats.chanName = st.name
+    peerStats.chanDay = (type(PeerDayKey) == "function") and PeerDayKey() or peerStats.chanDay
+    NspChanLog("up", st.joinedSrc)
+end
+
+-- NspChanDown(why) — членство не подтверждено/потеряно: вниз, считаем попытку.
+function NspChanDown(why)
+    local st = NspChanState()
+    st.joined = false
+    st.why = tostring(why or "?")
+    st.tries = (st.tries or 0) + 1
+    st.nextTry = time() + NspChanBackoff(st.tries)
+    peerStats.joinTries = st.tries
+    peerStats.joinedAt = 0
+    NspChanLog("down", st.why .. " tries=" .. st.tries)
+end
+
+-- NspChanVerify() — через 3 с после попытки: подтвердил ли сервер вход?
+-- Успех pcall (ok из PeerJoinChannelNow) — не подтверждение: Join*Channel
+-- возвращает 0 и без канала на сервере (живой SV 15.12.2026: via=temp-chan,
+-- chanIdNow=0, sendCode=7 больше часа).
+function NspChanVerify()
+    local st = NspChanState()
+    if st.joined and (st.joinedAt or 0) >= (st.joinAt or 0) then return true end
+    peerStats.joinUnconfirmed = (peerStats.joinUnconfirmed or 0) + 1
+    NspChanDown("no-confirm")
+    NspChanSchedule(NspChanBackoff(st.tries))
+    return false
+end
+
+-- NspChanAfterJoin(db) — побочные действия «мы в канале»: выйти из устаревших
+-- каналов (один раз за сессию) и применить показ канала в чате.
+function NspChanAfterJoin(db)
+    if not peerStats.leftStale then
+        peerStats.leftStale = {}
+        for _, legacy in ipairs(PEER_CHANNEL_LEGACY) do
+            local stale = NspChanId(legacy)
+            if stale and stale ~= 0 and type(LeaveChannelByName) == "function" then
+                peerStats.leftStale[#peerStats.leftStale + 1] = legacy
+                pcall(LeaveChannelByName, legacy)
+            end
+        end
+    end
+    -- Показ канала в чате: только Add/Remove строк, без переподключения
+    -- (решение 14.12.2026: переподключение сбрасывало выбранное окно чата).
+    if type(NspShowPeerChannel) == "function" then
+        if not peerChatVisible and not db.debugMode then
+            pcall(NspShowPeerChannel, false)
+        else
+            pcall(NspShowPeerChannel, true)
+        end
+    end
+end
+
+-- NspChanEnsure(force) — единственная точка «поддерживаем канал».
+-- Возврат: ok(boolean), причина(string).
+function NspChanEnsure(force)
+    local db = (type(GetDB) == "function") and GetDB() or nil
+    if type(db) == "table" and db.peerEnabled == false then return false, "off" end
+    local st = NspChanState()
+    local own = PeerChannelName()
+    local now = time()
+    -- 1. Смена суток UTC: имя другое — выйти из того канала, где сидели.
+    if st.name and st.name ~= own then
+        if type(LeaveChannelByName) == "function" then pcall(LeaveChannelByName, st.name) end
+        NspChanLog("day", st.name .. "->" .. own)
+        st.joined = false
+        st.tries = 0
+        st.nextTry = 0
+        st.name = own
+        force = true
+    end
+    -- 2. Подтверждено и это сегодняшний канал — работы нет.
+    if st.joined and st.name == own then return true, st.joinedSrc end
+    -- 3. Backoff между попытками.
+    if not force and now < (st.nextTry or 0) then return false, "wait" end
+    -- 4. Бой: клиент не даёт трогать каналы.
+    local held = (type(PeerChanHeld) == "function") and PeerChanHeld() or nil
+    if held then
+        st.nextTry = now + 5
+        NspChanLog("held", held)
+        NspChanSchedule(5)
+        return false, held
+    end
+    -- 5. Членство есть локально, попыток ещё не было (обычный случай после
+    -- /reload или входа в игру): не дёргаем канал. Подтверждение придёт с
+    -- первым же пакетом (код 0 -> up, код 7 -> down) или самопроверкой.
+    local idNow = NspChanId(own)
+    if idNow > 0 and (st.tries or 0) == 0 and not force then
+        st.name = own
+        peerStats.chanName = own
+        peerStats.chanDay = (type(PeerDayKey) == "function") and PeerDayKey() or peerStats.chanDay
+        NspChanLog("assume", "id=" .. tostring(idNow))
+        NspChanAfterJoin(db)
+        if not peerStats.probeDone and type(PeerSelfProbe) == "function"
+            and type(C_Timer) == "table" and C_Timer.After then
+            C_Timer.After(8, function()
+                local okP, errP = pcall(PeerSelfProbe, GetDB())
+                if not okP then DbgErr("selfProbe", errP) end
+            end)
+        end
+        return true, "assume"
+    end
+    -- 6. Фантомный id: клиент отдаёт номер канала, которого сервер не знает
+    -- (после Leave/обрыва). Сначала выходим — иначе Join сочтёт «already».
+    if idNow > 0 then
+        if type(LeaveChannelByName) == "function" then pcall(LeaveChannelByName, own) end
+        NspChanLog("leave-stale", tostring(idNow))
+    end
+    -- 7. Попытка входа: temp -> permanent -> by-name (PeerJoinChannelNow).
+    local okJoin, why = PeerJoinChannelNow(db, true)
+    st.joinAt = now
+    if not okJoin then
+        NspChanDown(why)
+        NspChanSchedule(NspChanBackoff(st.tries))
+        return false, why
+    end
+    st.name = own
+    peerStats.chanName = own
+    peerStats.chanDay = (type(PeerDayKey) == "function") and PeerDayKey() or peerStats.chanDay
+    if type(db) == "table" then
+        db.debug = db.debug or {}
+        db.debug.joinAt = now
+    end
+    NspChanLog("join", why)
+    NspChanAfterJoin(db)
+    if type(PeerLeaveOldChannels) == "function" then
+        local okL, left = pcall(PeerLeaveOldChannels)
+        if okL and type(left) == "table" and #left > 0 then
+            peerStats.chanLeft = table.concat(left, ",")
+        end
+    end
+    -- 8. Подтверждение проверим через 3 с (notice может прийти раньше и
+    -- поднимет joined сам).
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(3, function()
+            local dbC = (type(GetDB) == "function") and GetDB() or nil
+            if dbC and dbC.peerEnabled == false then return end
+            local okV, errV = pcall(NspChanVerify)
+            if not okV then DbgErr("chanVerify", errV) end
+        end)
+    end
+    return true, why
+end
+
+-- PeerRejoin() — ПОЛНЫЙ перецикл: выйти из канала, в котором сидим, и войти
+-- заново. Троттлинг 30 с (не спамить сервер каналами). Теперь это тонкая
+-- обёртка над машиной: Leave -> пауза 2 с -> NspChanEnsure(true) (вход с
+-- проверкой подтверждения и backoff).
 function PeerRejoin()
     local now = time()
     if (peerStats.relogAt or 0) + 30 > now then return false end
     peerStats.relogAt = now
     peerStats.relogN = (peerStats.relogN or 0) + 1
-    -- Выходить надо из ПРЕЖНЕГО канала: при смене суток PeerChannelName() уже
-    -- новое имя, и Leave(новое) не отпускает старый — тот оставался в списке
-    -- каналов навсегда (владелец, 14.12.2026: «зашёл в понедельник, играл два
-    -- часа, начался вторник»). Имя, в котором сидим, запоминается при входе.
-    local leaving = peerStats.chanName or PeerChannelName()
-    if type(LeaveChannelByName) == "function" then
-        pcall(LeaveChannelByName, leaving)
-    end
-    if C_Timer and C_Timer.After then
+    local st = NspChanState()
+    local leaving = st.name or peerStats.chanName or PeerChannelName()
+    if type(LeaveChannelByName) == "function" then pcall(LeaveChannelByName, leaving) end
+    NspChanLog("rejoin", leaving)
+    st.joined = false
+    st.tries = 0
+    st.nextTry = 0
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
         C_Timer.After(2, function()
             local db = (type(GetDB) == "function") and GetDB() or nil
             if db and db.peerEnabled == false then return end
-            if type(PeerJoinChannelNow) == "function" then
-                local okF, resF = pcall(function() return PeerJoinChannelNow(db, true) end)
-                if okF then
-                    peerStats.chanRefused = false
-                    peerStats.chanName = (type(PeerChannelName) == "function") and PeerChannelName() or peerStats.chanName
-                    peerStats.chanDay = (type(PeerDayKey) == "function") and PeerDayKey() or peerStats.chanDay
-                end
-                if not okF then DbgErr("peerRejoin", resF) end
-            else
-                pcall(JoinPeerChannel)
-            end
+            local okF, errF = pcall(NspChanEnsure, true)
+            if not okF then DbgErr("peerRejoin", errF) end
         end)
     end
     return true
 end
 
 local function JoinPeerChannel()
-    local db = GetDB()
-    if not db.peerEnabled then return end
-    local own = PeerChannelName()
-    -- nil = channels not ready yet (early after login), 0 = not joined
-    local channel = GetChannelName(own)
-    if not channel or channel == 0 then
-        local okJoin, why = PeerJoinChannelNow(db)
-        db.debug = db.debug or {}
-        db.debug.joinWhy = okJoin and nil or tostring(why)
-        if okJoin then
-            peerStats.joinTries = 0
-            peerStats.joinAt = time()
-            -- Успех pcall — это «клиент принял вызов», а не «сервер подтвердил
-            -- вход»: JoinTemporaryChannel вернул 0, канала на сервере нет, а
-            -- GetChannelName отдаёт фантомный id (живой SV 15.12.2026: via=
-            -- temp-chan, chanIdNow=0, sendCode=7 больше часа). Поэтому через
-            -- 3 с проверяем, есть ли ПОДТВЕРЖДЕНИЕ (notice сервера по нашему
-            -- каналу или успешная отправка кодом 0). Нет — считаем попытку
-            -- неудачной и делаем полный перецикл (до 12 раз, PeerRejoin
-            -- троттлит 30 с).
-            if C_Timer and C_Timer.After then
-                C_Timer.After(3, function()
-                    local dbC = (type(GetDB) == "function") and GetDB() or nil
-                    if dbC and dbC.peerEnabled == false then return end
-                    if (peerStats.joinedAt or 0) >= (peerStats.joinAt or 0) then
-                        peerStats.joinTries = 0
-                        return
-                    end
-                    peerStats.joinUnconfirmed = (peerStats.joinUnconfirmed or 0) + 1
-                    peerStats.joinTries = (peerStats.joinTries or 0) + 1
-                    if peerStats.joinTries <= 12 and type(PeerRejoin) == "function" then
-                        pcall(PeerRejoin)
-                    end
-                end)
-            end
-            peerStats.chanDay = PeerDayKey and PeerDayKey() or 0
-            -- Имя канала, в котором реально сидим: при смене суток надо выйти
-            -- именно из НЕГО, а не из вычисленного по новой дате.
-            peerStats.chanName = own
-            -- Прежний канал (nearbyspya) больше НЕ слушаем: он мёртвый — сервер
-            -- не подтверждает в него вход (chanNoticeN=0 весь день 14.12.2026),
-            -- состав пустой, отправка отбивалась кодом 7. Владелец проверил:
-            -- «он не рабочий, там пусто». Обмен идёт только через суточный
-            -- канал (у него sendCode=0 и эхо возвращается).
-            -- Явно выходим из прежних каналов обмена (nearbyspya и вчерашние
-            -- суточные), чтобы они не висели в списке каналов до перезахода.
-            if type(PeerLeaveOldChannels) == "function" then
-                local okL, left = pcall(PeerLeaveOldChannels)
-                if okL and type(left) == "table" and #left > 0 then
-                    peerStats.chanLeft = table.concat(left, ",")
-                end
-            end
-            db.debug.joinAt = time()
-        else
-            -- Клиент держит каналы сразу после входа и в бою — Mastercraft ждёт
-            -- до 12 попыток по 5 с (Network.lua, Join). Без повтора мы просто
-            -- оставались без канала до следующего /reload.
-            peerStats.joinTries = (peerStats.joinTries or 0) + 1
-            if peerStats.joinTries <= 12 and C_Timer and C_Timer.After then
-                C_Timer.After(5, function() pcall(JoinPeerChannel) end)
-            end
-        end
-    end
-    -- Выходим из устаревших каналов, если персонаж остался в них с прошлых
-    -- сессий (общий "nearbyspydata" и его фракционные варианты с подчёркиванием
-    -- — клиент такое имя не принимает). Пока membership есть, сервер отвечает
-    -- NOT_ALLOWED_IN_CHANNEL и печатает это игроку в чат. Один раз за сессию.
-    if not peerStats.leftStale then
-        peerStats.leftStale = {}
-        for _, legacy in ipairs(PEER_CHANNEL_LEGACY) do
-            local stale = GetChannelName(legacy)
-            if stale and stale ~= 0 and LeaveChannelByName then
-                peerStats.leftStale[#peerStats.leftStale + 1] = legacy
-                pcall(LeaveChannelByName, legacy)
-            end
-        end
-    end
-    -- Канал виден в чате, если игрок включил показ явно (peer chat on) ИЛИ стоит
-    -- debugMode: в отладке молчащий канал сбивает с толку — не видно ни входа,
-    -- ни строк, и кажется, что аддон не подключился.
-    if not peerChatVisible and not db.debugMode then
-        if NspShowPeerChannel then pcall(NspShowPeerChannel, false) end
-    else
-        if NspShowPeerChannel then pcall(NspShowPeerChannel, true) end
-    end
-    -- Самопроверка приёма: одна метка за сессию, через 8 с после входа в канал
-    -- (раньше канал может быть ещё не готов).
-    if not peerStats.probeDone and C_Timer and C_Timer.After then
-        C_Timer.After(8, function()
-            local okP, errP = pcall(PeerSelfProbe, GetDB())
-            if not okP then DbgErr("selfProbe", errP) end
-
-        end)
-    end
+    -- Тонкая обёртка: вся логика входа/переподключения — в машине канала.
+    local ok, err = pcall(NspChanEnsure)
+    if not ok then DbgErr("peerJoin", err) end
 end
 
 -- Channel state as the client sees it: id, joined or not, and the display
@@ -8227,37 +8380,13 @@ local function ScheduleTick()
         -- создать. Проверяем раз в 30 с (каждый 15-й тик по 2 с): переключение
         -- не обязано быть посекундным, а вызов GetServerTime каждый тик — лишний
         -- шум (решение владельца, 14.12.2026).
-        if PeerDue("nextDayCheck", 30) and type(PeerDayKey) == "function" then
-            -- Смотрим на ФАКТИЧЕСКИЙ канал, а не только на память: chanDay живёт
-            -- в peerStats и после /reload пуст — раньше это выглядело как смена
-            -- суток, PeerRejoin выходил из канала и (если вход не удавался)
-            -- аддон навсегда оставался без канала (владелец 15.12.2026: «почему
-            -- я не в чате и нет peer данных» — chanIdNow=0, sendCode=7).
-            local nowDay = PeerDayKey()
-            local ownNow = (type(PeerChannelName) == "function") and PeerChannelName() or nil
-            local idNow = 0
-            if ownNow and type(GetChannelName) == "function" then
-                -- скобки: GetChannelName отдаёт ДВА значения (id и имя), и без
-                -- них tonumber получил бы имя как основание системы счисления
-                -- (Lua Error «bad argument #2 to tonumber», живой лог 15.12.2026).
-                idNow = tonumber((GetChannelName(ownNow))) or 0
-            end
-            if idNow == 0 then
-                -- Канала нет. Если сутки сменились по памяти — выйти из старого
-                -- и войти в новый (PeerRejoin); иначе канал просто потерян
-                -- (reload, обрыв) — войти заново.
-                if type(PeerRejoin) == "function" and peerStats.chanDay
-                    and peerStats.chanDay ~= nowDay then
-                    if PeerRejoin() then peerStats.chanDay = nowDay end
-                elseif type(JoinPeerChannel) == "function" then
-                    pcall(JoinPeerChannel)
-                end
-            else
-                -- Сидим в сегодняшнем канале — просто запомнить (память после
-                -- /reload пуста, но канал на месте — выходить не из чего).
-                peerStats.chanDay = nowDay
-                peerStats.chanName = ownNow
-            end
+        if PeerDue("nextDayCheck", 30) and type(NspChanEnsure) == "function" then
+            -- Всё «канал жив? / сутки сменились? / пора повторить?» — в машине
+            -- состояния (NspChanEnsure): она смотрит на подтверждение сервера,
+            -- а не на память chanDay (после /reload она пуста), и сама держит
+            -- backoff повторов входа.
+            local okC, errC = pcall(NspChanEnsure)
+            if not okC then DbgErr("chanTick", errC) end
         end
         if PeerDue("nextGuild", NSP_CONST.GUILD_REFRESH or 3600) then
             RequestGuildRoster()
@@ -13752,14 +13881,13 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
                 local line = table.concat(parts, " | ")
                 if HasOurChannelInLine(line) then
                     D("Channel notice: " .. line)
-                    -- Подтверждение членства от сервера: любое notice по нашему
-                    -- каналу (кроме выхода) означает, что сервер нас знает.
+                    -- Машина канала: YOU_LEFT -> вниз, любой другой notice по
+                    -- нашему каналу -> сервер подтвердил членство (up).
                     if line:lower():find("you_left", 1, true) then
                         peerStats.joinedOut = (peerStats.joinedOut or 0) + 1
-                        peerStats.joinedAt = 0
+                        if type(NspChanDown) == "function" then NspChanDown("left") end
                     else
-                        peerStats.joinedAt = time()
-                        peerStats.joinedSrc = "notice"
+                        if type(NspChanUp) == "function" then NspChanUp("notice") end
                     end
                     -- Сервер САМ сообщает, что канал не принимает сообщения
                     -- так часто ("THROTTLED"). Это точнее любого расчёта: на

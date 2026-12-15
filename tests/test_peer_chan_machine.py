@@ -1,0 +1,203 @@
+"""Машина состояния канала обмена (NSP_CHAN).
+
+Одна точка, где решается «мы в канале? / пора ли войти ещё раз / что мешало».
+До рефакторинга (15.12.2026) это решали пять мест по-разному (GetChannelName,
+PeerListed, notice, sendCode, chanDay в памяти), и каждая поломка была про их
+рассогласование.
+
+Что держит файл:
+  - успех pcall-входа — НЕ подтверждение: без notice сервера или кода 0
+    попытка валится в NspChanDown, tries растёт, backoff 2/5/10/30/60;
+  - подтверждение (notice / успешная отправка) поднимает joined и сбрасывает
+    backoff; повторного входа нет;
+  - смена суток UTC: выходим из вчерашнего канала и входим в сегодняшний;
+  - фантомный id (GetChannelName > 0 при неподтверждённом входе): после
+    неудачной попытки — Leave перед входом; после /reload (tries == 0) канал
+    не трогаем, только принимаем как assume;
+  - обратный отсчёт живёт в NSP_CHAN, а не в db.debug.
+"""
+import unittest
+from pathlib import Path
+
+from lupa.lua51 import LuaRuntime
+
+MAIN = Path(__file__).resolve().parent.parent / "NearbySpy.lua"
+
+
+def block_source():
+    src = MAIN.read_text(encoding="utf-8")
+    return src[src.index("function PeerJoinChannelNow(db, force)"):
+               src.index("function PeerLogChannel(what)")]
+
+
+PRELUDE = """
+PEER_NAME = "nspyg1ua"
+PEER_CHANNEL_BASE = "nearbyspy"
+PEER_CHANNEL_LEGACY = { "nearbyspydata" }
+peerStats = { probeDone = true }
+peerChatVisible = false
+CHANNELS = {}
+CALLS = {}
+PENDING = {}
+NOW = 5000
+DB = { peerEnabled = true, debug = {}, debugMode = false }
+function time() return NOW end
+function GetServerTime() return 1797370000 end
+function GetDB() return DB end
+function PeerChannelName() return PEER_NAME end
+function PeerDayKey() return 20802 end
+function GetChannelName(n) return CHANNELS[n] or 0 end
+function JoinTemporaryChannel(n) CALLS[#CALLS + 1] = "temp-chan:" .. n; return 0 end
+function JoinPermanentChannel(n) CALLS[#CALLS + 1] = "permanent:" .. n; return 0 end
+function JoinChannelByName(n) CALLS[#CALLS + 1] = "by-name:" .. n; return 0 end
+function GetChannelList() return end
+function LeaveChannelByName(n) CHANNELS[n] = 0; CALLS[#CALLS + 1] = "leave:" .. n end
+function InCombatLockdown() return false end
+function PeerLeaveOldChannels() return {} end
+function NspShowPeerChannel() return true end
+function PeerSelfProbe() end
+function DbgErr() end
+function PeerListed() return false end
+function PeerChanHeld() return nil end
+C_Timer = { After = function(delay, fn) PENDING[#PENDING + 1] = { d = delay, f = fn } end }
+"""
+
+
+class Machine:
+    def __init__(self, extra=""):
+        self.lua = LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute(PRELUDE + extra + block_source())
+
+    def run(self, code):
+        return self.lua.execute(code)
+
+    def ensure(self, force=False):
+        ok, why = self.lua.execute("return NspChanEnsure(%s)" % ("true" if force else "false"))
+        return bool(ok), str(why)
+
+    def fire(self, delay):
+        """Выполнить отложенный колбэк с заданной задержкой."""
+        self.lua.execute("""
+            local one
+            for i, t in ipairs(PENDING) do
+                if t.d == %d then one = t; table.remove(PENDING, i); break end
+            end
+            if one then one.f() end
+        """ % delay)
+
+    def calls(self):
+        return [str(x) for x in self.lua.globals().CALLS.values()]
+
+    def stats(self):
+        g = self.lua.globals()
+        return {k: str(g.peerStats[k]) for k in
+                ("chanState", "chanWhy", "joinTries", "joinUnconfirmed", "chanName")}
+
+
+class ChannelMachineTest(unittest.TestCase):
+    def test_join_pcall_success_is_not_confirmation(self):
+        """pcall-успех без подтверждения → down, попытка засчитана, backoff."""
+        m = Machine()
+        ok, why = m.ensure()
+        self.assertTrue(ok, why)
+        self.assertIn("temp-chan:nspyg1ua", m.calls())
+        m.fire(3)                       # проверка подтверждения через 3 с
+        st = m.stats()
+        self.assertEqual(st["chanState"], "down",
+                         "вход без подтверждения остался joined: %s" % st)
+        self.assertEqual(st["joinTries"], "1", "попытка не засчитана: %s" % st)
+        self.assertEqual(st["joinUnconfirmed"], "1", st)
+
+    def test_confirmed_join_resets_backoff_and_does_not_rejoin(self):
+        m = Machine()
+        m.ensure()
+        m.run("NspChanUp('notice')")
+        m.fire(3)
+        st = m.stats()
+        self.assertEqual(st["chanState"], "joined", st)
+        self.assertEqual(st["joinTries"], "0", "backoff не сброшен: %s" % st)
+        calls = m.calls()
+        ok, why = m.ensure()
+        self.assertTrue(ok)
+        self.assertEqual(why, "notice", "подтверждённый канал снова переподключают: %s" % st)
+        self.assertEqual(m.calls(), calls, "лишний вход при живом подтверждённом канале")
+
+    def test_successful_send_counts_as_confirmation(self):
+        """Код 0 при отправке поднимает joined и снимает backoff (как notice)."""
+        m = Machine()
+        m.ensure()
+        m.run("NspChanUp('send')")
+        m.fire(3)
+        st = m.stats()
+        self.assertEqual(st["chanState"], "joined", st)
+        self.assertEqual(st["joinTries"], "0", "backoff не сброшен: %s" % st)
+
+    def test_day_change_leaves_yesterday_channel_and_joins_today(self):
+        m = Machine(extra='NSP_CHAN = { name = "nspyg1ta", joined = true, tries = 0, log = {} }\n')
+        m.ensure()
+        calls = m.calls()
+        self.assertIn("leave:nspyg1ta", calls,
+                      "при смене суток не вышли из вчерашнего канала: %s" % calls)
+        self.assertIn("temp-chan:nspyg1ua", calls,
+                      "при смене суток не вошли в сегодняшний канал: %s" % calls)
+
+    def test_phantom_id_after_failed_attempt_leaves_before_join(self):
+        """После обрыва клиент отдаёт фантомный id: вход только после Leave."""
+        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        m.run("NSP_CHAN = { joined = false, tries = 1, nextTry = 0, log = {} }")
+        m.ensure()
+        calls = m.calls()
+        self.assertIn("leave:nspyg1ua", calls,
+                      "фантомный id не снят перед входом: %s" % calls)
+        self.assertIn("temp-chan:nspyg1ua", calls, calls)
+
+    def test_phantom_id_after_reload_is_assumed_not_rejoined(self):
+        """После /reload канал жив: не выходим и не входим заново."""
+        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        ok, why = m.ensure()
+        self.assertTrue(ok)
+        self.assertEqual(why, "assume", "после /reload канал переподключают: %s" % why)
+        self.assertEqual(m.calls(), [], "после /reload с живым каналом дёргали канал")
+
+    def test_combat_holds_the_join(self):
+        m = Machine(extra="function PeerChanHeld() return 'combat' end\n")
+        ok, why = m.ensure()
+        self.assertFalse(ok)
+        self.assertEqual(why, "combat")
+        self.assertEqual(m.calls(), [], "в бою канал трогали: %s" % m.calls())
+
+    def test_backoff_grows_on_repeated_failures(self):
+        m = Machine()
+        m.ensure()
+        m.fire(3)                        # no-confirm -> tries=1, backoff 2
+        ok, why = m.ensure()
+        self.assertFalse(ok, "backoff не удержал повторную попытку: %s" % why)
+        self.assertEqual(why, "wait", why)
+        m.run("NOW = NOW + 2")
+        m.ensure()
+        m.fire(3)                        # no-confirm -> tries=2, backoff 5
+        m.run("NOW = NOW + 5")
+        m.ensure()
+        times = m.stats()["joinTries"]
+        self.assertGreaterEqual(int(times), 2, "tries не растут: %s" % m.stats())
+
+    def test_log_keeps_last_transitions(self):
+        m = Machine()
+        m.ensure()
+        m.fire(3)
+        log = str(m.lua.eval("table.concat(NSP_CHAN.log, ' | ')"))
+        self.assertIn("join", log, "кольцо переходов не пишет вход: %s" % log)
+        self.assertIn("down", log, "кольцо переходов не пишет отказ: %s" % log)
+        self.assertIn("no-confirm", log, log)
+
+    def test_chan_state_lands_in_saved_variables(self):
+        m = Machine()
+        m.ensure()
+        m.fire(3)
+        sv = str(m.lua.eval("peerStats.chanState .. ' ' .. tostring(peerStats.chanWhy)"))
+        self.assertIn("down", sv, "состояние машины не попало в peerStats: %s" % sv)
+        self.assertIn("no-confirm", sv, sv)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
