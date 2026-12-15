@@ -1,6 +1,8 @@
-## NearbySpy 1.7.6
+## NearbySpy 1.7.7
 
-### Fixed: the old exchange channels are left behind
+### Fixed: the exchange channel keeps working
 
-- When the addon joins today's exchange channel, it now leaves the channels of
-  previous days and the old one, so the channel list no longer grows.
+- After a disconnect or /reload the addon now rejoins the exchange channel by
+  itself and retries the entry instead of staying off.
+- The addon now uses a new exchange channel, the same for every updated client.
+- A channel created by hand ("nspya") is no longer left.
