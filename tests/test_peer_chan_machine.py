@@ -26,7 +26,7 @@ MAIN = Path(__file__).resolve().parent.parent / "NearbySpy.lua"
 
 def block_source():
     src = MAIN.read_text(encoding="utf-8")
-    return src[src.index("function PeerJoinChannelNow(db, force)"):
+    return src[src.index("function PeerJoinChannelNow(db, force"):
                src.index("function PeerLogChannel(what)")]
 
 
@@ -149,7 +149,28 @@ class ChannelMachineTest(unittest.TestCase):
         calls = m.calls()
         self.assertIn("leave:nspyg1ua", calls,
                       "фантомный id не снят перед входом: %s" % calls)
-        self.assertIn("temp-chan:nspyg1ua", calls, calls)
+        self.assertTrue(any(c.endswith(":nspyg1ua") and not c.startswith("leave:")
+                            for c in calls), "входа после Leave не было: %s" % calls)
+
+    def test_join_method_rotates_after_failed_attempts(self):
+        """После неудачной попытки вход начинается со следующего способа.
+
+        Живой SV 15.12.2026: joinVia=temp-chan, joinTried="temp-chan=0",
+        chanNoticeN=0, sendCode=7 — temp-chan возвращает 0, а канала на сервере
+        нет; перециклы долбили один и тот же temp и не помогали.
+        """
+        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        m.run("NSP_CHAN = { joined = false, tries = 1, nextTry = 0, log = {} }")
+        m.ensure()
+        first = [c for c in m.calls() if c.endswith(":nspyg1ua") and not c.startswith("leave:")]
+        self.assertTrue(first and first[0].startswith("permanent:"),
+                        "со второй попытки вход должен начинаться с permanent: %s" % m.calls())
+        m2 = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        m2.run("NSP_CHAN = { joined = false, tries = 2, nextTry = 0, log = {} }")
+        m2.ensure()
+        first2 = [c for c in m2.calls() if c.endswith(":nspyg1ua") and not c.startswith("leave:")]
+        self.assertTrue(first2 and first2[0].startswith("by-name:"),
+                        "с третьей попытки вход должен начинаться с by-name: %s" % m2.calls())
 
     def test_phantom_id_after_reload_is_assumed_not_rejoined(self):
         """После /reload канал жив: не выходим и не входим заново."""
@@ -180,6 +201,28 @@ class ChannelMachineTest(unittest.TestCase):
         m.ensure()
         times = m.stats()["joinTries"]
         self.assertGreaterEqual(int(times), 2, "tries не растут: %s" % m.stats())
+
+    def test_repeat_of_same_refusal_does_not_grow_backoff(self):
+        """Повтор code7 при уже опущенном канале — не новая попытка.
+
+        Очередь шлёт каждую секунду и получает 7; каждый отказ гнал tries до
+        потолка, ставил nextTry=+60 с и вытеснял из кольца полезные переходы
+        (SV 15.12.2026: chanLog = восемь строк "down code7" подряд).
+        """
+        m = Machine()
+        m.run("NspChanDown('code7')")
+        m.run("NspChanDown('code7')")
+        m.run("NspChanDown('code7')")
+        st = m.stats()
+        self.assertEqual(st["joinTries"], "1",
+                         "повтор того же отказа накрутил tries: %s" % st)
+        log = str(m.lua.eval("table.concat(NSP_CHAN.log, ' | ')"))
+        self.assertEqual(log.count("down code7"), 1,
+                         "кольцо забито повторами отказа: %s" % log)
+        # другой отказ — снова считается
+        m.run("NspChanDown('no-confirm')")
+        self.assertEqual(m.stats()["joinTries"], "2",
+                         "новый отказ не засчитан: %s" % m.stats())
 
     def test_log_keeps_last_transitions(self):
         m = Machine()

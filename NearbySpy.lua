@@ -5142,7 +5142,7 @@ end
 -- а из Mastercraft, который в ЭТОМ клиенте реально держит свой канал:
 -- JoinTemporaryChannel первым (CH.JoinOurs), дальше постоянный, дальше по имени.
 -- Возврат: joined(boolean), способ/причина(string).
-function PeerJoinChannelNow(db, force)
+function PeerJoinChannelNow(db, force, shift)
     local own = PeerChannelName()
     -- force: после Leave этот клиент может ещё отдавать фантомный номер
     -- умершего канала (GetChannelName > 0) — тогда обычная проверка отвечает
@@ -5165,6 +5165,19 @@ function PeerJoinChannelNow(db, force)
         { type(JoinPermanentChannel) == "function" and JoinPermanentChannel, "permanent" },
         { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
     }
+    -- Ротация порядка после серии безуспешных попыток: pcall-успех первого
+    -- способа ничего не доказывает (temp-канал после перезапуска клиента
+    -- возвращает 0, канала на сервере нет — SV 15.12.2026: joinVia=temp-chan,
+    -- chanNoticeN=0, sendCode=7, relogN=2). Поэтому со 2-й попытки начинаем
+    -- со следующего способа, а не долбим один и тот же.
+    local sh = tonumber(shift) or 0
+    if sh > 0 then
+        local rotated = {}
+        for i = 1, #tries do
+            rotated[i] = tries[((i - 1 + sh) % #tries) + 1]
+        end
+        tries = rotated
+    end
     local lastErr = "no api"
     -- Трассировка ВСЕХ попыток входа. Раньше в SV попадал только последний
     -- успешный via, поэтому «joinWhy=by-name» не говорил, падают ли temp и
@@ -5288,6 +5301,7 @@ function NspChanUp(src)
     st.tries = 0
     st.nextTry = 0
     st.why = nil
+    st.downWhy = nil
     peerStats.joinedAt = now
     peerStats.joinedSrc = st.joinedSrc
     peerStats.joinTries = 0
@@ -5300,8 +5314,19 @@ end
 -- NspChanDown(why) — членство не подтверждено/потеряно: вниз, считаем попытку.
 function NspChanDown(why)
     local st = NspChanState()
+    local w = tostring(why or "?")
+    -- Повтор ТОГО ЖЕ отказа при уже опущенном канале не новая попытка: после
+    -- code7 очередь шлёт снова каждую секунду, и каждый отказ гнал tries до
+    -- потолка, ставил nextTry=+60 с и вытеснял из кольца полезные переходы
+    -- (SV 15.12.2026: chanLog = восемь строк "down code7" подряд).
+    if not st.joined and st.downWhy == w then
+        st.why = w
+        peerStats.chanWhy = w
+        return
+    end
+    st.downWhy = w
     st.joined = false
-    st.why = tostring(why or "?")
+    st.why = w
     st.tries = (st.tries or 0) + 1
     st.nextTry = time() + NspChanBackoff(st.tries)
     peerStats.joinTries = st.tries
@@ -5402,7 +5427,7 @@ function NspChanEnsure(force)
         NspChanLog("leave-stale", tostring(idNow))
     end
     -- 7. Попытка входа: temp -> permanent -> by-name (PeerJoinChannelNow).
-    local okJoin, why = PeerJoinChannelNow(db, true)
+    local okJoin, why = PeerJoinChannelNow(db, true, (st.tries or 0))
     st.joinAt = now
     if not okJoin then
         NspChanDown(why)
@@ -5417,6 +5442,8 @@ function NspChanEnsure(force)
         db.debug.joinAt = now
     end
     NspChanLog("join", why)
+    -- новая попытка входа — новый цикл: повтор того же отказа снова считается
+    st.downWhy = nil
     NspChanAfterJoin(db)
     if type(PeerLeaveOldChannels) == "function" then
         local okL, left = pcall(PeerLeaveOldChannels)
