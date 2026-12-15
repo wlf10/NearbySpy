@@ -6441,7 +6441,7 @@ function NspPublishRealmSid(db, force)
     db.sidTryAt = now
     local ch
     if type(GetChannelName) == "function" and type(PeerChannelName) == "function" then
-        ch = tonumber(GetChannelName(PeerChannelName()))
+        ch = tonumber((GetChannelName(PeerChannelName())))   -- скобки: см. idNow
     end
     if not ch or ch == 0 then return false end
     local payload = "R1;" .. sid .. ";" .. realm
@@ -8191,7 +8191,10 @@ local function ScheduleTick()
             local ownNow = (type(PeerChannelName) == "function") and PeerChannelName() or nil
             local idNow = 0
             if ownNow and type(GetChannelName) == "function" then
-                idNow = tonumber(GetChannelName(ownNow)) or 0
+                -- скобки: GetChannelName отдаёт ДВА значения (id и имя), и без
+                -- них tonumber получил бы имя как основание системы счисления
+                -- (Lua Error «bad argument #2 to tonumber», живой лог 15.12.2026).
+                idNow = tonumber((GetChannelName(ownNow))) or 0
             end
             if idNow == 0 then
                 -- Канала нет. Если сутки сменились по памяти — выйти из старого

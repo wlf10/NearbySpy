@@ -48,7 +48,8 @@ function JoinPeerChannel() JOINS = JOINS + 1 return true end
 -- присутствие сегодняшнего канала: 0 = канала нет, >0 = сидим в нём
 CHAN_PRESENT = 0
 function PeerChannelName() return "nspyg1ua" end
-function GetChannelName(_) return CHAN_PRESENT end
+-- как клиент: ДВА значения (id, имя) — без скобок tonumber упадёт
+function GetChannelName(_) return CHAN_PRESENT, "nspyg1ua" end
 peerStats = {}
 -- таймер запоминает колбэк; тест дёргает его сам нужное число раз
 NEXT = nil
