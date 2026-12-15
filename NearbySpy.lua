@@ -3234,6 +3234,7 @@ function PeerWireSend(db, payload, channel)
             db.debug.peerTransport = "addon"
             peerStats.viaAddon = (peerStats.viaAddon or 0) + 1
         end
+        if peerStats.chanRefused then peerStats.chanRefused = false end
         return true, r1, "addon"
     end
     -- ⚠️ Видимый путь (обычный текст в канал) видят ВСЕ участники канала.
@@ -5127,9 +5128,13 @@ end
 -- а из Mastercraft, который в ЭТОМ клиенте реально держит свой канал:
 -- JoinTemporaryChannel первым (CH.JoinOurs), дальше постоянный, дальше по имени.
 -- Возврат: joined(boolean), способ/причина(string).
-function PeerJoinChannelNow(db)
+function PeerJoinChannelNow(db, force)
     local own = PeerChannelName()
-    if (GetChannelName(own) or 0) > 0 or PeerListed(own) then return true, "already" end
+    -- force: после Leave этот клиент может ещё отдавать фантомный номер
+    -- умершего канала (GetChannelName > 0) — тогда обычная проверка отвечает
+    -- "already" и вход не делается вовсе (живой SV 15.12.2026 после обрыва:
+    -- relogN=1, chanIdNow=0, sendCode=7 — перецикл был, а вход не случился).
+    if not force and ((GetChannelName(own) or 0) > 0 or PeerListed(own)) then return true, "already" end
     local held = PeerChanHeld()
     if held then return false, held end
     -- Порядок проверен живьём (14.12.2026), а не выведен из головы:
@@ -5193,7 +5198,21 @@ function PeerRejoin()
         pcall(LeaveChannelByName, leaving)
     end
     if C_Timer and C_Timer.After then
-        C_Timer.After(2, function() pcall(JoinPeerChannel) end)
+        C_Timer.After(2, function()
+            local db = (type(GetDB) == "function") and GetDB() or nil
+            if db and db.peerEnabled == false then return end
+            if type(PeerJoinChannelNow) == "function" then
+                local okF, resF = pcall(function() return PeerJoinChannelNow(db, true) end)
+                if okF then
+                    peerStats.chanRefused = false
+                    peerStats.chanName = (type(PeerChannelName) == "function") and PeerChannelName() or peerStats.chanName
+                    peerStats.chanDay = (type(PeerDayKey) == "function") and PeerDayKey() or peerStats.chanDay
+                end
+                if not okF then DbgErr("peerRejoin", resF) end
+            else
+                pcall(JoinPeerChannel)
+            end
+        end)
     end
     return true
 end
