@@ -23,6 +23,10 @@
       отдаёт два значения id, имя) — старый канал по версии не покидался
       (живой SV: в списке оставались nspy176a и nspy177a, chanLeft пуст);
       теперь имя берётся из второго значения, старый канал покидается.
+    - вызов PeerLeaveOldChannels стоял только в join-ветке NspChanEnsure, а после
+      /reload идёт assume (канал уже есть) — старый канал снова оставался;
+      перенесён в NspChanAfterJoin (одно место для assume и join), добавлена
+      диагностика peer.leaveDbg (оба значения GetChannelName(i) и причины skip).
 
 Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (2026-10-11): the first public version starts from a clean slate, the history of internal development lives here.
 
