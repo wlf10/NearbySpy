@@ -28,6 +28,7 @@ def run(channels, today="nspy222a", legacy="nearbyspya", has_api=True, day_code=
     lua = LuaRuntime(unpack_returned_tuples=True)
     ch_lua = ",".join('"%s"' % c for c in channels)
     prelude = """
+    peerStats = {}
     CHANNELS = { %s }
     TODAY = "%s"
     LEGACY = "%s"
@@ -100,6 +101,7 @@ class LeaveOldChannelsTest(unittest.TestCase):
         text = src.read_text(encoding="utf-8")
         our = text[text.index("function NspIsOurChannel(nm)"):text.index("local chatFrame = CreateFrame")]
         prelude = """
+peerStats = {}
 CHANNELS = { "nspy176a", "nspy177a" }
 TODAY = "nspy177a"
 LEGACY = "nearbyspya"

@@ -1990,7 +1990,11 @@ end
 -- Возвращает список покинутых имён.
 function PeerLeaveOldChannels()
     local left = {}
+    local dbg = {}
     if type(GetChannelName) ~= "function" or type(LeaveChannelByName) ~= "function" then
+        peerStats.leaveDbg = "no api gn=" .. tostring(type(GetChannelName))
+            .. " lc=" .. tostring(type(LeaveChannelByName)) .. " byid="
+            .. tostring(type(LeaveChannelByID))
         return left
     end
     local today = PeerChannelName()
@@ -2029,6 +2033,7 @@ function PeerLeaveOldChannels()
         -- 1.7.7 в списке остались nspy176a и nspy177a, chanLeft пуст).
         local ok, a1, a2 = pcall(GetChannelName, i)
         local nm = (type(a2) == "string" and a2) or (type(a1) == "string" and a1) or nil
+        dbg[#dbg + 1] = i .. "=" .. tostring(a1) .. "/" .. tostring(a2)
         if ok and nm and nm ~= "" then
             local isOurs = (nm == legacy) or IsDayChannel(nm)
             -- Сравнения ТОЧНЫЕ: префиксное «nm:sub(1, #todayCore) == todayCore»
@@ -2040,9 +2045,13 @@ function PeerLeaveOldChannels()
             if isOurs and not isToday then
                 pcall(LeaveChannelByName, nm)
                 left[#left + 1] = nm
+            else
+                dbg[#dbg + 1] = "skip " .. tostring(nm)
+                    .. (isOurs and " today" or " notours")
             end
         end
     end
+    peerStats.leaveDbg = (table.concat(dbg, " "):sub(1, 220)) .. " | left=" .. table.concat(left, ",")
     return left
 end
 
@@ -2307,6 +2316,7 @@ PeerSync = function()
         chanState = peerStats.chanState,
         chanWhy = peerStats.chanWhy,
         chanLog = peerStats.chanLog,
+        leaveDbg = peerStats.leaveDbg,
         chanLegacy = (type(PeerChannelLegacy) == "function") and PeerChannelLegacy() or nil,
         chanNoticeN = peerStats.noticeN or 0,
         -- сколько раз делали полный перецикл канала и когда последний раз
