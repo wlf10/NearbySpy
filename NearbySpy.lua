@@ -1927,18 +1927,6 @@ function PeerFactionSuffix()
 end
 
 -- Base36 — чтобы имя канала было коротким и детерминированным.
-function PeerB36(n)
-    n = math.floor(tonumber(n) or 0)
-    if n <= 0 then return "0" end
-    local digits = "0123456789abcdefghijklmnopqrstuvwxyz"
-    local out = ""
-    while n > 0 do
-        local d = n % 36
-        out = digits:sub(d + 1, d + 1) .. out
-        n = math.floor(n / 36)
-    end
-    return out
-end
 
 -- Ключ СУТОК по UTC (YYYYMMDD числом). Ротация канала раз в сутки: имя зависит
 -- только от даты, поэтому все клиенты, у которых включён этот режим, считают
@@ -1965,8 +1953,8 @@ function PeerDayKey()
 end
 
 -- Имя канала на СЕГОДНЯ: nspy + base36(номер суток UTC) + суффикс фракции.
--- Номер суток = floor(GetServerTime()/86400): 14.12.2026 → 20801 → base36 "g2h"
--- → "nspyg2ha" для Альянса. Имя меняется ровно в 00:00 UTC.
+-- Номер суток = floor(GetServerTime()/86400): 14.12.2026 → 20801 → base36 "g1t"
+-- → "nspyg1ta" для Альянса. Имя меняется ровно в 00:00 UTC.
 -- Global on purpose — главный чанк стоит у потолка Lua 5.1 в 200 top-level locals.
 function PeerChannelName()
     return "nspy" .. PeerB36(PeerDayKey()) .. PeerFactionSuffix()
@@ -1994,11 +1982,28 @@ function PeerLeaveOldChannels()
     local okId, todayId = pcall(GetChannelName, today)
     if not okId then todayId = nil end
     local legacy = PeerChannelLegacy()
+    -- «Наш суточный» = nspy + base36(номер суток UTC) + необязательный суффикс
+    -- фракции. Просто «начинается с nspy» нельзя: владелец создал себе канал
+    -- "nspya" вручную (15.12.2026) — такой аддон трогать не должен.
+    local function IsDayChannel(nm)
+        local tail = nm:sub(5)
+        if tail == "" then return false end
+        local cands = { tail }
+        local last = tail:sub(-1)
+        if last == "a" or last == "h" then cands[2] = tail:sub(1, -2) end
+        for _, c in ipairs(cands) do
+            if c ~= "" and c:match("^[0-9a-z]+$") then
+                local n = tonumber(c, 36)
+                -- 20000 — середина 2024, 30000 — примерно 2052 год
+                if n and n >= 20000 and n <= 30000 then return true end
+            end
+        end
+        return false
+    end
     for i = 1, 20 do
         local ok, nm = pcall(GetChannelName, i)
         if ok and type(nm) == "string" and nm ~= "" then
-            -- «наш» канал = старый nearbyspya* либо суточный nspy<base36>:
-            local isOurs = (nm == legacy) or nm:match("^nspy[0-9a-z]+$") ~= nil
+            local isOurs = (nm == legacy) or IsDayChannel(nm)
             -- Сравнения ТОЧНЫЕ: префиксное «nm:sub(1, #todayCore) == todayCore»
             -- ловит вчерашние каналы с той же начальной частью (todayCore
             -- "nspy1" — префикс канала "nspy111a") и не даёт из них выйти.
@@ -2531,17 +2536,6 @@ NSP_REALM_CODES = {
 }
 
 -- Base36. tonumber(s, 36) в Lua 5.1 есть, обратной функции нет.
-function PeerB36(n)
-    n = tonumber(n) or 0
-    if n <= 0 then return "0" end
-    local digits, s = "0123456789abcdefghijklmnopqrstuvwxyz", ""
-    while n > 0 do
-        local d = n % 36
-        s = digits:sub(d + 1, d + 1) .. s
-        n = math.floor(n / 36)
-    end
-    return s
-end
 
 -- PeerRealmCode(realm) -> код или nil, если мира нет в таблице.
 function PeerRealmCode(realm)
@@ -2697,6 +2691,18 @@ end
 
 
 
+
+function PeerB36(n)
+    n = tonumber(n) or 0
+    if n <= 0 then return "0" end
+    local digits, s = "0123456789abcdefghijklmnopqrstuvwxyz", ""
+    while n > 0 do
+        local d = n % 36
+        s = digits:sub(d + 1, d + 1) .. s
+        n = math.floor(n / 36)
+    end
+    return s
+end
 
 -- Peers now carry the place as well (protocol N3, fields 9-12). A chat message
 -- is capped by the client at 255 bytes, so the payload is built with a budget and

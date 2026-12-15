@@ -27,6 +27,15 @@ def name_block() -> str:
     return SOURCE[start:end]
 
 
+def _b36_block() -> str:
+    """Срез настоящей PeerB36 из исходника: она живёт в блоке кодов N7, а
+    эти харнессы режут только блок имени канала."""
+    src = SOURCE  # здесь SOURCE — уже текст
+    i = src.index("function PeerB36(n)")
+    j = src.index("\nend", i) + 4
+    return src[i:j] + "\n"
+
+
 PRELUDE = """
 PEER_CHANNEL_BASE = "nearbyspy"
 function UnitFactionGroup() return FACTION end
@@ -48,6 +57,7 @@ def build(day="20261214", faction="Alliance"):
         'FACTION = "%s"\n' % faction
         + PRELUDE
         + name_block()
+        + _b36_block()
         + "\nreturn { name = PeerChannelName(), legacy = PeerChannelLegacy(),\n"
         + "  b36 = PeerB36(20261214), b36zero = PeerB36(0), b36edge = PeerB36(35) }\n"
     )
@@ -80,6 +90,7 @@ class ChannelNameRotationTest(unittest.TestCase):
             "os = { date = function() return '20261215' end }\n"
             "function date() return '20261215' end\n"
             + name_block()
+            + _b36_block()
             + "\nreturn PeerChannelName()\n"
         )
         b = str(lua.execute(b_chunk))

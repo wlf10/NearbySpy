@@ -60,19 +60,28 @@ def run(channels, today="nspy222a", legacy="nearbyspya", has_api=True, day_code=
 
 class LeaveOldChannelsTest(unittest.TestCase):
     def test_leaves_legacy_and_yesterdays_but_not_today(self):
-        left, n = run(["1. Общий", "nearbyspya", "nspy111a", "nspy222a", "nspy333h"], day_code="2")
+        # nspyg1uh — сегодняшний канал Орды: сегодняшний по дню, остаётся
+        left, n = run(["1. Общий", "nearbyspya", "nspyg1ta", "nspyg1ua", "nspyg1uh", "nspyg1th"],
+                      today="nspyg1ua", day_code="g1u")
         got = sorted(left.split(",")) if left else []
-        self.assertEqual(got, ["nearbyspya", "nspy111a", "nspy333h"],
+        self.assertEqual(got, ["nearbyspya", "nspyg1ta", "nspyg1th"],
                          "покинуты не те каналы: %s" % got)
         self.assertEqual(n, 3, "счётчик покинутых: %s" % n)
 
     def test_today_channel_survives_when_faction_is_unknown(self):
         """Если UnitFactionGroup не отдал фракцию, today = "nspy1" без суффикса,
         а канал называется "nspy1h" — выходить из него нельзя."""
-        left, n = run(["nspy1h", "nspy0h"], today="nspy1", day_code="1")
+        left, n = run(["nspyg1uh", "nspyg1ta"], today="nspyg1u", day_code="g1u")
         got = sorted(left.split(",")) if left else []
-        self.assertEqual(got, ["nspy0h"],
+        self.assertEqual(got, ["nspyg1ta"],
                          "сегодняшний канал покинут при пустом суффиксе фракции: %s" % got)
+
+    def test_hand_made_nspya_channel_is_not_ours(self):
+        """Владелец создал себе канал "nspya" вручную (15.12.2026) — его
+        покидать нельзя: формат дня = nspy + base36(номер суток) + a/h."""
+        left, n = run(["nspya", "nspyg1ua", "nspyg1ta"], today="nspyg1ua", day_code="g1u")
+        got = sorted(left.split(",")) if left else []
+        self.assertEqual("nspya" in got, False, "ручной канал покинут: %s" % got)
 
     def test_foreign_channels_are_untouched(self):
         left, n = run(["1. Общий", "2. ОборонаЛокальный", "nspy222a"])

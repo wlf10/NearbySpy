@@ -29,6 +29,15 @@ from lupa.lua51 import LuaRuntime
 SOURCE = Path(__file__).resolve().parents[1] / "NearbySpy.lua"
 
 
+def _b36_block() -> str:
+    """Срез настоящей PeerB36 из исходника: она живёт в блоке кодов N7, а
+    эти харнессы режут только блок имени канала."""
+    src = SOURCE.read_text(encoding="utf-8")
+    i = src.index("function PeerB36(n)")
+    j = src.index("\nend", i) + 4
+    return src[i:j] + "\n"
+
+
 def lua_map(d):
     """Lua-таблица {ключ = число} из питоновского словаря."""
     d = d or {}
@@ -51,6 +60,7 @@ class PeerChannelNameTests(unittest.TestCase):
             "FACTION = " + faction_expr + "\n"
             "UnitFactionGroup = function(_) return FACTION, FACTION end\n"
             + block
+            + _b36_block()
         )
         return str(lua.globals()["PeerChannelName"]())
 
@@ -84,7 +94,7 @@ class PeerChannelNameTests(unittest.TestCase):
             source.index("local PEER_QUEUE_MAX")
         ]
         lua = LuaRuntime(unpack_returned_tuples=True)
-        lua.execute("UnitFactionGroup = function() error('boom') end\n" + block)
+        lua.execute("UnitFactionGroup = function() error('boom') end\n" + block + _b36_block())
         name = str(lua.globals()["PeerChannelName"]())
         # сломанный API фракции не должен ломать имя: остаётся ротационное имя
         # без суффикса (nspy<base36 даты>)
@@ -121,7 +131,7 @@ class PeerJoinTests(unittest.TestCase):
             "JoinChannelByName = function(n) JOINS[#JOINS + 1] = n end\n"
             "ChatFrame_RemoveChannel = nil\n"
             "time = function() return 1000 end\n"
-            + block + "\nTestJoin = JoinPeerChannel\n"
+            + block + _b36_block() + "\nTestJoin = JoinPeerChannel\n"
         )
         lua.globals()["TestJoin"]()
         joins = lua.globals()["JOINS"]
