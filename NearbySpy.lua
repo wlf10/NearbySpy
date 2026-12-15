@@ -2023,8 +2023,13 @@ function PeerLeaveOldChannels()
         return false
     end
     for i = 1, 20 do
-        local ok, nm = pcall(GetChannelName, i)
-        if ok and type(nm) == "string" and nm ~= "" then
+        -- GetChannelName(i) по индексу отдаёт ДВА значения (id, имя) — берём
+        -- имя, а не первое (раньше nm = id-число, type(nm) ~= "string", и цикл
+        -- не выходил НИ ИЗ ОДНОГО канала: живой SV 15.12.2026 — после релиза
+        -- 1.7.7 в списке остались nspy176a и nspy177a, chanLeft пуст).
+        local ok, a1, a2 = pcall(GetChannelName, i)
+        local nm = (type(a2) == "string" and a2) or (type(a1) == "string" and a1) or nil
+        if ok and nm and nm ~= "" then
             local isOurs = (nm == legacy) or IsDayChannel(nm)
             -- Сравнения ТОЧНЫЕ: префиксное «nm:sub(1, #todayCore) == todayCore»
             -- ловит вчерашние каналы с той же начальной частью (todayCore

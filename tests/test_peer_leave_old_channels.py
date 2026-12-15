@@ -39,10 +39,10 @@ def run(channels, today="nspy222a", legacy="nearbyspya", has_api=True, day_code=
     LEFT = {}
     CALLS = {}
     function LeaveChannelByName(n) CALLS[#CALLS + 1] = n end
-    -- этот клиент отдаёт по номеру (имя, id) — как в PeerChannelList
+    -- как живой клиент: по индексу возвращает ДВА значения (id, имя)
     function GetChannelName(i)
         local nm = CHANNELS[i]
-        if nm then return nm, i end
+        if nm then return i, nm end
         return nil
     end
     """ % (ch_lua, today, legacy, day_code)
@@ -82,6 +82,57 @@ class LeaveOldChannelsTest(unittest.TestCase):
         left, n = run(["nspya", "nspyg1ua", "nspyg1ta"], today="nspyg1ua", day_code="g1u")
         got = sorted(left.split(",")) if left else []
         self.assertEqual("nspya" in got, False, "ручной канал покинут: %s" % got)
+
+    def test_index_lookup_uses_the_name_second_value(self):
+        """GetChannelName(i) отдаёт (id, имя) — раньше бралось первое (число).
+
+        Живой SV 15.12.2026 после релиза 1.7.7: в списке остались nspy176a и
+        nspy177a, chanLeft пуст — перебор не выходил ни из одного канала.
+        """
+        left, n = run(["nearbyspya", "nspyg1ua"], today="nspyg1ua", day_code="g1u")
+        got = sorted(left.split(",")) if left else []
+        self.assertEqual(got, ["nearbyspya"],
+                         "выход из старого канала не сработал: %s" % got)
+
+    def test_version_named_old_channel_is_left(self):
+        """Смена версии: nspy176a покидается, nspy177a остаётся."""
+        src = Path(__file__).resolve().parents[1] / "NearbySpy.lua"
+        text = src.read_text(encoding="utf-8")
+        our = text[text.index("function NspIsOurChannel(nm)"):text.index("local chatFrame = CreateFrame")]
+        prelude = """
+CHANNELS = { "nspy176a", "nspy177a" }
+TODAY = "nspy177a"
+LEGACY = "nearbyspya"
+DAY_CODE = "g1u"
+PEER_CHANNEL_LEGACY = { 'nearbyspydata' }
+PEER_CHANNEL_BASE = 'nearbyspy'
+function PeerChannelName() return TODAY end
+function PeerChannelLegacy() return LEGACY end
+function PeerB36() return DAY_CODE end
+function PeerDayKey() return 1 end
+CALLS = {}
+function LeaveChannelByName(n) CALLS[#CALLS + 1] = n end
+function GetChannelName(i)
+    if type(i) == "number" then
+        local nm = CHANNELS[i]
+        if nm then return i, nm end
+        return nil
+    end
+    for idx, nm in ipairs(CHANNELS) do
+        if nm == i then return idx, nm end
+    end
+    return nil
+end
+"""
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        chunk = (
+            prelude + our + leave_block()
+            + "\nPeerLeaveOldChannels()\n"
+            + "return table.concat(CALLS, ',')\n"
+        )
+        got = str(lua.execute(chunk))
+        self.assertIn("nspy176a", got, "старый канал по версии не покинут: %s" % got)
+        self.assertNotIn("nspy177a", got, "покинут текущий канал: %s" % got)
 
     def test_foreign_channels_are_untouched(self):
         left, n = run(["1. Общий", "2. ОборонаЛокальный", "nspy222a"])
