@@ -8181,11 +8181,33 @@ local function ScheduleTick()
         -- создать. Проверяем раз в 30 с (каждый 15-й тик по 2 с): переключение
         -- не обязано быть посекундным, а вызов GetServerTime каждый тик — лишний
         -- шум (решение владельца, 14.12.2026).
-        if PeerDue("nextDayCheck", 30)
-            and type(PeerDayKey) == "function" and type(PeerRejoin) == "function"
-            and (peerStats.chanDay or 0) ~= PeerDayKey() then
-            if PeerRejoin() then
-                peerStats.chanDay = PeerDayKey()
+        if PeerDue("nextDayCheck", 30) and type(PeerDayKey) == "function" then
+            -- Смотрим на ФАКТИЧЕСКИЙ канал, а не только на память: chanDay живёт
+            -- в peerStats и после /reload пуст — раньше это выглядело как смена
+            -- суток, PeerRejoin выходил из канала и (если вход не удавался)
+            -- аддон навсегда оставался без канала (владелец 15.12.2026: «почему
+            -- я не в чате и нет peer данных» — chanIdNow=0, sendCode=7).
+            local nowDay = PeerDayKey()
+            local ownNow = (type(PeerChannelName) == "function") and PeerChannelName() or nil
+            local idNow = 0
+            if ownNow and type(GetChannelName) == "function" then
+                idNow = tonumber(GetChannelName(ownNow)) or 0
+            end
+            if idNow == 0 then
+                -- Канала нет. Если сутки сменились по памяти — выйти из старого
+                -- и войти в новый (PeerRejoin); иначе канал просто потерян
+                -- (reload, обрыв) — войти заново.
+                if type(PeerRejoin) == "function" and peerStats.chanDay
+                    and peerStats.chanDay ~= nowDay then
+                    if PeerRejoin() then peerStats.chanDay = nowDay end
+                elseif type(JoinPeerChannel) == "function" then
+                    pcall(JoinPeerChannel)
+                end
+            else
+                -- Сидим в сегодняшнем канале — просто запомнить (память после
+                -- /reload пуста, но канал на месте — выходить не из чего).
+                peerStats.chanDay = nowDay
+                peerStats.chanName = ownNow
             end
         end
         if PeerDue("nextGuild", NSP_CONST.GUILD_REFRESH or 3600) then
