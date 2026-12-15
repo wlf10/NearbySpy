@@ -26,16 +26,18 @@ SOURCE = Path(__file__).resolve().parents[1] / "NearbySpy.lua"
 class IsPeerChannelTests(unittest.TestCase):
     def setUp(self):
         source = SOURCE.read_text(encoding="utf-8")
-        block = source[
-            source.index("local function IsPeerChannel(channelName)"):
-            source.index("-- Hide only our data messages")
-        ]
+        block = (
+            source[source.index("function NspIsOurChannel(nm)"):
+                   source.index("local chatFrame = CreateFrame")]
+            + source[source.index("local function IsPeerChannel(channelName)"):
+                     source.index("-- Hide only our data messages")]
+        )
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute(
             'PEER_CHANNEL_BASE = "nearbyspy"\n'
             'PEER_CHANNEL_LEGACY = { "nearbyspydata", "nearbyspydata_a", "nearbyspydata_h" }\n'
             "canaccessvalue = nil\n"
-            + block + "\nTestIsPeer = IsPeerChannel\n"
+            + block + "\nTestIsPeer = IsPeerChannel\nTestOurName = NspIsOurChannel\nTestNoticeLine = HasOurChannelInLine\n"
         )
 
     def is_peer(self, name):
@@ -76,6 +78,27 @@ class IsPeerChannelTests(unittest.TestCase):
         for name in ("General", "Trade", "1. General", "nearbyspyzz",
                      "nearbyspyh_deep", "worlddefense", ""):
             self.assertFalse(self.is_peer(name), name)
+
+    def test_daily_channels_are_ours(self):
+        """Суточные имена nspy<base36 дня>[a|h] — свои (15.12.2026).
+
+        Раньше три места искали только "nearbyspy", и серверные notice по
+        nspyg1ua игнорировались целиком (chanNoticeN=0 весь день).
+        """
+        for name in ("nspyg1ua", "nspyg1uh", "nspyg1ta", "2. nspyg1ua", "NSPYG1UA"):
+            self.assertTrue(self.is_peer(name), name)
+
+    def test_hand_made_nspya_is_not_ours(self):
+        """Владелец создал канал "nspya" руками — аддон не должен его трогать."""
+        for name in ("nspya", "nspyh", "nspy", "nspy-1a", "nspyg1ua2"):
+            self.assertFalse(self.is_peer(name), name)
+
+    def test_notice_line_with_daily_channel_is_recognised(self):
+        """Строка notice сервера по суточному каналу — наша."""
+        f = self.lua.globals()["TestNoticeLine"]
+        self.assertTrue(bool(f("YOU_JOINED | 2. nspyg1ua | 0")))
+        self.assertTrue(bool(f("You joined channel: 2. nspyg1ua")))
+        self.assertFalse(bool(f("YOU_JOINED | 4. Общий | 0")))
 
     def test_non_string_is_not_peer(self):
         self.assertFalse(self.is_peer(None))

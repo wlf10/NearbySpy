@@ -15,6 +15,7 @@ class PeerDiagnosticsTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         peer = source[source.index("-- shared record/upsert") : source.index("-- Race -> faction")]
         filtering = source[source.index("local function IsPeerChannel") : source.index("if WorldFrame and WorldFrame.HookScript")]
+        our_names = source[source.index("function NspIsOurChannel(nm)") : source.index("local chatFrame = CreateFrame")]
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute(
             "local REAP_SECONDS, newThisSession = 600, 0\n"
@@ -32,6 +33,8 @@ class PeerDiagnosticsTests(unittest.TestCase):
             "local DB = {players = {}, debug = {}, peerEnabled = true, game = 'forever', peerAllRealms = true}\n"
             "local function GetDB() return DB end\n"
             "local PEER_CHANNEL = 'nearbyspydata'\n"
+            "PEER_CHANNEL_BASE = 'nearbyspy'\n"
+            "PEER_CHANNEL_LEGACY = { 'nearbyspydata', 'nearbyspydata_a', 'nearbyspydata_h' }\n"
             "GetChannelName = function(_) return 1, '1. nearbyspydata' end\n"
             "JoinChannelByName = function(_) end\n"
             "REMOVES, MESSAGES = {}, {}\n"
@@ -43,6 +46,7 @@ class PeerDiagnosticsTests(unittest.TestCase):
             "ChatFrame_AddMessageEventFilter = AddFilter\n"
             + CONST_PRELUDE + "\n" + RACE_PRELUDE + "\n" + REC_PRELUDE + "\n"
             + peer + "\n"
+            + our_names + "\n"
             + filtering + "\n"
             "TestReceive = ReceivePeerMessage\n"
             "TestDB = DB\n"

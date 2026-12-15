@@ -3235,6 +3235,9 @@ function PeerWireSend(db, payload, channel)
             peerStats.viaAddon = (peerStats.viaAddon or 0) + 1
         end
         if peerStats.chanRefused then peerStats.chanRefused = false end
+        -- Успешная отправка (код 0) — тоже подтверждение: сервер знает наш канал.
+        peerStats.joinedAt = time()
+        peerStats.joinedSrc = "send"
         return true, r1, "addon"
     end
     -- ⚠️ Видимый путь (обычный текст в канал) видят ВСЕ участники канала.
@@ -5229,6 +5232,30 @@ local function JoinPeerChannel()
         db.debug.joinWhy = okJoin and nil or tostring(why)
         if okJoin then
             peerStats.joinTries = 0
+            peerStats.joinAt = time()
+            -- Успех pcall — это «клиент принял вызов», а не «сервер подтвердил
+            -- вход»: JoinTemporaryChannel вернул 0, канала на сервере нет, а
+            -- GetChannelName отдаёт фантомный id (живой SV 15.12.2026: via=
+            -- temp-chan, chanIdNow=0, sendCode=7 больше часа). Поэтому через
+            -- 3 с проверяем, есть ли ПОДТВЕРЖДЕНИЕ (notice сервера по нашему
+            -- каналу или успешная отправка кодом 0). Нет — считаем попытку
+            -- неудачной и делаем полный перецикл (до 12 раз, PeerRejoin
+            -- троттлит 30 с).
+            if C_Timer and C_Timer.After then
+                C_Timer.After(3, function()
+                    local dbC = (type(GetDB) == "function") and GetDB() or nil
+                    if dbC and dbC.peerEnabled == false then return end
+                    if (peerStats.joinedAt or 0) >= (peerStats.joinAt or 0) then
+                        peerStats.joinTries = 0
+                        return
+                    end
+                    peerStats.joinUnconfirmed = (peerStats.joinUnconfirmed or 0) + 1
+                    peerStats.joinTries = (peerStats.joinTries or 0) + 1
+                    if peerStats.joinTries <= 12 and type(PeerRejoin) == "function" then
+                        pcall(PeerRejoin)
+                    end
+                end)
+            end
             peerStats.chanDay = PeerDayKey and PeerDayKey() or 0
             -- Имя канала, в котором реально сидим: при смене суток надо выйти
             -- именно из НЕГО, а не из вычисленного по новой дате.
@@ -13441,7 +13468,7 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             if okL and type(l) == "table" then
                 for i = 1, #l, 2 do
                     local cid, cname = l[i], l[i + 1]
-                    if type(cname) == "string" and cname:lower():find(PEER_CHANNEL_BASE, 1, true) then
+                    if type(cname) == "string" and NspIsOurChannel(cname) then
                         listed[#listed + 1] = tostring(cid) .. ":" .. cname
                     end
                 end
@@ -13562,24 +13589,60 @@ end
 --   text, playerName, languageName, channelName, playerName2, specialFlags, ...
 -- i.e. the speaker is the event's 2nd argument (after the event name) —
 -- confirmed on the live beta via SV dumps (11.10.2026).
-local chatFrame = CreateFrame("Frame")
-local function IsPeerChannel(channelName)
-    if type(channelName) ~= "string" or (canaccessvalue and not canaccessvalue(channelName)) then return false end
-    channelName = channelName:lower()
-    -- Снимаем клиентский префикс "1. ": имя канала приходит и с ним, и без.
-    local base = channelName:match("^%d+%. (.+)$") or channelName
+-- NspIsOurChannel(nm) — ОДНО место, где решается «это наш канал обмена».
+-- Нужно везде: фильтр чата, notice сервера, /nspy peer chan. До этого три
+-- места сравнивали имя с "nearbyspy" напрямую, а после перехода на суточные
+-- имена (nspy<base36-суток>[a|h], 15.12.2026) перестали узнавать свой же
+-- канал: серверные notice игнорировались (chanNoticeN=0, THROTTLED не ловился),
+-- строки старого протокола не прятались из чата, в списке каналов суточного
+-- не было. Global on purpose — главный чанк у потолка Lua 5.1.
+function NspIsOurChannel(nm)
+    if type(nm) ~= "string" then return false end
+    local base = nm:lower():gsub("^%s+", ""):gsub("%s+$", "")
+    base = base:match("^%d+%. (.+)$") or base
     if base == PEER_CHANNEL_BASE then return true end
-    -- Фракционный вариант: базовое имя плюс РОВНО один буквенно-цифровой
-    -- символ (nearbyspya / nearbyspyh и любые будущие). Больше одного быть не
-    -- может: подчёркивание в имени канала клиент не принимает, а сравнение по
-    -- префиксу без этой границы съело бы чужой канал.
+    -- Фракционный вариант прежнего имени: база + РОВНО один символ
+    -- (подчёркивание клиент не принимает).
     if base:match("^" .. PEER_CHANNEL_BASE .. "[%w]$") then return true end
-    -- Старые имена канала: сообщения того же протокола, их тоже прячем из чата,
-    -- чтобы после переименования старые строки не сыпались игроку.
     for _, legacy in ipairs(PEER_CHANNEL_LEGACY) do
         if base == legacy then return true end
     end
+    -- Суточный канал: nspy + base36(номер суток UTC) + необязательный суффикс
+    -- фракции. Диапазон 20000..30000 отсекает ручные имена вроде "nspya"
+    -- (владелец создал такой сам 15.12.2026 — его трогать нельзя).
+    local tail = base:match("^nspy([0-9a-z]+)$")
+    if tail then
+        local cands = { tail }
+        local last = tail:sub(-1)
+        if last == "a" or last == "h" then cands[2] = tail:sub(1, -2) end
+        for _, c in ipairs(cands) do
+            if c ~= "" then
+                local n = tonumber(c, 36)
+                if n and n >= 20000 and n <= 30000 then return true end
+            end
+        end
+    end
     return false
+end
+
+-- HasOurChannelInLine(line) — есть ли в строке события (notice сервера) имя
+-- нашего канала: args склеены через " | ", имя может прийти как "2. nspyg1ua"
+-- или внутри текста "You joined channel: 2. nspyg1ua".
+function HasOurChannelInLine(line)
+    if type(line) ~= "string" then return false end
+    for part in string.gmatch(line, "[^|]+") do
+        if NspIsOurChannel(part) then return true end
+        for w in string.gmatch(part, "[%w%.]+") do
+            if NspIsOurChannel(w) then return true end
+        end
+    end
+    return false
+end
+
+local chatFrame = CreateFrame("Frame")
+local function IsPeerChannel(channelName)
+    if type(channelName) ~= "string" or (canaccessvalue and not canaccessvalue(channelName)) then return false end
+    return NspIsOurChannel(channelName)
 end
 -- Hide only our data messages, never suppress channel notices or other channels.
 local addMessageFilter = ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter or ChatFrame_AddMessageEventFilter
@@ -13687,8 +13750,17 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
                 local parts = {}
                 for i = 1, 9 do parts[i] = PeerEsc(select(i, ...), 40) end
                 local line = table.concat(parts, " | ")
-                if line:lower():find(PEER_CHANNEL_BASE, 1, true) then
+                if HasOurChannelInLine(line) then
                     D("Channel notice: " .. line)
+                    -- Подтверждение членства от сервера: любое notice по нашему
+                    -- каналу (кроме выхода) означает, что сервер нас знает.
+                    if line:lower():find("you_left", 1, true) then
+                        peerStats.joinedOut = (peerStats.joinedOut or 0) + 1
+                        peerStats.joinedAt = 0
+                    else
+                        peerStats.joinedAt = time()
+                        peerStats.joinedSrc = "notice"
+                    end
                     -- Сервер САМ сообщает, что канал не принимает сообщения
                     -- так часто ("THROTTLED"). Это точнее любого расчёта: на
                     -- живых метках интервал между отправками был 4-6 секунд, а
