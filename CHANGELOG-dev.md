@@ -19,6 +19,10 @@
       аддона падал, канал не поднимался;
     - аддон больше не выходит из канала «nspya», созданного игроком вручную
       (признак своего канала сужен до суточных/версионных имён и legacy).
+    - PeerLeaveOldChannels брал id вместо имени из GetChannelName(i) (функция
+      отдаёт два значения id, имя) — старый канал по версии не покидался
+      (живой SV: в списке оставались nspy176a и nspy177a, chanLeft пуст);
+      теперь имя берётся из второго значения, старый канал покидается.
 
 Cut from the NearbySpy.lua header when the version was publicly reset to 1.0.0 (2026-10-11): the first public version starts from a clean slate, the history of internal development lives here.
 
