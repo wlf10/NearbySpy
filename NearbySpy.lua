@@ -5296,6 +5296,9 @@ end
 
 -- Задержки повторов входа, сек.
 NSP_CHAN_BACKOFF = { 2, 5, 10, 30, 60 }
+-- Пауза перед ПЕРВЫМ входом после загрузки/перезагрузки UI, сек: чат-подсистема
+-- клиента ещё дособирается, и мгновенный вход после /reload попадает в отказ.
+NSP_CHAN_BOOT_DELAY = 5
 
 function NspChanState()
     if type(NSP_CHAN) ~= "table" then
@@ -5464,6 +5467,15 @@ function NspChanEnsure(force)
     local st = NspChanState()
     local own = PeerChannelName()
     local now = time()
+    -- 0. Пауза перед первым входом после загрузки/перезагрузки UI: ждём
+    -- NSP_CHAN_BOOT_DELAY секунд, потом машина входит как обычно.
+    if not st.bootDone then
+        st.bootDone = true
+        st.nextTry = now + (NSP_CHAN_BOOT_DELAY or 5)
+        NspChanLog("boot-wait", NSP_CHAN_BOOT_DELAY or 5)
+        NspChanSchedule(NSP_CHAN_BOOT_DELAY or 5)
+        return false, "boot"
+    end
     -- 1. Смена суток UTC: имя другое — выйти из того канала, где сидели.
     if st.name and st.name ~= own then
         if type(LeaveChannelByName) == "function" then pcall(LeaveChannelByName, st.name) end

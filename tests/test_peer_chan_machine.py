@@ -35,6 +35,7 @@ PEER_NAME = "nspyg1ua"
 PEER_CHANNEL_BASE = "nearbyspy"
 PEER_CHANNEL_LEGACY = { "nearbyspydata" }
 peerStats = { probeDone = true }
+NSP_CHAN = { joined = false, tries = 0, nextTry = 0, log = {}, logN = 0, bootDone = true }
 peerChatVisible = false
 CHANNELS = {}
 CALLS = {}
@@ -133,7 +134,7 @@ class ChannelMachineTest(unittest.TestCase):
         self.assertEqual(st["joinTries"], "0", "backoff не сброшен: %s" % st)
 
     def test_day_change_leaves_yesterday_channel_and_joins_today(self):
-        m = Machine(extra='NSP_CHAN = { name = "nspyg1ta", joined = true, tries = 0, log = {} }\n')
+        m = Machine(extra='NSP_CHAN = { name = "nspyg1ta", joined = true, tries = 0, log = {}, bootDone = true }\n')
         m.ensure()
         calls = m.calls()
         self.assertIn("leave:nspyg1ta", calls,
@@ -144,7 +145,7 @@ class ChannelMachineTest(unittest.TestCase):
     def test_phantom_id_after_failed_attempt_leaves_before_join(self):
         """После обрыва клиент отдаёт фантомный id: вход только после Leave."""
         m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
-        m.run("NSP_CHAN = { joined = false, tries = 1, nextTry = 0, log = {} }")
+        m.run("NSP_CHAN = { joined = false, tries = 1, nextTry = 0, log = {}, bootDone = true }")
         m.ensure()
         calls = m.calls()
         self.assertIn("leave:nspyg1ua", calls,
@@ -160,13 +161,13 @@ class ChannelMachineTest(unittest.TestCase):
         нет; перециклы долбили один и тот же temp и не помогали.
         """
         m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
-        m.run("NSP_CHAN = { joined = false, tries = 1, nextTry = 0, log = {} }")
+        m.run("NSP_CHAN = { joined = false, tries = 1, nextTry = 0, log = {}, bootDone = true }")
         m.ensure()
         first = [c for c in m.calls() if c.endswith(":nspyg1ua") and not c.startswith("leave:")]
         self.assertTrue(first and first[0].startswith("by-name:"),
                         "со второй попытки вход должен начинаться с by-name: %s" % m.calls())
         m2 = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
-        m2.run("NSP_CHAN = { joined = false, tries = 2, nextTry = 0, log = {} }")
+        m2.run("NSP_CHAN = { joined = false, tries = 2, nextTry = 0, log = {}, bootDone = true }")
         m2.ensure()
         first2 = [c for c in m2.calls() if c.endswith(":nspyg1ua") and not c.startswith("leave:")]
         self.assertTrue(first2 and first2[0].startswith("temp-chan:"),
@@ -227,6 +228,19 @@ class ChannelMachineTest(unittest.TestCase):
         m.run("NspChanDown('no-confirm')")
         self.assertEqual(m.stats()["joinTries"], "2",
                          "новый отказ не засчитан: %s" % m.stats())
+
+    def test_boot_pause_before_first_join(self):
+        """После загрузки/перезагрузки UI первый вход отложен на паузу."""
+        m = Machine(extra="NSP_CHAN = nil\n")
+        ok, why = m.ensure()
+        self.assertFalse(ok, "первый вход после загрузки не отложен: %s" % why)
+        self.assertEqual(why, "boot")
+        self.assertNotIn("permanent:nspyg1ua", m.calls(),
+                         "вход сделан до паузы: %s" % m.calls())
+        m.run("NOW = NOW + 5")       # пауза истекла
+        m.fire(5)                    # таймер паузы — машина входит
+        self.assertIn("permanent:nspyg1ua", m.calls(),
+                      "после паузы входа не было: %s" % m.calls())
 
     def test_log_keeps_last_transitions(self):
         m = Machine()

@@ -121,6 +121,7 @@ class PeerJoinTests(unittest.TestCase):
             "PEER_CHANNEL_LEGACY = { 'nearbyspydata', 'nearbyspydata_a', 'nearbyspydata_h' }\n"
             "PEER_CHANNEL_BASE = 'nearbyspy'\n"
             "peerStats = { leftStale = nil }\n"
+            "NSP_CHAN = { joined = false, tries = 0, nextTry = 0, log = {}, bootDone = true }\n"
             "LEAVES = {}\n"
             "LeaveChannelByName = function(n) LEAVES[#LEAVES + 1] = n end\n"
             "CHANNEL_NAME = '" + channel_name + "'\n"
