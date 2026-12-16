@@ -131,8 +131,7 @@ class ChannelMachineTest(unittest.TestCase):
         запасной nspy178a не создавался.
         """
         m = Machine()
-        m.ensure()
-        m.run("NspChanUp('send')")
+        m.run("NspChanUp('send')")     # без ensure: канал «поднялся» отправкой
         self.assertIn("leave-old", m.calls(),
                       "при up send старые каналы не убраны: %s" % m.calls())
 
