@@ -12,6 +12,13 @@
     - пауза 5 с между входом в основной и в запасной (NSP_CHAN_BACKUP_DELAY);
     - NspIsOurChannel знает nspyexch[ah]; PeerLeaveOldChannels не покидает ни
       основной, ни запасной; в SV — chanBackupId.
+    - NspChanUp (переход «не в канале -> joined», в т.ч. по успешной отправке
+      up send) зовёт NspChanAfterJoin: иначе старый nspy177a оставался, а
+      запасной nspy178a не создавался (живой SV: boot-wait -> up send, без
+      assume/join);
+    - notice YOU_LEFT/YOU_JOINED применяются к машине только для текущего или
+      запасного имени (NspOurChannelInLine): notice YOU_LEFT по старому
+      nspy177a опускал рабочий nspyexch (chanIdNow=0).
 
 ## 1.7.7 (2026-12-15, после выпущенной 1.7.6)
 
