@@ -123,6 +123,19 @@ class ChannelMachineTest(unittest.TestCase):
         self.assertEqual(why, "notice", "подтверждённый канал снова переподключают: %s" % st)
         self.assertEqual(m.calls(), calls, "лишний вход при живом подтверждённом канале")
 
+    def test_up_by_send_also_cleans_old_channels(self):
+        """Канал «поднялся» отправкой (up send) — старые всё равно убираются.
+
+        Живой случай 16.12.2026: после /reload channel boot-wait -> up send,
+        assume/join не было, NspChanAfterJoin не звался: nspy177a висел, а
+        запасной nspy178a не создавался.
+        """
+        m = Machine()
+        m.ensure()
+        m.run("NspChanUp('send')")
+        self.assertIn("leave-old", m.calls(),
+                      "при up send старые каналы не убраны: %s" % m.calls())
+
     def test_successful_send_counts_as_confirmation(self):
         """Код 0 при отправке поднимает joined и снимает backoff (как notice)."""
         m = Machine()

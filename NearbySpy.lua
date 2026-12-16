@@ -5368,6 +5368,7 @@ end
 -- NspChanUp(src) — сервер подтвердил членство (notice или успешная отправка).
 function NspChanUp(src)
     local st = NspChanState()
+    local was = st.joined
     local now = time()
     st.name = PeerChannelName()
     st.joined = true
@@ -5384,6 +5385,14 @@ function NspChanUp(src)
     peerStats.chanName = st.name
     peerStats.chanDay = (type(PeerDayKey) == "function") and PeerDayKey() or peerStats.chanDay
     NspChanLog("up", st.joinedSrc)
+    -- Переход «не в канале -> joined» обязан зайти и в побочные действия: уход
+    -- из прежних каналов и вход в запасной. Раньше их звали только assume/join,
+    -- а канал может «подняться» и через успешную отправку (up send) — тогда
+    -- старый nspy177a оставался, запасной nspy178a не создавался.
+    if not was and type(NspChanAfterJoin) == "function" then
+        local okA, errA = pcall(NspChanAfterJoin, (type(GetDB) == "function") and GetDB() or nil)
+        if not okA then DbgErr("chanAfterJoin", errA) end
+    end
 end
 
 -- NspChanDown(why) — членство не подтверждено/потеряно: вниз, считаем попытку.
