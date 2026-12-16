@@ -13907,15 +13907,27 @@ end
 -- HasOurChannelInLine(line) — есть ли в строке события (notice сервера) имя
 -- нашего канала: args склеены через " | ", имя может прийти как "2. nspyg1ua"
 -- или внутри текста "You joined channel: 2. nspyg1ua".
-function HasOurChannelInLine(line)
-    if type(line) ~= "string" then return false end
+-- NspOurChannelInLine(line) — имя НАШЕГО канала из строки notice (или nil).
+-- Нужно имя, а не просто «наше/не наше»: notice YOU_LEFT по СТАРОМУ каналу
+-- (который мы только что покинули: nspy177a) нельзя принимать за выход из
+-- текущего — иначе машина опускает рабочий канал (живой SV 16.12.2026:
+-- up send -> down left -> nspyexcha выброшен, chanIdNow=0).
+function NspOurChannelInLine(line)
+    if type(line) ~= "string" then return nil end
+    local function norm(nm)
+        return (nm:lower():gsub("^%s+", ""):gsub("%s+$", ""):gsub("^%d+%.%s*", ""))
+    end
     for part in string.gmatch(line, "[^|]+") do
-        if NspIsOurChannel(part) then return true end
+        if NspIsOurChannel(part) then return norm(part) end
         for w in string.gmatch(part, "[%w%.]+") do
-            if NspIsOurChannel(w) then return true end
+            if NspIsOurChannel(w) then return norm(w) end
         end
     end
-    return false
+    return nil
+end
+
+function HasOurChannelInLine(line)
+    return NspOurChannelInLine(line) ~= nil
 end
 
 local chatFrame = CreateFrame("Frame")
@@ -14029,15 +14041,24 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
                 local parts = {}
                 for i = 1, 9 do parts[i] = PeerEsc(select(i, ...), 40) end
                 local line = table.concat(parts, " | ")
-                if HasOurChannelInLine(line) then
+                local ourNm = NspOurChannelInLine(line)
+                if ourNm then
                     D("Channel notice: " .. line)
                     -- Машина канала: YOU_LEFT -> вниз, любой другой notice по
                     -- нашему каналу -> сервер подтвердил членство (up).
-                    if line:lower():find("you_left", 1, true) then
-                        peerStats.joinedOut = (peerStats.joinedOut or 0) + 1
-                        if type(NspChanDown) == "function" then NspChanDown("left") end
-                    else
-                        if type(NspChanUp) == "function" then NspChanUp("notice") end
+                    -- Только для ТЕКУЩЕГО (или запасного) имени: notice по
+                    -- старому каналу (nspy177a), из которого мы только что
+                    -- вышли, не должен опускать рабочий nspyexch.
+                    local curNm = (type(PeerChannelName) == "function") and PeerChannelName() or nil
+                    local bkNm = (type(PeerChannelBackupName) == "function") and PeerChannelBackupName() or nil
+                    local isCur = (ourNm == curNm) or (bkNm ~= nil and ourNm == bkNm)
+                    if isCur then
+                        if line:lower():find("you_left", 1, true) then
+                            peerStats.joinedOut = (peerStats.joinedOut or 0) + 1
+                            if type(NspChanDown) == "function" then NspChanDown("left") end
+                        else
+                            if type(NspChanUp) == "function" then NspChanUp("notice") end
+                        end
                     end
                     -- Сервер САМ сообщает, что канал не принимает сообщения
                     -- так часто ("THROTTLED"). Это точнее любого расчёта: на

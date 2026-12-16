@@ -37,7 +37,7 @@ class IsPeerChannelTests(unittest.TestCase):
             'PEER_CHANNEL_BASE = "nearbyspy"\n'
             'PEER_CHANNEL_LEGACY = { "nearbyspydata", "nearbyspydata_a", "nearbyspydata_h" }\n'
             "canaccessvalue = nil\n"
-            + block + "\nTestIsPeer = IsPeerChannel\nTestOurName = NspIsOurChannel\nTestNoticeLine = HasOurChannelInLine\n"
+            + block + "\nTestIsPeer = IsPeerChannel\nTestOurName = NspIsOurChannel\nTestNoticeLine = HasOurChannelInLine\nTestNoticeName = NspOurChannelInLine\n"
         )
 
     def is_peer(self, name):
@@ -97,6 +97,14 @@ class IsPeerChannelTests(unittest.TestCase):
         """Основной канал nspyexch[ah] — наш."""
         for name in ("nspyexcha", "nspyexchh", "nspyexch", "2. nspyexcha"):
             self.assertTrue(self.is_peer(name), name)
+
+    def test_notice_name_is_extracted_for_old_and_current(self):
+        """NspOurChannelInLine даёт имя: YOU_LEFT по старому каналу не должен
+        опускать текущий (живой SV 16.12.2026: up send -> down left)."""
+        f = self.lua.globals()["TestNoticeName"]
+        self.assertEqual(str(f("YOU_LEFT | 6. nspy177a | 0")).strip(), "nspy177a")
+        self.assertEqual(str(f("YOU_JOINED | 2. nspyexcha | 0")).strip(), "nspyexcha")
+        self.assertIsNone(f("YOU_JOINED | 2. Общий | 0"))
 
     def test_hand_made_nspya_is_not_ours(self):
         """Владелец создал канал "nspya" руками — аддон не должен его трогать."""
