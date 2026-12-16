@@ -242,6 +242,17 @@ class ChannelMachineTest(unittest.TestCase):
         self.assertIn("permanent:nspyg1ua", m.calls(),
                       "после паузы входа не было: %s" % m.calls())
 
+    def test_backup_channel_joins_after_a_pause(self):
+        """Вход в запасной канал — не синхронно за основным, а через паузу."""
+        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\nfunction PeerChannelBackupName() return "nspy177a" end\n')
+        m.ensure()                       # assume: основной уже есть
+        self.assertNotIn("permanent:nspy177a", m.calls(),
+                         "запасной вход сделан синхронно за основным: %s" % m.calls())
+        m.run("NOW = NOW + 5")
+        m.fire(5)                        # пауза истекла — входит в запасной
+        self.assertIn("permanent:nspy177a", m.calls(),
+                      "после паузы вход в запасной не сделан: %s" % m.calls())
+
     def test_log_keeps_last_transitions(self):
         m = Machine()
         m.ensure()

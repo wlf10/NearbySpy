@@ -5299,6 +5299,9 @@ NSP_CHAN_BACKOFF = { 2, 5, 10, 30, 60 }
 -- Пауза перед ПЕРВЫМ входом после загрузки/перезагрузки UI, сек: чат-подсистема
 -- клиента ещё дособирается, и мгновенный вход после /reload попадает в отказ.
 NSP_CHAN_BOOT_DELAY = 5
+-- Пауза перед входом в ЗАПАСНОЙ канал (после основного), сек: два Join* подряд
+-- без паузы клиент может счесть частой сменой каналов и отбить.
+NSP_CHAN_BACKUP_DELAY = 5
 
 function NspChanState()
     if type(NSP_CHAN) ~= "table" then
@@ -5436,7 +5439,22 @@ function NspChanAfterJoin(db)
     -- оба. Отправка идёт в основной; запасной — фолбэк при отказе.
     if type(PeerChannelBackupName) == "function" and type(JoinPermanentChannel) == "function" then
         local bk = PeerChannelBackupName()
-        if NspChanId(bk) == 0 then pcall(JoinPermanentChannel, bk) end
+        if NspChanId(bk) == 0 then
+            local st = NspChanState()
+            if not st.backupQueued then
+                st.backupQueued = true
+                if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+                    C_Timer.After(NSP_CHAN_BACKUP_DELAY or 5, function()
+                        st.backupQueued = false
+                        local dbB = (type(GetDB) == "function") and GetDB() or nil
+                        if dbB and dbB.peerEnabled == false then return end
+                        if NspChanId(bk) == 0 then pcall(JoinPermanentChannel, bk) end
+                    end)
+                else
+                    pcall(JoinPermanentChannel, bk)
+                end
+            end
+        end
     end
     -- Выход из прежних каналов обмена (суточные прошлых дней, каналы прошлых
     -- версий, legacy). Раньше стояло только в join-ветке NspChanEnsure, а после
