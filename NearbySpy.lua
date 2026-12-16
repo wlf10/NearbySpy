@@ -1978,6 +1978,14 @@ end
 -- Так имя меняется вместе с версией аддона (обновление = новый канал, если
 -- старое имя залипло), а не каждый день. Решение владельца 15.12.2026.
 function PeerChannelName()
+    -- ОСНОВНОЙ канал обмена — постоянное имя: создаётся однажды и остаётся.
+    return "nspyexch" .. PeerFactionSuffix()
+end
+
+-- ЗАПАСНОЙ канал — по версии модуля (новое имя на каждый релиз). Слушаем оба
+-- (приём идёт по префиксу аддона из всех каналов, где мы состоим), отправляем
+-- в основной, а при отказе — в запасной. Решение владельца 16.12.2026.
+function PeerChannelBackupName()
     return "nspy" .. PeerChanVersion() .. PeerFactionSuffix()
 end
 
@@ -2039,7 +2047,9 @@ function PeerLeaveOldChannels()
             -- Сравнения ТОЧНЫЕ: префиксное «nm:sub(1, #todayCore) == todayCore»
             -- ловит вчерашние каналы с той же начальной частью (todayCore
             -- "nspy1" — префикс канала "nspy111a") и не даёт из них выйти.
-            local isToday = (nm == today) or (nm == todayCore)
+            local backup = (type(PeerChannelBackupName) == "function")
+                and PeerChannelBackupName() or nil
+            local isToday = (nm == today) or (nm == backup) or (nm == todayCore)
                 or (nm == todayCore .. "a") or (nm == todayCore .. "h")
                 or (todayId ~= nil and i == todayId)
             if isOurs and not isToday then
@@ -2292,6 +2302,9 @@ PeerSync = function()
         chanVis = type(db.debug) == "table" and db.debug.chanVis or nil,
         -- id нашего канала в момент снимка: 0 = не в канале. Отличает
         -- «вход не выполнился» от «GetChannelName не находит по имени».
+        chanBackupId = (type(GetChannelName) == "function"
+            and type(PeerChannelBackupName) == "function"
+            and tonumber((GetChannelName(PeerChannelBackupName()))) or 0) or 0,
         chanIdNow = (type(GetChannelName) == "function"
             and tonumber((GetChannelName(PeerChannelName()))) or 0) or 0,
         -- чем закончилась каждая попытка входа (temp/permanent/by-name)
@@ -3258,6 +3271,19 @@ function PeerWireSend(db, payload, channel)
                 -- канале означает, что сервер вход не подтвердил — простой Join
                 -- тут бесполезен, он видит GetChannelName > 0 и выходит сразу.
                 if type(PeerRejoin) == "function" then pcall(PeerRejoin) end
+                -- Фолбэк: отправить в запасной канал (по версии), если основной
+                -- нас не слышит.
+                if type(PeerChannelBackupName) == "function" then
+                    local bkId = GetChannelName(PeerChannelBackupName())
+                    if bkId and bkId > 0 and bkId ~= channel then
+                        local ok2, r2 = pcall(addon, NSP_CONST.PEER_PREFIX, payload, "CHANNEL", bkId)
+                        local n2 = tonumber(r2)
+                        if ok2 and n2 ~= 4 and n2 ~= 7 then
+                            peerStats.viaBackup = (peerStats.viaBackup or 0) + 1
+                            return true, r2, "backup"
+                        end
+                    end
+                end
                 -- Запасной транспорт, как у Mastercraft и LayerSwap: аддон-сообщение
                 -- шёпотом тем, кого видели недавно. В чате его не видно.
                 local targets = PeerWhisperTargets(db, 2)
@@ -5402,6 +5428,12 @@ function NspChanAfterJoin(db)
                 pcall(LeaveChannelByName, legacy)
             end
         end
+    end
+    -- Запасной канал (по версии модуля): тоже держим членство, чтобы слышать
+    -- оба. Отправка идёт в основной; запасной — фолбэк при отказе.
+    if type(PeerChannelBackupName) == "function" and type(JoinPermanentChannel) == "function" then
+        local bk = PeerChannelBackupName()
+        if NspChanId(bk) == 0 then pcall(JoinPermanentChannel, bk) end
     end
     -- Выход из прежних каналов обмена (суточные прошлых дней, каналы прошлых
     -- версий, legacy). Раньше стояло только в join-ветке NspChanEnsure, а после
@@ -13813,6 +13845,8 @@ function NspIsOurChannel(nm)
     -- Текущее имя: nspy + версия модуля (цифры) + необязательный суффикс
     -- фракции: nspy176a / nspy176h / nspy176.
     if base:match("^nspy%d+[ah]?$") then return true end
+    -- Основной канал обмена: nspyexch + суффикс фракции.
+    if base:match("^nspyexch[ah]?$") then return true end
     -- Старые суточные имена: nspy + base36(номер суток UTC) + суффикс фракции.
     -- Диапазон 20000..30000 отсекает ручные имена вроде "nspya" (владелец
     -- создал такой сам 15.12.2026 — его трогать нельзя).

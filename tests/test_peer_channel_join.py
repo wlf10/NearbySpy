@@ -153,7 +153,7 @@ class SendResultCodeTests(unittest.TestCase):
     def test_refusal_falls_back_to_whisper(self):
         """Mastercraft и LayerSwap уходят на шёпот аддон-сообщением — и мы тоже."""
         i = self.src.index("num == 4 or num == 7")
-        block = self.src[i:i + 1800]
+        block = self.src[i:i + 2600]
         self.assertIn('"WHISPER"', block,
                       "при отказе канала нет запасного транспорта шёпотом")
         self.assertIn("viaWhisper", block,

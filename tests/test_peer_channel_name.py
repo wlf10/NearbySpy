@@ -93,6 +93,11 @@ class IsPeerChannelTests(unittest.TestCase):
         for name in ("nspy176a", "nspy177h", "nspy176", "2. nspy176a"):
             self.assertTrue(self.is_peer(name), name)
 
+    def test_main_exchange_channel_is_ours(self):
+        """Основной канал nspyexch[ah] — наш."""
+        for name in ("nspyexcha", "nspyexchh", "nspyexch", "2. nspyexcha"):
+            self.assertTrue(self.is_peer(name), name)
+
     def test_hand_made_nspya_is_not_ours(self):
         """Владелец создал канал "nspya" руками — аддон не должен его трогать."""
         for name in ("nspya", "nspyh", "nspy", "nspy-1a", "nspyg1ua2"):
