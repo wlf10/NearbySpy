@@ -1677,7 +1677,7 @@ local function UpsertPlayer(db, data)
             -- записей недопустима: 29.11 база исчезла именно молча.
             if (dropped or 0) > 0 and not peerStats.evictNoted then
                 peerStats.evictNoted = true
-                P((L("UI_EVICT")):format(dropped, have, NSP_CONST.REC_CAP))
+                D((L("UI_EVICT")):format(dropped, have, NSP_CONST.REC_CAP))
             end
         end
         db.players[key] = NspNewPlayerRec(key, data, observed, nowT)
@@ -14336,7 +14336,7 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
                 if n > NSP_CONST.REC_CAP then
                     local okE, dropped, left = pcall(NspEvict, db, NSP_CONST.REC_CAP)
                     if okE and (dropped or 0) > 0 then
-                        P((L("UI_EVICT")):format(dropped, left or 0, NSP_CONST.REC_CAP))
+                        D((L("UI_EVICT")):format(dropped, left or 0, NSP_CONST.REC_CAP))
                     end
                 end
             end
