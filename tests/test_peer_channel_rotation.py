@@ -46,44 +46,43 @@ def build(faction="Alliance", version=None, server_ts=1797243000):
         + name_block()
         + _b36_block()
         + "\nreturn { name = PeerChannelName(), backup = PeerChannelBackupName(),\n"
+        + "  names = table.concat(PeerChannelNames(), ','),\n"
         + "  legacy = PeerChannelLegacy(), version = PeerChanVersion() }\n"
     )
     res = lua.execute(chunk)
-    return {k: str(res[k]) for k in ("name", "backup", "legacy", "version")}
+    return {k: str(res[k]) for k in ("name", "backup", "names", "legacy", "version")}
 
 
 class ChannelNameTest(unittest.TestCase):
-    def test_main_channel_is_constant_and_backup_is_versioned(self):
-        """Основной канал постоянный (nspyexch), запасной — по версии модуля."""
-        out = build(version="1.7.6")
+    def test_three_constant_slots(self):
+        """Три постоянных слота: nspyexch, nspyexch2, nspyexch3 + суффикс фракции."""
+        out = build(version="1.7.8")
         self.assertEqual(out["name"], "nspyexcha",
-                         "основной канал не совпал: %s" % out["name"])
-        self.assertEqual(out["backup"], "nspy176a",
-                         "запасной канал не совпал: %s" % out["backup"])
-        self.assertEqual(out["version"], "176", "версия не сведена к цифрам: %s" % out["version"])
+                         "активный канал не совпал: %s" % out["name"])
+        self.assertEqual(out["backup"], "nspyexch2a",
+                         "второй слот не совпал: %s" % out["backup"])
+        self.assertEqual(out["names"], "nspyexcha,nspyexch2a,nspyexch3a",
+                         "список слотов не совпал: %s" % out["names"])
 
     def test_horde_gets_h_suffix(self):
-        out = build(faction="Horde", version="1.7.6")
+        out = build(faction="Horde", version="1.7.8")
         self.assertEqual(out["name"], "nspyexchh", out["name"])
-        self.assertEqual(out["backup"], "nspy176h", out["backup"])
-
-    def test_missing_metadata_falls_back_to_zero(self):
-        out = build(version=None)
-        self.assertEqual(out["version"], "0", out["version"])
-        self.assertEqual(out["backup"], "nspy0a", out["backup"])
+        self.assertEqual(out["backup"], "nspyexch2h", out["backup"])
+        self.assertEqual(out["names"], "nspyexchh,nspyexch2h,nspyexch3h", out["names"])
 
     def test_name_does_not_depend_on_the_day(self):
-        """Имя теперь от версии, а не от суток — смена даты его не меняет."""
-        a = build(version="1.7.6", server_ts=1797243000)["name"]
-        b = build(version="1.7.6", server_ts=1797243000 + 86400)["name"]
+        """Имя постоянное — смена даты его не меняет."""
+        a = build(version="1.7.8", server_ts=1797243000)["names"]
+        b = build(version="1.7.8", server_ts=1797243000 + 86400)["names"]
         self.assertEqual(a, b, "имя снова зависит от суток: %s != %s" % (a, b))
 
-    def test_version_bump_gives_new_backup_but_same_main(self):
-        a = build(version="1.7.6")
-        b = build(version="1.7.7")
-        self.assertEqual(a["name"], b["name"], "основной канал не должен зависеть от версии")
-        self.assertEqual(a["backup"], "nspy176a")
-        self.assertEqual(b["backup"], "nspy177a")
+    def test_names_do_not_depend_on_version(self):
+        """Три постоянных канала: версия модуля на имена НЕ влияет."""
+        a = build(version="1.7.8")
+        b = build(version="1.8.0")
+        self.assertEqual(a["names"], b["names"], "слоты не должны зависеть от версии: %s != %s"
+                         % (a["names"], b["names"]))
+        self.assertEqual(b["names"], "nspyexcha,nspyexch2a,nspyexch3a", b["names"])
 
     def test_legacy_name_is_the_old_one(self):
         out = build(version="1.7.6")

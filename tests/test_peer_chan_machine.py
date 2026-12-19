@@ -46,6 +46,8 @@ function time() return NOW end
 function GetServerTime() return 1797370000 end
 function GetDB() return DB end
 function PeerChannelName() return PEER_NAME end
+function PeerChannelNames() return { PEER_NAME, "nspyexch2a", "nspyexch3a" } end
+function PeerChannelBackupName() return "nspyexch2a" end
 function PeerDayKey() return 20802 end
 function GetChannelName(n) return CHANNELS[n] or 0 end
 function JoinTemporaryChannel(n) CALLS[#CALLS + 1] = "temp-chan:" .. n; return 0 end
@@ -255,15 +257,40 @@ class ChannelMachineTest(unittest.TestCase):
                       "после паузы входа не было: %s" % m.calls())
 
     def test_backup_channel_joins_after_a_pause(self):
-        """Вход в запасной канал — не синхронно за основным, а через паузу."""
-        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\nfunction PeerChannelBackupName() return "nspy177a" end\n')
-        m.ensure()                       # assume: основной уже есть
-        self.assertNotIn("permanent:nspy177a", m.calls(),
-                         "запасной вход сделан синхронно за основным: %s" % m.calls())
+        """Остальные два слота — не синхронно за активным, а через паузу."""
+        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        m.ensure()                       # assume: активный уже есть
+        self.assertNotIn("permanent:nspyexch2a", m.calls(),
+                         "второй слот занят синхронно за активным: %s" % m.calls())
         m.run("NOW = NOW + 5")
-        m.fire(5)                        # пауза истекла — входит в запасной
-        self.assertIn("permanent:nspy177a", m.calls(),
-                      "после паузы вход в запасной не сделан: %s" % m.calls())
+        m.fire(5)                        # пауза истекла — входит в остальные слоты
+        calls = m.calls()
+        self.assertIn("permanent:nspyexch2a", calls, "второй слот не занят: %s" % calls)
+        self.assertIn("permanent:nspyexch3a", calls, "третий слот не занят: %s" % calls)
+
+    def test_twelve_tries_marks_name_dead_and_switches_slot(self):
+        """12 неудач по имени — оно «мёртвое» на 30 минут, машина уходит на другой слот."""
+        m = Machine()
+        for _ in range(12):
+            m.ensure(force=True)
+            m.fire(3)                  # no-confirm → NspChanDown
+            m.run("NOW = NOW + 61")    # переждать backoff
+        dead = m.lua.eval("(NSP_CHAN.dead and NSP_CHAN.dead[PEER_NAME]) or 0")
+        self.assertTrue(int(dead) > 5000, "имя не помечено мёртвым: %s" % dead)
+        log = str(m.lua.eval("table.concat(NSP_CHAN.log, ' | ')"))
+        self.assertIn("switch", log, "переключение слота не записано: %s" % log)
+
+    def test_active_slot_skips_dead_names(self):
+        """NspChanActive() обходит мёртвые имена и возвращает живое."""
+        m = Machine()
+        self.assertEqual(str(m.lua.eval("NspChanActive()")), "nspyg1ua")
+        m.run("NspChanMarkDead(PEER_NAME, 'code7', 1800)")
+        self.assertEqual(str(m.lua.eval("NspChanActive()")), "nspyexch2a",
+                         "после отказа первого имени активным стал не второй слот")
+        m.run('NspChanMarkDead("nspyexch2a", "code7", 1800)')
+        self.assertEqual(str(m.lua.eval("NspChanActive()")), "nspyexch3a")
+        m.run("NOW = NOW + 3700")      # срок истёк — первый снова жив
+        self.assertEqual(str(m.lua.eval("NspChanActive()")), "nspyg1ua")
 
     def test_log_keeps_last_transitions(self):
         m = Machine()

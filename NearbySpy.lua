@@ -1974,19 +1974,30 @@ function PeerChanVersion()
     return digits
 end
 
--- Имя канала обмена: nspy + версия модуля + суффикс фракции.
--- Так имя меняется вместе с версией аддона (обновление = новый канал, если
--- старое имя залипло), а не каждый день. Решение владельца 15.12.2026.
-function PeerChannelName()
-    -- ОСНОВНОЙ канал обмена — постоянное имя: создаётся однажды и остаётся.
-    return "nspyexch" .. PeerFactionSuffix()
+-- ТРИ постоянных канала обмена, от версии не зависящие: nspyexch, nspyexch2,
+-- nspyexch3 + суффикс фракции. Пробуем по кругу: отказавшее имя помечается
+-- мёртвым на 30 минут (NSP_CHAN.dead), вход и отправка идут в первое живое,
+-- приём — из всех, в которых состоим. Решение владельца 17.12.2026.
+NSP_CHAN_SLOTS = { "nspyexch", "nspyexch2", "nspyexch3" }
+
+function PeerChannelNames()
+    local f = PeerFactionSuffix()
+    local out = {}
+    for i = 1, #NSP_CHAN_SLOTS do out[i] = NSP_CHAN_SLOTS[i] .. f end
+    return out
 end
 
--- ЗАПАСНОЙ канал — по версии модуля (новое имя на каждый релиз). Слушаем оба
--- (приём идёт по префиксу аддона из всех каналов, где мы состоим), отправляем
--- в основной, а при отказе — в запасной. Решение владельца 16.12.2026.
+-- PeerChannelName() — АКТИВНОЕ имя (первое живое из трёх слотов).
+function PeerChannelName()
+    if type(NspChanActive) == "function" then
+        return NspChanActive()
+    end
+    return (NSP_CHAN_SLOTS[1] or "nspyexch") .. PeerFactionSuffix()
+end
+
+-- Совместимость: прежняя «запасная» = второй слот.
 function PeerChannelBackupName()
-    return "nspy" .. PeerChanVersion() .. PeerFactionSuffix()
+    return (NSP_CHAN_SLOTS[2] or "nspyexch2") .. PeerFactionSuffix()
 end
 
 -- PeerLeaveOldChannels() — выйти из ПРЕЖНИХ каналов обмена: старого nearbyspya и
@@ -2047,9 +2058,12 @@ function PeerLeaveOldChannels()
             -- Сравнения ТОЧНЫЕ: префиксное «nm:sub(1, #todayCore) == todayCore»
             -- ловит вчерашние каналы с той же начальной частью (todayCore
             -- "nspy1" — префикс канала "nspy111a") и не даёт из них выйти.
-            local backup = (type(PeerChannelBackupName) == "function")
-                and PeerChannelBackupName() or nil
-            local isToday = (nm == today) or (nm == backup) or (nm == todayCore)
+            local keepSlot = false
+            if type(PeerChannelNames) == "function" then
+                local kn = PeerChannelNames()
+                for k = 1, #kn do if nm == kn[k] then keepSlot = true break end end
+            end
+            local isToday = (nm == today) or keepSlot or (nm == todayCore)
                 or (nm == todayCore .. "a") or (nm == todayCore .. "h")
                 or (todayId ~= nil and i == todayId)
             if isOurs and not isToday then
@@ -2307,6 +2321,31 @@ PeerSync = function()
             and tonumber((GetChannelName(PeerChannelBackupName()))) or 0) or 0,
         chanIdNow = (type(GetChannelName) == "function"
             and tonumber((GetChannelName(PeerChannelName()))) or 0) or 0,
+        -- три постоянных слота (17.12.2026): id каждого и какие помечены мёртвыми
+        chanSlots = (function()
+            if type(PeerChannelNames) ~= "function" or type(GetChannelName) ~= "function" then return nil end
+            local nm = PeerChannelNames()
+            local out = {}
+            for si = 1, #nm do
+                out[#out + 1] = nm[si] .. "=" .. tostring((tonumber((GetChannelName(nm[si]))) or 0))
+            end
+            return table.concat(out, ",")
+        end)(),
+        chanDead = (function()
+            local st = (type(NspChanState) == "function") and NspChanState() or nil
+            if not st or type(st.dead) ~= "table" then return nil end
+            local nowT = time()
+            local out = {}
+            for nm2, untilT in pairs(st.dead) do
+                if type(untilT) == "number" and untilT > nowT then
+                    out[#out + 1] = nm2 .. "@" .. tostring(math.floor(untilT - nowT)) .. "s"
+                end
+            end
+            if #out == 0 then return nil end
+            return table.concat(out, ",")
+        end)(),
+        viaBackup = peerStats.viaBackup or 0,
+        viaBackupName = peerStats.viaBackupName or nil,
         -- чем закончилась каждая попытка входа (temp/permanent/by-name)
         joinTried = (type(db.debug) == "table" and type(db.debug.peerJoin) == "table")
             and db.debug.peerJoin.tried or nil,
@@ -3271,16 +3310,20 @@ function PeerWireSend(db, payload, channel)
                 -- канале означает, что сервер вход не подтвердил — простой Join
                 -- тут бесполезен, он видит GetChannelName > 0 и выходит сразу.
                 if type(PeerRejoin) == "function" then pcall(PeerRejoin) end
-                -- Фолбэк: отправить в запасной канал (по версии), если основной
-                -- нас не слышит.
-                if type(PeerChannelBackupName) == "function" then
-                    local bkId = GetChannelName(PeerChannelBackupName())
-                    if bkId and bkId > 0 and bkId ~= channel then
-                        local ok2, r2 = pcall(addon, NSP_CONST.PEER_PREFIX, payload, "CHANNEL", bkId)
-                        local n2 = tonumber(r2)
-                        if ok2 and n2 ~= 4 and n2 ~= 7 then
-                            peerStats.viaBackup = (peerStats.viaBackup or 0) + 1
-                            return true, r2, "backup"
+                -- Фолбэк: отправить в остальные слоты из трёх постоянных каналов,
+                -- если активный нас не слышит (перебираем по порядку).
+                if type(PeerChannelNames) == "function" then
+                    local names = PeerChannelNames()
+                    for si = 1, #names do
+                        local bkId = GetChannelName(names[si])
+                        if bkId and bkId > 0 and bkId ~= channel then
+                            local ok2, r2 = pcall(addon, NSP_CONST.PEER_PREFIX, payload, "CHANNEL", bkId)
+                            local n2 = tonumber(r2)
+                            if ok2 and n2 ~= 4 and n2 ~= 7 then
+                                peerStats.viaBackup = (peerStats.viaBackup or 0) + 1
+                                peerStats.viaBackupName = names[si]
+                                return true, r2, "backup"
+                            end
                         end
                     end
                 end
@@ -5311,6 +5354,33 @@ function NspChanState()
     return NSP_CHAN
 end
 
+-- NspChanActive() — имя канала, с которым работаем: первое НЕ «мёртвое»
+-- (отказ на 30 минут) из трёх слотов; если мертвы все — тот, у кого срок
+-- истекает раньше всех.
+function NspChanActive()
+    local st = NspChanState()
+    local names = PeerChannelNames()
+    local now = time()
+    for i = 1, #names do
+        local untilT = st.dead and st.dead[names[i]]
+        if not untilT or untilT <= now then return names[i] end
+    end
+    local best, bestT = names[1], nil
+    for i = 1, #names do
+        local t = (st.dead and st.dead[names[i]]) or 0
+        if not bestT or t < bestT then best, bestT = names[i], t end
+    end
+    return best
+end
+
+-- NspChanMarkDead(name, why, secs) — пометить имя отказавшим на время (30 мин).
+function NspChanMarkDead(name, why, secs)
+    local st = NspChanState()
+    st.dead = st.dead or {}
+    if name then st.dead[name] = time() + (tonumber(secs) or 1800) end
+    NspChanLog("dead", tostring(name) .. " " .. tostring(why or ""))
+end
+
 -- Часы для кольца: os.date в этом клиенте не отдаёт дату (см. PeerDayKey),
 -- поэтому считаем от времени сервера.
 function NspChanClock()
@@ -5416,6 +5486,18 @@ function NspChanDown(why)
     peerStats.joinTries = st.tries
     peerStats.joinedAt = 0
     NspChanLog("down", st.why .. " tries=" .. st.tries)
+    -- Лимит попыток: 12 неудач по одному имени — помечаем имя мёртвым на 30 мин
+    -- и уходим на следующий слот (как Mastercraft: «этот слот отказал»), а не
+    -- крутим перецикл на залипшем имени (было relogN=70, e7=896).
+    if st.tries >= 12 and type(NspChanActive) == "function" then
+        local cur = st.name or PeerChannelName()
+        NspChanMarkDead(cur, why, 1800)
+        st.tries = 0
+        st.nextTry = 0
+        st.joined = false
+        st.name = NspChanActive()
+        NspChanLog("switch", tostring(st.name))
+    end
 end
 
 -- NspChanVerify() — через 3 с после попытки: подтвердил ли сервер вход?
@@ -5444,24 +5526,34 @@ function NspChanAfterJoin(db)
             end
         end
     end
-    -- Запасной канал (по версии модуля): тоже держим членство, чтобы слышать
-    -- оба. Отправка идёт в основной; запасной — фолбэк при отказе.
-    if type(PeerChannelBackupName) == "function" and type(JoinPermanentChannel) == "function" then
-        local bk = PeerChannelBackupName()
-        if NspChanId(bk) == 0 then
-            local st = NspChanState()
-            if not st.backupQueued then
-                st.backupQueued = true
-                if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
-                    C_Timer.After(NSP_CHAN_BACKUP_DELAY or 5, function()
-                        st.backupQueued = false
-                        local dbB = (type(GetDB) == "function") and GetDB() or nil
-                        if dbB and dbB.peerEnabled == false then return end
-                        if NspChanId(bk) == 0 then pcall(JoinPermanentChannel, bk) end
-                    end)
-                else
-                    pcall(JoinPermanentChannel, bk)
-                end
+    -- Остальные слоты из трёх постоянных каналов: тоже держим членство, чтобы
+    -- слышать все. Отправка идёт в активный (первый живой); остальные — фолбэк
+    -- при отказе. Входим с паузой, чтобы не долбить сервер пачкой.
+    if type(PeerChannelNames) == "function" and type(JoinPermanentChannel) == "function" then
+        local st = NspChanState()
+        local cur = PeerChannelName()
+        local missing = nil
+        local names = PeerChannelNames()
+        for si = 1, #names do
+            if names[si] ~= cur and NspChanId(names[si]) == 0 then missing = names[si] break end
+        end
+        if missing and not st.backupQueued then
+            st.backupQueued = true
+            if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+                C_Timer.After(NSP_CHAN_BACKUP_DELAY or 5, function()
+                    st.backupQueued = false
+                    local dbB = (type(GetDB) == "function") and GetDB() or nil
+                    if dbB and dbB.peerEnabled == false then return end
+                    local nowCur = PeerChannelName()
+                    local n2 = PeerChannelNames()
+                    for si = 1, #n2 do
+                        if n2[si] ~= nowCur and NspChanId(n2[si]) == 0 then
+                            pcall(JoinPermanentChannel, n2[si])
+                        end
+                    end
+                end)
+            else
+                pcall(JoinPermanentChannel, missing)
             end
         end
     end
@@ -13884,8 +13976,8 @@ function NspIsOurChannel(nm)
     -- Текущее имя: nspy + версия модуля (цифры) + необязательный суффикс
     -- фракции: nspy176a / nspy176h / nspy176.
     if base:match("^nspy%d+[ah]?$") then return true end
-    -- Основной канал обмена: nspyexch + суффикс фракции.
-    if base:match("^nspyexch[ah]?$") then return true end
+    -- Каналы обмена: nspyexch, nspyexch2, nspyexch3 + суффикс фракции.
+    if base:match("^nspyexch%d*[ah]?$") then return true end
     -- Старые суточные имена: nspy + base36(номер суток UTC) + суффикс фракции.
     -- Диапазон 20000..30000 отсекает ручные имена вроде "nspya" (владелец
     -- создал такой сам 15.12.2026 — его трогать нельзя).
