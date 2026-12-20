@@ -57,18 +57,18 @@ class ChannelNameTest(unittest.TestCase):
     def test_three_constant_slots(self):
         """Три постоянных слота: nspyexch, nspyexch2, nspyexch3 + суффикс фракции."""
         out = build(version="1.7.8")
-        self.assertEqual(out["name"], "nspyexcha",
+        self.assertEqual(out["name"], "nspyexch1a",
                          "активный канал не совпал: %s" % out["name"])
         self.assertEqual(out["backup"], "nspyexch2a",
                          "второй слот не совпал: %s" % out["backup"])
-        self.assertEqual(out["names"], "nspyexcha,nspyexch2a,nspyexch3a",
+        self.assertEqual(out["names"], "nspyexch1a,nspyexch2a,nspyexch3a",
                          "список слотов не совпал: %s" % out["names"])
 
     def test_horde_gets_h_suffix(self):
         out = build(faction="Horde", version="1.7.8")
-        self.assertEqual(out["name"], "nspyexchh", out["name"])
+        self.assertEqual(out["name"], "nspyexch1h", out["name"])
         self.assertEqual(out["backup"], "nspyexch2h", out["backup"])
-        self.assertEqual(out["names"], "nspyexchh,nspyexch2h,nspyexch3h", out["names"])
+        self.assertEqual(out["names"], "nspyexch1h,nspyexch2h,nspyexch3h", out["names"])
 
     def test_name_does_not_depend_on_the_day(self):
         """Имя постоянное — смена даты его не меняет."""
@@ -82,7 +82,7 @@ class ChannelNameTest(unittest.TestCase):
         b = build(version="1.8.0")
         self.assertEqual(a["names"], b["names"], "слоты не должны зависеть от версии: %s != %s"
                          % (a["names"], b["names"]))
-        self.assertEqual(b["names"], "nspyexcha,nspyexch2a,nspyexch3a", b["names"])
+        self.assertEqual(b["names"], "nspyexch1a,nspyexch2a,nspyexch3a", b["names"])
 
     def test_legacy_name_is_the_old_one(self):
         out = build(version="1.7.6")

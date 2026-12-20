@@ -46,7 +46,12 @@ function time() return NOW end
 function GetServerTime() return 1797370000 end
 function GetDB() return DB end
 function PeerChannelName() return PEER_NAME end
-function PeerChannelNames() return { PEER_NAME, "nspyexch2a", "nspyexch3a" } end
+function PeerChannelNames() return { PEER_NAME, "nspyexch2a", "nspyexch3a", "nspyexch4a" } end
+function NspIsPermanentSlot(n) return n == (PEER_NAME == "nspyexcha") end
+function NspJoinSlot(n)
+    if NspIsPermanentSlot(n) and JoinPermanentChannel then return JoinPermanentChannel(n) end
+    if JoinTemporaryChannel then return JoinTemporaryChannel(n) end
+end
 function PeerChannelBackupName() return "nspyexch2a" end
 function PeerDayKey() return 20802 end
 function GetChannelName(n) return CHANNELS[n] or 0 end
@@ -267,6 +272,7 @@ class ChannelMachineTest(unittest.TestCase):
         calls = m.calls()
         self.assertIn("temp-chan:nspyexch2a", calls, "второй слот не занят: %s" % calls)
         self.assertIn("temp-chan:nspyexch3a", calls, "третий слот не занят: %s" % calls)
+        self.assertIn("temp-chan:nspyexch4a", calls, "четвёртый слот не занят: %s" % calls)
 
     def test_twelve_tries_marks_name_dead_and_switches_slot(self):
         """12 неудач по имени — оно «мёртвое» на 30 минут, машина уходит на другой слот."""

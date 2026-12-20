@@ -1974,11 +1974,18 @@ function PeerChanVersion()
     return digits
 end
 
--- ТРИ постоянных канала обмена, от версии не зависящие: nspyexch, nspyexch2,
--- nspyexch3 + суффикс фракции. Пробуем по кругу: отказавшее имя помечается
--- мёртвым на 30 минут (NSP_CHAN.dead), вход и отправка идут в первое живое,
--- приём — из всех, в которых состоим. Решение владельца 17.12.2026.
-NSP_CHAN_SLOTS = { "nspyexch", "nspyexch2", "nspyexch3" }
+-- Слоты ПЕРЕДАЧИ ДАННЫХ — три ВРЕМЕННЫХ канала: nspyexch1, nspyexch2,
+-- nspyexch3 + суффикс фракции. Временного канала нет в меню клиента «Чаты»
+-- (там видны только постоянные), поэтому данные идут через них. Пробуем по
+-- кругу: отказавшее имя помечается мёртвым на 30 минут (NSP_CHAN.dead), вход
+-- и отправка идут в первое живое, приём — из всех, в которых состоим.
+-- Решение владельца 20.12.2026.
+NSP_CHAN_SLOTS = { "nspyexch1", "nspyexch2", "nspyexch3" }
+
+-- Служебный канал (ПОСТОЯННЫЙ): nspyexch + фракция. Только для служебных
+-- сообщений (самопроверка Z0), данные через него не идут. Держим членство
+-- (JoinPermanentChannel) — в нём сидят прежние сборки.
+NSP_SERVICE_CHANNEL = "nspyexch"
 
 function PeerChannelNames()
     local f = PeerFactionSuffix()
@@ -1987,12 +1994,36 @@ function PeerChannelNames()
     return out
 end
 
--- PeerChannelName() — АКТИВНОЕ имя (первое живое из трёх слотов).
+-- NspServiceChannel() — имя служебного (постоянного) канала.
+function NspServiceChannel()
+    return NSP_SERVICE_CHANNEL .. (PeerFactionSuffix and PeerFactionSuffix() or "")
+end
+
+-- NspIsPermanentSlot(name) — служебный канал держим постоянным (permanent).
+function NspIsPermanentSlot(name)
+    return name == NspServiceChannel()
+end
+
+-- NspJoinSlot(name) — вход в канал: служебный постоянный (JoinPermanentChannel),
+-- слоты данных — временные (JoinTemporaryChannel; JoinChannelByName резерв).
+function NspJoinSlot(name)
+    if NspIsPermanentSlot(name) and type(JoinPermanentChannel) == "function" then
+        return JoinPermanentChannel(name)
+    end
+    if type(JoinTemporaryChannel) == "function" then
+        return JoinTemporaryChannel(name)
+    end
+    if type(JoinChannelByName) == "function" then
+        return JoinChannelByName(name)
+    end
+end
+
+-- PeerChannelName() — АКТИВНОЕ имя ДАННЫХ (первое живое из слотов nspyexch1..3).
 function PeerChannelName()
     if type(NspChanActive) == "function" then
         return NspChanActive()
     end
-    return (NSP_CHAN_SLOTS[1] or "nspyexch") .. PeerFactionSuffix()
+    return (NSP_CHAN_SLOTS[1] or "nspyexch1") .. PeerFactionSuffix()
 end
 
 -- Совместимость: прежняя «запасная» = второй слот.
@@ -2062,6 +2093,9 @@ function PeerLeaveOldChannels()
             if type(PeerChannelNames) == "function" then
                 local kn = PeerChannelNames()
                 for k = 1, #kn do if nm == kn[k] then keepSlot = true break end end
+            end
+            if not keepSlot and type(NspServiceChannel) == "function" then
+                if nm == NspServiceChannel() then keepSlot = true end
             end
             local isToday = (nm == today) or keepSlot or (nm == todayCore)
                 or (nm == todayCore .. "a") or (nm == todayCore .. "h")
@@ -3278,6 +3312,15 @@ end
 -- направление сохранено: приём идёт и с CHAT_MSG_CHANNEL, и с CHAT_MSG_ADDON,
 -- поэтому старые клиенты продолжают кормить нас как раньше.
 -- Возврат: ok, result, transport. global — в главном чанке 197 локалов из 200.
+-- NspIsActiveSend(channel) — отправка идёт в АКТИВНЫЙ слот данных? Служебный
+-- канал nspyexch (Z0, самопроверка) в машине канала данных не участвует:
+-- отказ по нему не должен опускать машину.
+function NspIsActiveSend(channel)
+    if type(GetChannelName) ~= "function" or type(PeerChannelName) ~= "function" then return true end
+    local id = tonumber((GetChannelName(PeerChannelName())))
+    return id == nil or id == channel
+end
+
 function PeerWireSend(db, payload, channel)
     local api = C_ChatInfo
     local addon = api and api.SendAddonMessage
@@ -3302,7 +3345,9 @@ function PeerWireSend(db, payload, channel)
                 peerStats.chanRefused = true
                 if num == 7 then
                     peerStats.e7 = (peerStats.e7 or 0) + 1
-                    if type(NspChanDown) == "function" then NspChanDown("code7") end
+                    if type(NspChanDown) == "function" and NspIsActiveSend(channel) then
+                        NspChanDown("code7")
+                    end
                 end
                 -- Один повторный вход — вдруг канал просто отвалился
                 -- (Mastercraft: «send 7 twice» → rejoin).
@@ -5205,7 +5250,11 @@ function PeerSelfProbe(db)
     if type(db) ~= "table" then return false end
     if peerStats.probeDone then return false end
     peerStats.probeDone = true
-    local channel = GetChannelName(PeerChannelName())
+    -- Самопроверка — СЛУЖЕБНОЕ сообщение (Z0): идёт в служебный постоянный
+    -- канал nspyexch (решение владельца 20.12.2026), а не в слоты данных.
+    local probeName = (type(NspServiceChannel) == "function") and NspServiceChannel()
+        or PeerChannelName()
+    local channel = GetChannelName(probeName)
     local nonce = tostring(math.random(100000, 999999))
     peerStats.probeNonce = nonce
     peerStats.probeAt = GetTime()
@@ -5283,6 +5332,9 @@ function PeerJoinChannelNow(db, force, shift)
     -- не остаётся, и имя может коротко «залипать» — против этого три слота
     -- (nspyexch/2/3) с ротацией и лимитом попыток.
     -- JoinPermanentChannel не используем вообще.
+    -- Слоты данных (nspyexch1..3) — ВРЕМЕННЫЕ (решение владельца 20.12.2026):
+    -- постоянный JoinPermanentChannel используется только для служебного канала
+    -- nspyexch (см. NspJoinSlot / NspChanAfterJoin), здесь его нет.
     local tries = {
         { type(JoinTemporaryChannel) == "function" and JoinTemporaryChannel, "temp-chan" },
         { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
@@ -5539,7 +5591,7 @@ function NspChanAfterJoin(db)
     -- Остальные слоты из трёх постоянных каналов: тоже держим членство, чтобы
     -- слышать все. Отправка идёт в активный (первый живой); остальные — фолбэк
     -- при отказе. Входим с паузой, чтобы не долбить сервер пачкой.
-    if type(PeerChannelNames) == "function" and type(JoinTemporaryChannel) == "function" then
+    if type(PeerChannelNames) == "function" and type(NspJoinSlot) == "function" then
         local st = NspChanState()
         local cur = PeerChannelName()
         local missing = nil
@@ -5558,12 +5610,35 @@ function NspChanAfterJoin(db)
                     local n2 = PeerChannelNames()
                     for si = 1, #n2 do
                         if n2[si] ~= nowCur and NspChanId(n2[si]) == 0 then
-                            pcall(JoinTemporaryChannel, n2[si])
+                            pcall(NspJoinSlot, n2[si])
                         end
                     end
                 end)
             else
-                pcall(JoinTemporaryChannel, missing)
+                pcall(NspJoinSlot, missing)
+            end
+        end
+    end
+    -- СЛУЖЕБНЫЙ канал (постоянный, nspyexch + фракция): держим членство — в нём
+    -- сидят прежние сборки, и через него идут служебные сообщения (Z0). Данные
+    -- через него НЕ идут (они через временные слоты nspyexch1..3).
+    if type(NspServiceChannel) == "function" and type(NspJoinSlot) == "function" then
+        local svc = NspServiceChannel()
+        if NspChanId(svc) == 0 then
+            local stS = NspChanState()
+            if not stS.serviceQueued then
+                stS.serviceQueued = true
+                if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+                    C_Timer.After(NSP_CHAN_BACKUP_DELAY or 5, function()
+                        stS.serviceQueued = false
+                        local dbS = (type(GetDB) == "function") and GetDB() or nil
+                        if dbS and dbS.peerEnabled == false then return end
+                        local svc2 = NspServiceChannel()
+                        if NspChanId(svc2) == 0 then pcall(NspJoinSlot, svc2) end
+                    end)
+                else
+                    pcall(NspJoinSlot, svc)
+                end
             end
         end
     end

@@ -78,7 +78,7 @@ class PeerChannelNameTests(unittest.TestCase):
     def test_unknown_faction_uses_no_suffix(self):
         # нейтральный/нестандартный сервер: не выдумываем суффикс
         name = self.name_for("nil")
-        self.assertEqual(name, "nspyexch",
+        self.assertEqual(name, "nspyexch1",
                          "неизвестной фракции приписан суффикс: %s" % name)
 
     def test_no_underscore_in_any_name(self):
@@ -99,9 +99,8 @@ class PeerChannelNameTests(unittest.TestCase):
         # без суффикса (nspy<base36 даты>)
         self.assertTrue(name.startswith("nspy"),
                         "сломанный UnitFactionGroup сломал имя канала: %s" % name)
-        # имя основного канала — "nspyexch" (само кончается на h), поэтому
-        # проверяем точное равенство, а не суффикс
-        self.assertEqual(name, "nspyexch",
+        # первый слот данных — "nspyexch1" (без суффикса фракции)
+        self.assertEqual(name, "nspyexch1",
                          "при сломанном API приписан суффикс фракции: %s" % name)
 
 

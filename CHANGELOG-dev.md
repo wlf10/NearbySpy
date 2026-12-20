@@ -61,6 +61,15 @@
       там нет. JoinPermanentChannel больше не вызывается вовсе (ни в
       PeerJoinChannelNow, ни при входе в остальные слоты в NspChanAfterJoin).
       Три слота с ротацией и лимитом попыток остаются против «залипания» имён.
+    - 20.12.2026, уточнение владельца: `nspyexch` (постоянный) — СЛУЖЕБНЫЙ канал
+      (самопроверка Z0 и служебные сообщения), а ДАННЫЕ идут через три ВРЕМЕННЫХ
+      слота `nspyexch1`, `nspyexch2`, `nspyexch3` (+ суффикс фракции) — их нет в
+      меню «Чаты». NSP_SERVICE_CHANNEL + NspServiceChannel(), NspIsPermanentSlot
+      = только служебный, NspJoinSlot: служебный — JoinPermanentChannel, слоты
+      данных — JoinTemporaryChannel; NspChanAfterJoin держит и служебный канал,
+      PeerLeaveOldChannels его не покидает, PeerSelfProbe шлёт Z0 в служебный;
+      PeerWireSend опускает машину по code 7 только для активного слота данных
+      (NspIsActiveSend). Разовый purge постоянных слотов убран.
 
 ## 1.7.7 (2026-12-15, после выпущенной 1.7.6)
 

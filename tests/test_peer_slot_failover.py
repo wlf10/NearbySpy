@@ -37,7 +37,7 @@ def machine_block() -> str:
 
 def wire_block() -> str:
     """PeerWireSend — точка отправки."""
-    return slice_between('function PeerWireSend(db, payload, channel)',
+    return slice_between('function NspIsActiveSend(channel)',
                          '-- PeerRegisterPrefix()')
 
 
@@ -46,7 +46,7 @@ PEER_PREFIX = "NearbySpy"
 NSP_CONST = { PEER_PREFIX = PEER_PREFIX }
 peerStats = {}
 NSP_CHAN = { joined = false, tries = 0, nextTry = 0, log = {}, logN = 0 }
-CHANNEL_IDS = { nspyexcha = 2, nspyexch2a = 1, nspyexch3a = 3 }
+CHANNEL_IDS = { nspyexch1a = 2, nspyexch2a = 1, nspyexch3a = 3 }
 SEND_CODE = { [2] = 7, [1] = 0, [3] = 0 }   -- активный слот отказывает, 2-й живой
 SENT = {}
 JOINED = false
@@ -96,8 +96,8 @@ class SlotFailoverTests(unittest.TestCase):
     def test_dead_slot_is_skipped_by_active_channel(self):
         """Мёртвый слот не выбирается: PeerChannelName отдаёт следующий живой."""
         g = self.lua.globals()
-        self.assertEqual("nspyexcha", str(g.ACTIVE()))
-        g.NspChanMarkDead("nspyexcha", "code7", 1800)
+        self.assertEqual("nspyexch1a", str(g.ACTIVE()))
+        g.NspChanMarkDead("nspyexch1a", "code7", 1800)
         self.assertEqual("nspyexch2a", str(g.ACTIVE()),
                          "после отказа первого имя не переключилось")
         ok = g.SEND("N7;y")
@@ -108,7 +108,7 @@ class SlotFailoverTests(unittest.TestCase):
     def test_all_dead_still_picks_earliest_expiry(self):
         """Все три мёртвые — берём тот, у кого срок истекает раньше."""
         g = self.lua.globals()
-        g.NspChanMarkDead("nspyexcha", "code7", 1800)
+        g.NspChanMarkDead("nspyexch1a", "code7", 1800)
         g.NspChanMarkDead("nspyexch2a", "code7", 600)
         g.NspChanMarkDead("nspyexch3a", "code7", 1200)
         self.assertEqual("nspyexch2a", str(g.ACTIVE()))
@@ -118,11 +118,11 @@ class SlotFailoverTests(unittest.TestCase):
 
     def test_after_expiry_slot_comes_back(self):
         g = self.lua.globals()
-        g.NspChanMarkDead("nspyexcha", "code7", 100)
+        g.NspChanMarkDead("nspyexch1a", "code7", 100)
         self.assertEqual("nspyexch2a", str(g.ACTIVE()))
         self.lua.execute("NOW = 5100")
         self.lua.execute("function time() return NOW end")
-        self.assertEqual("nspyexcha", str(g.ACTIVE()),
+        self.assertEqual("nspyexch1a", str(g.ACTIVE()),
                          "срок истёк, а слот так и не вернулся")
 
 

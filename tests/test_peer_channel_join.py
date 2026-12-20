@@ -25,6 +25,7 @@ MAIN = Path(__file__).resolve().parent.parent / "NearbySpy.lua"
 
 PRELUDE = """
 own = "nearbyspya"
+function PeerFactionSuffix() return "a" end
 calls = {}
 db = {}
 function time() return 1797029000 end
@@ -41,9 +42,15 @@ class ChannelJoinOrderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         src = MAIN.read_text(encoding="utf-8")
-        start = src.index("-- PeerListed(name)")
-        end = src.index("local function JoinPeerChannel()")
-        cls.block = src[start:end]
+        # слот-хелперы (NspServiceChannel / NspIsPermanentSlot / NspJoinSlot):
+        # от них зависит, какой способ входа идёт первым — служебный канал
+        # nspyexch постоянный, слоты данных nspyexch1..3 временные
+        slot_start = src.index("-- NspServiceChannel() — имя служебного")
+        slot_end = src.index("-- PeerChannelName() — АКТИВНОЕ имя", slot_start)
+        cls.block = ('NSP_CHAN_SLOTS = { "nspyexch1", "nspyexch2", "nspyexch3" }\n'
+                     + 'NSP_SERVICE_CHANNEL = "nspyexch"\n'
+                     + src[slot_start:slot_end]
+                     + src[src.index("-- PeerListed(name)"):src.index("local function JoinPeerChannel()")])
 
     def run_join(self, extra=""):
         lua = LuaRuntime(unpack_returned_tuples=True)
@@ -79,6 +86,32 @@ class ChannelJoinOrderTests(unittest.TestCase):
             extra="JoinTemporaryChannel = nil\nJoinChannelByName = nil\n")
         self.assertFalse(joined, "без temp и by-name входа быть не должно")
         self.assertEqual([], calls, "permanent вызывать нельзя: %s" % calls)
+
+    def test_service_channel_is_joined_permanently(self):
+        """Служебный nspyexch — постоянный (NspJoinSlot → JoinPermanentChannel),
+        а данные идут через временные слоты nspyexch1..3."""
+        lua = LuaRuntime(unpack_returned_tuples=True)
+        lua.execute(PRELUDE + "function PeerFactionSuffix() return 'a' end\n")
+        lua.execute(self.block)
+        svc = str(lua.eval("NspServiceChannel()"))
+        self.assertEqual("nspyexcha", svc)
+        lua.execute("calls = {}")
+        lua.eval("NspJoinSlot('nspyexcha')")
+        self.assertIn("permanent:nspyexcha",
+                      [str(x) for x in lua.globals().calls.values()],
+                      "служебный канал должен входить через JoinPermanentChannel")
+        lua.execute("calls = {}")
+        lua.eval("NspJoinSlot('nspyexch2a')")
+        self.assertEqual(["temp-chan:nspyexch2a"],
+                         [str(x) for x in lua.globals().calls.values()],
+                         "слот данных должен входить временным")
+
+    def test_data_slots_are_temporary(self):
+        """Слоты данных 1..3 — временные (не видны в меню «Чаты»)."""
+        joined, why, calls, _ = self.run_join(extra='own = "nspyexch2a"\n')
+        self.assertTrue(joined)
+        self.assertEqual("temp-chan", why)
+        self.assertEqual(["temp-chan:nspyexch2a"], calls)
 
     def test_existing_membership_does_not_rejoin(self):
         joined, why, calls, _ = self.run_join(extra="CHANNELS['nearbyspya'] = 4\n")
