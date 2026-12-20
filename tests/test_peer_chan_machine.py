@@ -163,7 +163,7 @@ class ChannelMachineTest(unittest.TestCase):
 
     def test_phantom_id_after_failed_attempt_leaves_before_join(self):
         """После обрыва клиент отдаёт фантомный id: вход только после Leave."""
-        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        m = Machine(extra='DB.peerSlotsTempReset = true\nCHANNELS["nspyg1ua"] = 1\n')
         m.run("NSP_CHAN = { joined = false, tries = 1, nextTry = 0, log = {}, bootDone = true }")
         m.ensure()
         calls = m.calls()
@@ -179,13 +179,13 @@ class ChannelMachineTest(unittest.TestCase):
         chanNoticeN=0, sendCode=7 — temp-chan возвращает 0, а канала на сервере
         нет; перециклы долбили один и тот же temp и не помогали.
         """
-        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        m = Machine(extra='DB.peerSlotsTempReset = true\nCHANNELS["nspyg1ua"] = 1\n')
         m.run("NSP_CHAN = { joined = false, tries = 1, nextTry = 0, log = {}, bootDone = true }")
         m.ensure()
         first = [c for c in m.calls() if c.endswith(":nspyg1ua") and not c.startswith("leave:")]
         self.assertTrue(first and first[0].startswith("by-name:"),
                         "со второй попытки вход должен начинаться с by-name: %s" % m.calls())
-        m2 = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        m2 = Machine(extra='DB.peerSlotsTempReset = true\nCHANNELS["nspyg1ua"] = 1\n')
         m2.run("NSP_CHAN = { joined = false, tries = 2, nextTry = 0, log = {}, bootDone = true }")
         m2.ensure()
         first2 = [c for c in m2.calls() if c.endswith(":nspyg1ua") and not c.startswith("leave:")]
@@ -194,7 +194,7 @@ class ChannelMachineTest(unittest.TestCase):
 
     def test_phantom_id_after_reload_is_assumed_not_rejoined(self):
         """После /reload канал жив: не выходим и не входим заново."""
-        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        m = Machine(extra='DB.peerSlotsTempReset = true\nCHANNELS["nspyg1ua"] = 1\n')
         ok, why = m.ensure()
         self.assertTrue(ok)
         self.assertEqual(why, "assume", "после /reload канал переподключают: %s" % why)
@@ -263,7 +263,7 @@ class ChannelMachineTest(unittest.TestCase):
 
     def test_backup_channel_joins_after_a_pause(self):
         """Остальные два слота — не синхронно за активным, а через паузу."""
-        m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
+        m = Machine(extra='DB.peerSlotsTempReset = true\nCHANNELS["nspyg1ua"] = 1\n')
         m.ensure()                       # assume: активный уже есть
         self.assertNotIn("temp-chan:nspyexch2a", m.calls(),
                          "второй слот занят синхронно за активным: %s" % m.calls())
@@ -297,6 +297,21 @@ class ChannelMachineTest(unittest.TestCase):
         self.assertEqual(str(m.lua.eval("NspChanActive()")), "nspyexch3a")
         m.run("NOW = NOW + 3700")      # срок истёк — первый снова жив
         self.assertEqual(str(m.lua.eval("NspChanActive()")), "nspyg1ua")
+
+    def test_data_slots_permanent_membership_reset_once(self):
+        """Разовый сброс постоянного членства слотов данных (20.12.2026).
+
+        Слоты nspyexch2/3 входили ПОСТОЯННЫМИ (JoinPermanentChannel) — клиент
+        помнит это членство и держит их в меню «Чаты», хотя теперь входим temp.
+        Один раз на установку выходим из слотов данных и входим заново.
+        """
+        m = Machine(extra='CHANNELS["nspyexch2a"] = 1\n')
+        m.ensure(force=True)
+        calls = m.calls()
+        self.assertIn("leave:nspyexch2a", calls,
+                      "слот данных не сброшен перед входом temp: %s" % calls)
+        self.assertTrue(bool(m.lua.eval("DB.peerSlotsTempReset")),
+                        "флаг разового сброса не выставлен в db")
 
     def test_log_keeps_last_transitions(self):
         m = Machine()

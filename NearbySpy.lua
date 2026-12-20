@@ -2379,6 +2379,7 @@ PeerSync = function()
             return table.concat(out, ",")
         end)(),
         viaBackup = peerStats.viaBackup or 0,
+        slotsReset = peerStats.slotsReset or nil,
         viaBackupName = peerStats.viaBackupName or nil,
         -- чем закончилась каждая попытка входа (temp/permanent/by-name)
         joinTried = (type(db.debug) == "table" and type(db.debug.peerJoin) == "table")
@@ -5691,6 +5692,34 @@ function NspChanEnsure(force)
         st.nextTry = 0
         st.name = own
         force = true
+    end
+    -- 1c. РАЗОВЫЙ сброс permanent-членства слотов ДАННЫХ (20.12.2026). Слоты
+    -- nspyexch2/nspyexch3 раньше входили ПОСТОЯННЫМИ (JoinPermanentChannel), и
+    -- клиент помнит это членство — в меню «Чаты» они видны, хотя теперь входим
+    -- temp. Один раз на установку (флаг в db) выходим из слотов данных и
+    -- входим заново — уже временными. Служебный канал (nspyexch) не трогаем:
+    -- он и должен быть постоянным.
+    if type(db) == "table" and not db.peerSlotsTempReset then
+        db.peerSlotsTempReset = true
+        local reset = {}
+        if type(LeaveChannelByName) == "function" and type(PeerChannelNames) == "function"
+            and type(NspChanId) == "function" then
+            local nms = PeerChannelNames()
+            for i = 1, #nms do
+                if NspChanId(nms[i]) > 0 then
+                    reset[#reset + 1] = nms[i]
+                    pcall(LeaveChannelByName, nms[i])
+                end
+            end
+        end
+        if #reset > 0 then
+            peerStats.slotsReset = table.concat(reset, ",")
+            NspChanLog("reset", table.concat(reset, ","))
+            force = true
+            st.tries = 0
+            st.nextTry = 0
+            st.joined = false
+        end
     end
     -- 2. Подтверждено и это сегодняшний канал — работы нет.
     if st.joined and st.name == own then return true, st.joinedSrc end
