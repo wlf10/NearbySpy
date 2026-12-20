@@ -103,7 +103,7 @@ class ChannelMachineTest(unittest.TestCase):
         m = Machine()
         ok, why = m.ensure()
         self.assertTrue(ok, why)
-        self.assertIn("permanent:nspyg1ua", m.calls())
+        self.assertIn("temp-chan:nspyg1ua", m.calls())
         m.fire(3)                       # проверка подтверждения через 3 с
         st = m.stats()
         self.assertEqual(st["chanState"], "down",
@@ -153,7 +153,7 @@ class ChannelMachineTest(unittest.TestCase):
         calls = m.calls()
         self.assertIn("leave:nspyg1ta", calls,
                       "при смене суток не вышли из вчерашнего канала: %s" % calls)
-        self.assertIn("permanent:nspyg1ua", calls,
+        self.assertIn("temp-chan:nspyg1ua", calls,
                       "при смене суток не вошли в сегодняшний канал: %s" % calls)
 
     def test_phantom_id_after_failed_attempt_leaves_before_join(self):
@@ -249,24 +249,24 @@ class ChannelMachineTest(unittest.TestCase):
         ok, why = m.ensure()
         self.assertFalse(ok, "первый вход после загрузки не отложен: %s" % why)
         self.assertEqual(why, "boot")
-        self.assertNotIn("permanent:nspyg1ua", m.calls(),
+        self.assertNotIn("temp-chan:nspyg1ua", m.calls(),
                          "вход сделан до паузы: %s" % m.calls())
         m.run("NOW = NOW + 5")       # пауза истекла
         m.fire(5)                    # таймер паузы — машина входит
-        self.assertIn("permanent:nspyg1ua", m.calls(),
+        self.assertIn("temp-chan:nspyg1ua", m.calls(),
                       "после паузы входа не было: %s" % m.calls())
 
     def test_backup_channel_joins_after_a_pause(self):
         """Остальные два слота — не синхронно за активным, а через паузу."""
         m = Machine(extra='CHANNELS["nspyg1ua"] = 1\n')
         m.ensure()                       # assume: активный уже есть
-        self.assertNotIn("permanent:nspyexch2a", m.calls(),
+        self.assertNotIn("temp-chan:nspyexch2a", m.calls(),
                          "второй слот занят синхронно за активным: %s" % m.calls())
         m.run("NOW = NOW + 5")
         m.fire(5)                        # пауза истекла — входит в остальные слоты
         calls = m.calls()
-        self.assertIn("permanent:nspyexch2a", calls, "второй слот не занят: %s" % calls)
-        self.assertIn("permanent:nspyexch3a", calls, "третий слот не занят: %s" % calls)
+        self.assertIn("temp-chan:nspyexch2a", calls, "второй слот не занят: %s" % calls)
+        self.assertIn("temp-chan:nspyexch3a", calls, "третий слот не занят: %s" % calls)
 
     def test_twelve_tries_marks_name_dead_and_switches_slot(self):
         """12 неудач по имени — оно «мёртвое» на 30 минут, машина уходит на другой слот."""

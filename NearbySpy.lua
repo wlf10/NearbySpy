@@ -5276,16 +5276,16 @@ function PeerJoinChannelNow(db, force, shift)
     -- Поэтому временный канал остаётся первым: в этом клиенте только он реально
     -- создаёт канал. Потерю канала 13:02 дал не он, а резервный ре-вход при
     -- показе канала (уже убран выше).
-    -- ПОСТОЯННЫЙ канал первым (15.12.2026): временный канал исчезает, когда
-    -- в нём никого не остаётся, и имя остаётся занятым «залипшим» каналом —
-    -- потом сервер не пускает в это имя другим способом (живой случай: под
-    -- альянсом nspyg1ua числил 203 участника, notice=0, sendCode=7, а
-    -- permanent/by-name тоже не подтверждались, пока имя держал temp-канал).
-    -- Постоянный канал не исчезает между сессиями и держит членство сам.
+    -- ВРЕМЕННЫЙ канал первым (решение владельца 20.12.2026: «вернем старый
+    -- вариант на временных чатах»). Постоянный канал виден в меню клиента
+    -- «Чаты» (Общий, Торговля, …), а временного там нет — ради чистого списка
+    -- и вернулись к temp. Плата известна: temp исчезает, когда в нём никого
+    -- не остаётся, и имя может коротко «залипать» — против этого три слота
+    -- (nspyexch/2/3) с ротацией и лимитом попыток.
+    -- JoinPermanentChannel не используем вообще.
     local tries = {
-        { type(JoinPermanentChannel) == "function" and JoinPermanentChannel, "permanent" },
-        { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
         { type(JoinTemporaryChannel) == "function" and JoinTemporaryChannel, "temp-chan" },
+        { type(JoinChannelByName) == "function" and JoinChannelByName, "by-name" },
     }
     -- Ротация порядка после серии безуспешных попыток: pcall-успех первого
     -- способа ничего не доказывает (temp-канал после перезапуска клиента
@@ -5539,7 +5539,7 @@ function NspChanAfterJoin(db)
     -- Остальные слоты из трёх постоянных каналов: тоже держим членство, чтобы
     -- слышать все. Отправка идёт в активный (первый живой); остальные — фолбэк
     -- при отказе. Входим с паузой, чтобы не долбить сервер пачкой.
-    if type(PeerChannelNames) == "function" and type(JoinPermanentChannel) == "function" then
+    if type(PeerChannelNames) == "function" and type(JoinTemporaryChannel) == "function" then
         local st = NspChanState()
         local cur = PeerChannelName()
         local missing = nil
@@ -5558,12 +5558,12 @@ function NspChanAfterJoin(db)
                     local n2 = PeerChannelNames()
                     for si = 1, #n2 do
                         if n2[si] ~= nowCur and NspChanId(n2[si]) == 0 then
-                            pcall(JoinPermanentChannel, n2[si])
+                            pcall(JoinTemporaryChannel, n2[si])
                         end
                     end
                 end)
             else
-                pcall(JoinPermanentChannel, missing)
+                pcall(JoinTemporaryChannel, missing)
             end
         end
     end
