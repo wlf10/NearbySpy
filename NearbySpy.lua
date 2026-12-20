@@ -3544,6 +3544,16 @@ function PeerStartTimer()
             allowed = nowT >= (tonumber(peerStats.brakeNext) or 0)
         end
         if okDb and type(db) == "table" and db.peerEnabled then
+            -- Автоскрытие каналов в окнах чата (20.12.2026): по умолчанию каналы
+            -- скрыты, показ — только `/nspy peer chat on`. Клиент сам возвращает
+            -- канал в окно чата (вход, notice, смена зоны), поэтому раз в ~5 с
+            -- снимаем снова, пока показ не включён пользователем.
+            if okDb and type(db) == "table" and db.peerEnabled and not peerChatVisible then
+                peerStats.visTicks = (peerStats.visTicks or 0) + 1
+                if peerStats.visTicks % 4 == 0 and type(NspShowPeerChannel) == "function" then
+                    pcall(NspShowPeerChannel, false)
+                end
+            end
             -- Только когда есть что отправлять: пустой тик не тратит канал.
             local pending = PeerHasWork()
             if pending and allowed then
@@ -5570,7 +5580,9 @@ function NspChanAfterJoin(db)
     -- Показ канала в чате: только Add/Remove строк, без переподключения
     -- (решение 14.12.2026: переподключение сбрасывало выбранное окно чата).
     if type(NspShowPeerChannel) == "function" then
-        if not peerChatVisible and not db.debugMode then
+        -- Правило владельца 20.12.2026: каналы обмена по умолчанию СКРЫТЫ;
+        -- показ — только явным `/nspy peer chat on` (debugMode НЕ показывает).
+        if not peerChatVisible then
             pcall(NspShowPeerChannel, false)
         else
             pcall(NspShowPeerChannel, true)
@@ -13527,7 +13539,7 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         P(db.debugMode and L("DEBUG_ON") or L("DEBUG_OFF"))
         -- В отладке канал показываем в чате, при выключении — прячем обратно
         -- (если игрок не держит его видимым своим тумблером).
-        local wantVisible = db.debugMode or peerChatVisible
+        local wantVisible = (peerChatVisible == true)
         local okV, vis = pcall(NspShowPeerChannel, wantVisible)
         D(("Peer channel shown=%s (%s)"):format(tostring(wantVisible), tostring(okV and vis or "error")))
         if PeerSync then pcall(PeerSync) end

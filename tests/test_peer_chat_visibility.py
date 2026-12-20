@@ -97,14 +97,22 @@ function GetDB() return { debug = DEBUG } end
         self.assertFalse(bool(g.SHOW(True)))
         self.assertEqual(0, len(list(g.added.values())))
 
-    def test_debug_mode_keeps_the_channel_visible_in_join(self):
-        """Проводка: вход в канал не прячет его, когда включена отладка."""
-        marker = "if not peerChatVisible and not db.debugMode then"
-        self.assertIn(marker, self.src,
-                      "вход снова прячет канал при включённом debugMode")
-        toggle = "local wantVisible = db.debugMode or peerChatVisible"
-        self.assertIn(toggle, self.src,
-                      "тумблер /nspy debug не приводит видимость канала в соответствие")
+    def test_channels_hidden_by_default_only_explicit_chat_on_shows(self):
+        """Правило владельца 20.12.2026: по умолчанию каналы скрыты.
+
+        Показ — только явным `/nspy peer chat on`; debugMode больше НЕ включает
+        показ канала (раньше `not peerChatVisible and not db.debugMode`).
+        Плюс тик раз в ~5 с снимает канал снова: клиент возвращает его в окно
+        чата сам (вход, notice, смена зоны).
+        """
+        self.assertIn("if not peerChatVisible then", self.src,
+                      "вход в канал не скрывает его по умолчанию")
+        self.assertNotIn("not peerChatVisible and not db.debugMode", self.src,
+                         "debugMode снова включает показ канала")
+        self.assertNotIn("local wantVisible = db.debugMode or peerChatVisible", self.src,
+                         "тумблер /nspy debug снова показывает каналы")
+        self.assertIn("peerStats.visTicks % 4 == 0", self.src,
+                      "нет автоскрытия канала в тике — канал вернётся в окно чата сам")
 
     def test_peer_chat_command_hides_immediately(self):
         """`/nspy peer chat off` должен снимать каналы СРАЗУ, а не при входе.
