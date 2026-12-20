@@ -5723,9 +5723,21 @@ end
 -- «подключаемся, а канала не видно»: после входа аддон прячет канал из всех окон
 -- (stealth), и debugMode на это не влиял до 12.12.2026.
 function NspShowPeerChannel(visible)
-    local name = PeerChannelName()
-    -- 0/nil — не в канале: показывать нечего, сначала вход
-    if not GetChannelName(name) or GetChannelName(name) == 0 then return false end
+    -- Имён может быть до трёх (nspyexch, nspyexch2, nspyexch3): в окне чата видны
+    -- ВСЕ, в которых состоим, поэтому и показываем/скрываем все разом.
+    local names = {}
+    if type(PeerChannelNames) == "function" then
+        names = PeerChannelNames()
+    else
+        names = { PeerChannelName() }
+    end
+    local joinedAny = false
+    for k = 1, #names do
+        local id = GetChannelName(names[k])
+        if id and id ~= 0 then joinedAny = true end
+    end
+    -- не в канале: показывать нечего
+    if not joinedAny then return false end
     local okAll = true
     local why = {}
     -- Прямое API (путь Mastercraft): окно чата адресуется НОМЕРОМ (индексом), а
@@ -5745,25 +5757,28 @@ function NspShowPeerChannel(visible)
         why[#why + 1] = "remove api missing"
     else
         for i = 1, wins do
-            if visible then
-                local ok, err = pcall(AddChatWindowChannel, i, name)
-                okAll = okAll and ok
-                if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
-            else
-                -- снимаем только с тех окон, где канал реально назначен
-                local has = true
-                if haveGet then
-                    has = false
-                    local res = { pcall(GetChatWindowChannels, i) }
-                    for j = 2, #res do
-                        local v = res[j]
-                        if type(v) == "string" and v:lower() == name:lower() then has = true break end
-                    end
+            local winChans = nil
+            if haveGet then
+                winChans = {}
+                local res = { pcall(GetChatWindowChannels, i) }
+                for j = 2, #res do
+                    if type(res[j]) == "string" then winChans[res[j]:lower()] = true end
                 end
-                if has then
-                    local ok = pcall(RemoveChatWindowChannel, i, name)
+            end
+            for k = 1, #names do
+                local name = names[k]
+                if visible then
+                    local ok, err = pcall(AddChatWindowChannel, i, name)
                     okAll = okAll and ok
-                    if not ok then why[#why + 1] = "remove failed #" .. i end
+                    if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
+                else
+                    -- снимаем только с тех окон, где канал реально назначен
+                    local has = (winChans == nil) or winChans[name:lower()] == true
+                    if has then
+                        local ok = pcall(RemoveChatWindowChannel, i, name)
+                        okAll = okAll and ok
+                        if not ok then why[#why + 1] = "remove failed #" .. i end
+                    end
                 end
             end
         end
@@ -5772,9 +5787,9 @@ function NspShowPeerChannel(visible)
     -- «API нет», «вызов упал» и «канал показан, но пуст».
     local db = GetDB()
     if type(db) == "table" and type(db.debug) == "table" then
-        db.debug.chanVis = ("show=%s ok=%s get=%s rem=%s add=%s wins=%d %s"):format(
+        db.debug.chanVis = ("show=%s ok=%s get=%s rem=%s add=%s wins=%d names=%s %s"):format(
             tostring(visible), tostring(okAll), tostring(haveGet), tostring(haveRem),
-            tostring(haveAdd), wins, table.concat(why, ";"))
+            tostring(haveAdd), wins, table.concat(names, ","), table.concat(why, ";"))
     end
     return okAll
 end
@@ -13532,6 +13547,12 @@ SlashCmdList["NEARBYSPY"] = function(msg)
     elseif msg == "peer chat on" or msg == "peer chat off" then
         local visible = msg == "peer chat on"
         local ok, result = pcall(SetPeerChatVisible, visible)
+        -- Действует СРАЗУ, а не только при следующем входе в канал (жалоба
+        -- владельца 20.12.2026: «скрыть чаты, они отображаются»): снимаем/
+        -- показываем строки каналов во всех окнах чата немедленно.
+        if ok and result and type(NspShowPeerChannel) == "function" then
+            pcall(NspShowPeerChannel, visible)
+        end
         if ok and result then
             P("Peer channel visibility: " .. (visible and "ON" or "OFF") .. " (session only)")
         else

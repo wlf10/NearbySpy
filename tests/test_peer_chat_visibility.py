@@ -22,13 +22,15 @@ class PeerChannelVisibilityTests(unittest.TestCase):
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute("""
 CHANNEL = "nspyexcha"
+SLOTS = { "nspyexcha", "nspyexch2a", "nspyexch3a" }
 joined = 1
 NUM_CHAT_WINDOWS = 3
 added, removed = {}, {}
 CHATFRAME_CALLS = 0
 -- окна: 1 и 3 содержат наш канал, 2 — нет (GetChatWindowChannels отдаёт пары id, имя)
-WINDOW_CHANNELS = { [1] = { CHANNEL }, [2] = { "Общий" }, [3] = { CHANNEL, "Торговля" } }
+WINDOW_CHANNELS = { [1] = { CHANNEL }, [2] = { "Общий" }, [3] = { CHANNEL, "nspyexch3a" } }
 function PeerChannelName() return CHANNEL end
+function PeerChannelNames() return SLOTS end
 function GetChannelName(n) return joined end
 function GetChatWindowChannels(i)
     local t = WINDOW_CHANNELS[i] or {}
@@ -49,17 +51,20 @@ function GetDB() return { debug = DEBUG } end
     def test_showing_adds_channel_to_every_window(self):
         g = self.lua.globals()
         self.assertTrue(bool(g.SHOW(True)))
-        self.assertEqual(["1:nspyexcha", "2:nspyexcha", "3:nspyexcha"],
-                         [str(x) for x in g.added.values()])
+        self.assertEqual(["1:nspyexcha", "1:nspyexch2a", "1:nspyexch3a",
+                          "2:nspyexcha", "2:nspyexch2a", "2:nspyexch3a",
+                          "3:nspyexcha", "3:nspyexch2a", "3:nspyexch3a"],
+                         [str(x) for x in g.added.values()],
+                         "показ должен пройти по всем трём слотам")
         self.assertEqual(0, len(list(g.removed.values())))
 
     def test_hiding_removes_channel_only_from_windows_that_have_it(self):
         """GetChatWindowChannels: снимаем канал только с окон, где он назначен."""
         g = self.lua.globals()
         g.SHOW(False)
-        self.assertEqual(["1:nspyexcha", "3:nspyexcha"],
+        self.assertEqual(["1:nspyexcha", "3:nspyexcha", "3:nspyexch3a"],
                          [str(x) for x in g.removed.values()],
-                         "окно 2 канал не содержит — его трогать незачем")
+                         "снимаем только то, что назначено окну (и все три слота)")
         # членство не тронуто: канал по-прежнему присоединён
         self.assertEqual(1, int(g.joined))
 
@@ -92,6 +97,18 @@ function GetDB() return { debug = DEBUG } end
         toggle = "local wantVisible = db.debugMode or peerChatVisible"
         self.assertIn(toggle, self.src,
                       "тумблер /nspy debug не приводит видимость канала в соответствие")
+
+    def test_peer_chat_command_hides_immediately(self):
+        """`/nspy peer chat off` должен снимать каналы СРАЗУ, а не при входе.
+
+        Жалоба 20.12.2026: после `nspy peer chat off` каналы продолжали
+        отображаться в окне чата (флаг ставился, но показ не трогали).
+        """
+        src = self.src
+        i = src.index('elseif msg == "peer chat on" or msg == "peer chat off" then')
+        tail = src[i:i + 900]
+        self.assertIn("pcall(NspShowPeerChannel, visible)", tail,
+                      "команда не вызывает NspShowPeerChannel — канал останется виден")
 
     def test_visibility_result_lands_in_saved_variables(self):
         """Без записи в SV «канала не видно» неотличимо от «API нет/вызов упал»."""
