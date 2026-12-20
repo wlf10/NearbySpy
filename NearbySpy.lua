@@ -5740,6 +5740,7 @@ function NspShowPeerChannel(visible)
     if not joinedAny then return false end
     local okAll = true
     local why = {}
+    local dbgWin = ""
     -- Прямое API (путь Mastercraft): окно чата адресуется НОМЕРОМ (индексом), а
     -- не объектом-фреймом. FrameXML-хелперы ChatFrame_AddChannel/RemoveChannel
     -- в этом клиенте ненадёжны: AddChannel отсутствует (add=nil), а вызов чужой
@@ -5756,14 +5757,17 @@ function NspShowPeerChannel(visible)
         okAll = false
         why[#why + 1] = "remove api missing"
     else
+        -- ⚠️ 20.12.2026: снимаем БЕЗ фильтра по GetChatWindowChannels. Живой SV
+        -- показал chanVis «show=false ok=true get=true rem=true», а каналы
+        -- остались в чате: список от этого API не совпал с именем (или формат
+        -- другой), фильтр молча пропускал все окна. RemoveChatWindowChannel для
+        -- неназначенного канала безвреден, поэтому зовём его на все окна.
         for i = 1, wins do
-            local winChans = nil
             if haveGet then
-                winChans = {}
                 local res = { pcall(GetChatWindowChannels, i) }
-                for j = 2, #res do
-                    if type(res[j]) == "string" then winChans[res[j]:lower()] = true end
-                end
+                local parts = {}
+                for j = 2, #res do parts[#parts + 1] = tostring(res[j]) end
+                dbgWin = dbgWin .. ("[%d]%s "):format(i, table.concat(parts, "/"))
             end
             for k = 1, #names do
                 local name = names[k]
@@ -5772,13 +5776,9 @@ function NspShowPeerChannel(visible)
                     okAll = okAll and ok
                     if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
                 else
-                    -- снимаем только с тех окон, где канал реально назначен
-                    local has = (winChans == nil) or winChans[name:lower()] == true
-                    if has then
-                        local ok = pcall(RemoveChatWindowChannel, i, name)
-                        okAll = okAll and ok
-                        if not ok then why[#why + 1] = "remove failed #" .. i end
-                    end
+                    local ok = pcall(RemoveChatWindowChannel, i, name)
+                    okAll = okAll and ok
+                    if not ok then why[#why + 1] = "remove failed #" .. i end
                 end
             end
         end
@@ -5787,9 +5787,10 @@ function NspShowPeerChannel(visible)
     -- «API нет», «вызов упал» и «канал показан, но пуст».
     local db = GetDB()
     if type(db) == "table" and type(db.debug) == "table" then
-        db.debug.chanVis = ("show=%s ok=%s get=%s rem=%s add=%s wins=%d names=%s %s"):format(
+        db.debug.chanVis = ("show=%s ok=%s get=%s rem=%s add=%s wins=%d names=%s %s %s"):format(
             tostring(visible), tostring(okAll), tostring(haveGet), tostring(haveRem),
-            tostring(haveAdd), wins, table.concat(names, ","), table.concat(why, ";"))
+            tostring(haveAdd), wins, table.concat(names, ","), table.concat(why, ";"),
+            ("%s"):format(dbgWin):sub(1, 240))
     end
     return okAll
 end

@@ -58,13 +58,21 @@ function GetDB() return { debug = DEBUG } end
                          "показ должен пройти по всем трём слотам")
         self.assertEqual(0, len(list(g.removed.values())))
 
-    def test_hiding_removes_channel_only_from_windows_that_have_it(self):
-        """GetChatWindowChannels: снимаем канал только с окон, где он назначен."""
+    def test_hiding_removes_channel_from_every_window_and_slot(self):
+        """Снимаем по всем окнам и всем трём слотам БЕЗ фильтра GetChatWindowChannels.
+
+        История: сначала стоял фильтр по GetChatWindowChannels — живой SV показал
+        chanVis «show=false ok=true», а каналы остались в чате: список не совпал
+        с именем, и фильтр молча пропустил все окна. Remove для неназначенного
+        канала безвреден, поэтому зовём его на все окна.
+        """
         g = self.lua.globals()
         g.SHOW(False)
-        self.assertEqual(["1:nspyexcha", "3:nspyexcha", "3:nspyexch3a"],
+        self.assertEqual(["1:nspyexcha", "1:nspyexch2a", "1:nspyexch3a",
+                          "2:nspyexcha", "2:nspyexch2a", "2:nspyexch3a",
+                          "3:nspyexcha", "3:nspyexch2a", "3:nspyexch3a"],
                          [str(x) for x in g.removed.values()],
-                         "снимаем только то, что назначено окну (и все три слота)")
+                         "снимаем канал со всех окон и по всем трём слотам")
         # членство не тронуто: канал по-прежнему присоединён
         self.assertEqual(1, int(g.joined))
 
