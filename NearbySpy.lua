@@ -5726,47 +5726,59 @@ function NspShowPeerChannel(visible)
     local name = PeerChannelName()
     -- 0/nil — не в канале: показывать нечего, сначала вход
     if not GetChannelName(name) or GetChannelName(name) == 0 then return false end
-    local frames = {}
-    if DEFAULT_CHAT_FRAME then frames[#frames + 1] = DEFAULT_CHAT_FRAME end
-    for i = 1, 10 do
-        local f = _G["ChatFrame" .. i]
-        if f and f ~= DEFAULT_CHAT_FRAME then frames[#frames + 1] = f end
-    end
     local okAll = true
     local why = {}
-    -- ⚠️ НИКАКОГО переподключения канала ради его показа (14.12.2026).
-    -- В 1.7.4 здесь стоял резерв через JoinPermanentChannel на случай, когда
-    -- ChatFrame_AddChannel в клиенте нет (а его в бете НЕТ: в SV `add=nil`).
-    -- Join*Channel — это выход и вход заново: у игрока сбрасывалась выбранная
-    -- вкладка, канал на миг исчезал, и выглядело это как «включил отображение
-    -- чата — меня выкинуло». В 1.7.3 такого резерва не было и показ работал.
-    -- Правило: показ канала — только Add/Remove строк в окнах. Нет API —
-    -- значит показать нечем, и об этом честно пишем в SV, но канал не трогаем.
-    local canAdd = type(ChatFrame_AddChannel) == "function"
-    if visible and not canAdd then
+    -- Прямое API (путь Mastercraft): окно чата адресуется НОМЕРОМ (индексом), а
+    -- не объектом-фреймом. FrameXML-хелперы ChatFrame_AddChannel/RemoveChannel
+    -- в этом клиенте ненадёжны: AddChannel отсутствует (add=nil), а вызов чужой
+    -- функции может отдаться блокировкой ADDON_ACTION_BLOCKED. Решение владельца
+    -- 20.12.2026: скрывать через GetChatWindowChannels + RemoveChatWindowChannel.
+    local wins = tonumber(NUM_CHAT_WINDOWS) or 10
+    local haveGet = type(GetChatWindowChannels) == "function"
+    local haveRem = type(RemoveChatWindowChannel) == "function"
+    local haveAdd = type(AddChatWindowChannel) == "function"
+    if visible and not haveAdd then
         okAll = false
         why[#why + 1] = "add api missing"
-    elseif visible then
-        for _, f in ipairs(frames) do
-            local ok, err = pcall(ChatFrame_AddChannel, f, name)
-            okAll = okAll and ok
-            if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
-        end
-    elseif type(ChatFrame_RemoveChannel) == "function" then
-        for _, f in ipairs(frames) do
-            pcall(ChatFrame_RemoveChannel, f, name)
+    elseif (not visible) and not haveRem then
+        okAll = false
+        why[#why + 1] = "remove api missing"
+    else
+        for i = 1, wins do
+            if visible then
+                local ok, err = pcall(AddChatWindowChannel, i, name)
+                okAll = okAll and ok
+                if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
+            else
+                -- снимаем только с тех окон, где канал реально назначен
+                local has = true
+                if haveGet then
+                    has = false
+                    local res = { pcall(GetChatWindowChannels, i) }
+                    for j = 2, #res do
+                        local v = res[j]
+                        if type(v) == "string" and v:lower() == name:lower() then has = true break end
+                    end
+                end
+                if has then
+                    local ok = pcall(RemoveChatWindowChannel, i, name)
+                    okAll = okAll and ok
+                    if not ok then why[#why + 1] = "remove failed #" .. i end
+                end
+            end
         end
     end
     -- Диагностика видимости в SV: без неё «канала не видно» одинаково для
     -- «API нет», «вызов упал» и «канал показан, но пуст».
     local db = GetDB()
     if type(db) == "table" and type(db.debug) == "table" then
-        db.debug.chanVis = ("show=%s ok=%s add=%s frames=%d %s"):format(
-            tostring(visible), tostring(okAll), tostring(type(ChatFrame_AddChannel)),
-            #frames, table.concat(why, ";"))
+        db.debug.chanVis = ("show=%s ok=%s get=%s rem=%s add=%s wins=%d %s"):format(
+            tostring(visible), tostring(okAll), tostring(haveGet), tostring(haveRem),
+            tostring(haveAdd), wins, table.concat(why, ";"))
     end
     return okAll
 end
+
 
 local function SetPeerChatVisible(visible)
     if visible and (not DEFAULT_CHAT_FRAME or not DEFAULT_CHAT_FRAME.AddMessage) then return false end

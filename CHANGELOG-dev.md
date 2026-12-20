@@ -32,6 +32,13 @@
       осталось), viaBackup/viaBackupName (каким слотом реально ушла отправка);
     - UI_EVICT («вытеснено старых записей») переведён с P на D — больше не
       печатается в чат всем игрокам, остаётся в SV-кольце.
+    - 20.12.2026: скрытие/показ канала в окнах чата переведено на прямое API
+      GetChatWindowChannels + RemoveChatWindowChannel (и AddChatWindowChannel для
+      показа) — путь Mastercraft; старые FrameXML-хелперы ChatFrame_AddChannel/
+      RemoveChannel больше не вызываются (клиент их блокирует, а AddChannel в
+      нём отсутствует). Снимаем канал только с тех окон, где он реально назначен;
+      в chanVis пишутся get/rem/add/wins; при отсутствии API — честная запись
+      remove/add api missing и канал не трогаем.
 
 ## 1.7.7 (2026-12-15, после выпущенной 1.7.6)
 

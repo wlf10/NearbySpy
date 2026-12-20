@@ -21,34 +21,62 @@ class PeerChannelVisibilityTests(unittest.TestCase):
         end = self.src.index("local function SetPeerChatVisible(visible)")
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute("""
-CHANNEL = "nearbyspya"
+CHANNEL = "nspyexcha"
 joined = 1
+NUM_CHAT_WINDOWS = 3
 added, removed = {}, {}
+CHATFRAME_CALLS = 0
+-- окна: 1 и 3 содержат наш канал, 2 — нет (GetChatWindowChannels отдаёт пары id, имя)
+WINDOW_CHANNELS = { [1] = { CHANNEL }, [2] = { "Общий" }, [3] = { CHANNEL, "Торговля" } }
 function PeerChannelName() return CHANNEL end
 function GetChannelName(n) return joined end
-function ChatFrame_AddChannel(f, n) added[#added + 1] = n end
-function ChatFrame_RemoveChannel(f, n) removed[#removed + 1] = n end
-DEFAULT_CHAT_FRAME = { name = "default" }
-ChatFrame1 = DEFAULT_CHAT_FRAME
-ChatFrame2 = { name = "second" }
+function GetChatWindowChannels(i)
+    local t = WINDOW_CHANNELS[i] or {}
+    local out = {}
+    for k = 1, #t do out[#out + 1] = k; out[#out + 1] = t[k] end
+    return unpack(out)
+end
+function RemoveChatWindowChannel(i, n) removed[#removed + 1] = i .. ":" .. n end
+function AddChatWindowChannel(i, n) added[#added + 1] = i .. ":" .. n end
+-- старые FrameXML-хелперы: их быть не должно (клиент их блокирует)
+function ChatFrame_AddChannel(f, n) CHATFRAME_CALLS = CHATFRAME_CALLS + 1 end
+function ChatFrame_RemoveChannel(f, n) CHATFRAME_CALLS = CHATFRAME_CALLS + 1 end
 DEBUG = {}
 peerStats = {}
 function GetDB() return { debug = DEBUG } end
-DEFAULT_CHAT_FRAME.GetID = function() return 1 end
 """ + self.src[start:end] + "\nSHOW = NspShowPeerChannel\n")
 
-    def test_showing_adds_channel_to_every_frame(self):
+    def test_showing_adds_channel_to_every_window(self):
         g = self.lua.globals()
         self.assertTrue(bool(g.SHOW(True)))
-        self.assertEqual(["nearbyspya", "nearbyspya"], [str(x) for x in g.added.values()])
+        self.assertEqual(["1:nspyexcha", "2:nspyexcha", "3:nspyexcha"],
+                         [str(x) for x in g.added.values()])
         self.assertEqual(0, len(list(g.removed.values())))
 
-    def test_hiding_removes_channel_but_keeps_membership(self):
+    def test_hiding_removes_channel_only_from_windows_that_have_it(self):
+        """GetChatWindowChannels: снимаем канал только с окон, где он назначен."""
         g = self.lua.globals()
         g.SHOW(False)
-        self.assertEqual(2, len(list(g.removed.values())))
+        self.assertEqual(["1:nspyexcha", "3:nspyexcha"],
+                         [str(x) for x in g.removed.values()],
+                         "окно 2 канал не содержит — его трогать незачем")
         # членство не тронуто: канал по-прежнему присоединён
         self.assertEqual(1, int(g.joined))
+
+    def test_old_chatframe_helpers_are_never_called(self):
+        """ChatFrame_AddChannel/RemoveChannel — FrameXML-хелперы: клиент их блокирует."""
+        g = self.lua.globals()
+        g.SHOW(True)
+        g.SHOW(False)
+        self.assertEqual(0, int(g.CHATFRAME_CALLS),
+                         "вызваны старые ChatFrame_* — клиент отдаст ADDON_ACTION_BLOCKED")
+
+    def test_missing_remove_api_is_reported_not_crashed(self):
+        g = self.lua.globals()
+        g.RemoveChatWindowChannel = None
+        self.assertFalse(bool(g.SHOW(False)))
+        got = str(g.DEBUG["chanVis"])
+        self.assertIn("remove api missing", got)
 
     def test_not_joined_channel_is_not_shown(self):
         g = self.lua.globals()
@@ -72,6 +100,7 @@ DEFAULT_CHAT_FRAME.GetID = function() return 1 end
         got = str(g.DEBUG["chanVis"])
         self.assertIn("show=true", got)
         self.assertIn("ok=true", got)
+        self.assertIn("rem=true", got)
 
     def test_showing_channel_never_rejoins_it(self):
         """Показ канала НЕ переподключает канал — ни разу.
@@ -82,7 +111,7 @@ DEFAULT_CHAT_FRAME.GetID = function() return 1 end
         меня выкинуло» (жалоба 14.12.2026). Любой Join*Channel здесь — регрессия.
         """
         g = self.lua.globals()
-        g.ChatFrame_AddChannel = None          # как в клиенте: API нет
+        g.AddChatWindowChannel = None          # как в клиенте: API показа нет
         self.lua.execute("REJOINS = 0")
         self.lua.execute("function JoinChannelByName(n, p, f, v) REJOINS = REJOINS + 1 end")
         self.lua.execute("function JoinPermanentChannel(n, p, f, v) REJOINS = REJOINS + 1 end")
