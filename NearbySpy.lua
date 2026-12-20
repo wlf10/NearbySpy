@@ -5899,14 +5899,49 @@ function NspShowPeerChannel(visible)
             end
         end
     end
+    -- Диагностика: ОСТАЛСЯ ли канал в окнах после снятия (20.12.2026). Раньше
+    -- писали ok=true и считали снятие успешным, хотя окно могло канал удержать.
+    local leftIn = ""
+    if (not visible) and haveGet then
+        local lf = {}
+        for i = 1, wins do
+            local res = { pcall(GetChatWindowChannels, i) }
+            for j = 2, #res do
+                local v = res[j]
+                if type(v) == "string" then
+                    local lv = v:lower()
+                    for k = 1, #names do
+                        if lv == names[k]:lower() then lf[#lf + 1] = i .. ":" .. v end
+                    end
+                end
+            end
+        end
+        leftIn = table.concat(lf, ",")
+    end
+    -- Фолбэк: если канал ВСЁ ЕЩЁ в окне (RemoveChatWindowChannel не снял),
+    -- пробуем старый хелпер ChatFrame_RemoveChannel по фреймам. Он в этом
+    -- клиенте есть (в отличие от AddChannel); зовём только когда без него
+    -- канал не снялся.
+    local cfCalled = 0
+    if (not visible) and leftIn ~= "" and type(ChatFrame_RemoveChannel) == "function" then
+        for i = 1, 12 do
+            local f = _G["ChatFrame" .. i]
+            if f then
+                for k = 1, #names do
+                    cfCalled = cfCalled + 1
+                    pcall(ChatFrame_RemoveChannel, f, names[k])
+                end
+            end
+        end
+    end
     -- Диагностика видимости в SV: без неё «канала не видно» одинаково для
     -- «API нет», «вызов упал» и «канал показан, но пуст».
     local db = GetDB()
     if type(db) == "table" and type(db.debug) == "table" then
-        db.debug.chanVis = ("show=%s ok=%s get=%s rem=%s add=%s wins=%d names=%s %s %s"):format(
+        db.debug.chanVis = ("show=%s ok=%s get=%s rem=%s add=%s wins=%d names=%s %s left=[%s] cf=%d %s"):format(
             tostring(visible), tostring(okAll), tostring(haveGet), tostring(haveRem),
             tostring(haveAdd), wins, table.concat(names, ","), table.concat(why, ";"),
-            ("%s"):format(dbgWin):sub(1, 240))
+            leftIn, cfCalled, ("%s"):format(dbgWin):sub(1, 500))
     end
     return okAll
 end

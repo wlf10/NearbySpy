@@ -38,7 +38,16 @@ function GetChatWindowChannels(i)
     for k = 1, #t do out[#out + 1] = k; out[#out + 1] = t[k] end
     return unpack(out)
 end
-function RemoveChatWindowChannel(i, n) removed[#removed + 1] = i .. ":" .. n end
+function RemoveChatWindowChannel(i, n)
+    removed[#removed + 1] = i .. ":" .. n
+    -- как клиент: канал реально снимается с окна
+    local t = WINDOW_CHANNELS[i]
+    if t then
+        for k = #t, 1, -1 do
+            if type(t[k]) == "string" and t[k]:lower() == tostring(n):lower() then table.remove(t, k) end
+        end
+    end
+end
 function AddChatWindowChannel(i, n) added[#added + 1] = i .. ":" .. n end
 -- старые FrameXML-хелперы: их быть не должно (клиент их блокирует)
 function ChatFrame_AddChannel(f, n) CHATFRAME_CALLS = CHATFRAME_CALLS + 1 end
