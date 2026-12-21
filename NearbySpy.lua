@@ -7223,6 +7223,9 @@ function NspPruneDebug(db)
         -- геометрия оболочки (страница/сайдбар/контент) — для разбора «контент
         -- вне рамки» без скриншота и без копирования вывода из чата
         shellGeom = true, shellGeomAt = true,
+        -- проба API аукциона (21.12.2026): инвентарь C_AuctionHouse, рост
+        -- GetNumReplicateItems, поля первых строк — всё для сканера АХ
+        ahProbe = true,
         winListMs = true, winListN = true,
         winTabMs = true, winFilter = true, winShown = true,
         -- геометрия первого/последнего рендера списка (08.12.2026)
@@ -13508,6 +13511,19 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             else
                 P(L("SUGGEST_FAILED") .. tostring(info))
             end
+        end
+    elseif msg == "ahprobe" or msg:match("^ahprobe%s") then
+        -- Проба API аукциона для сканера (21.12.2026): инвентарь C_AuctionHouse
+        -- и один вызов ReplicateItems с опросом. Отчёт — db.debug.ahProbe.
+        --   /nspy ahprobe       полная проба
+        --   /nspy ahprobe inv   только инвентарь, без вызовов
+        if type(NSP_AH) ~= "table" then
+            P("ahprobe: module is missing (NearbySpy_AH.lua not loaded)")
+        else
+            NSP_AH.P, NSP_AH.GetDB = P, GetDB
+            local ahMode = rawMsg:match("^[Aa][Hh][Pp][Rr][Oo][Bb][Ee]%s+(%S+)")
+            local okA, errA = pcall(NSP_AH.Probe, ahMode)
+            if not okA then P("ahprobe: " .. tostring(errA)) end
         end
     elseif msg == "itemnames" or msg:match("^itemnames%s") then
         -- Имена предметов по ID: спрашиваются у клиента ПО ЗАПРОСУ, потому что
