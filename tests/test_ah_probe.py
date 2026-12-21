@@ -169,5 +169,81 @@ class DispatcherWiring(unittest.TestCase):
         self.assertIn("NearbySpy_AH.lua", toc)
 
 
+class PassiveCaptureTests(unittest.TestCase):
+    """Пассивный путь: страница поиска, которую игрок открыл сам."""
+
+    def capture(self, lua):
+        lua.execute("NSP_AH.GetDB = nil")   # работаем на глобальном GetDB
+        return lua.globals()["NSP_AH"].Capture()
+
+    def test_capture_reads_item_search_page(self):
+        lua = build()
+        lua.execute("""
+            function C_AuctionHouse.GetNumItemSearchResults() return 5 end
+            function C_AuctionHouse.GetItemSearchResultInfo(i)
+                return i, 99999, 12, "Seller" .. i
+            end
+        """)
+        rep = self.capture(lua)
+        self.assertEqual(rep["source"], "itemSearch")
+        self.assertEqual(rep["n"], 5)
+        self.assertEqual(rep["caps"], 1)
+        row1 = rep["rows"][1]
+        self.assertTrue(row1.startswith("1=number:1"),
+                        f"поля не с первого возврата: {row1}")
+        self.assertIn("2=number:99999", row1)
+        # счётчик событий растёт независимо от caps
+        self.capture(lua)
+        self.assertEqual(lua.globals()["DB"]["debug"]["ahBrowse"]["events"], 2)
+
+    def test_layout_dump_stops_after_caps(self):
+        lua = build()
+        lua.execute("""
+            function C_AuctionHouse.GetNumItemSearchResults() return 5 end
+            function C_AuctionHouse.GetItemSearchResultInfo(i) return i end
+        """)
+        for _ in range(6):
+            self.capture(lua)
+        rep = lua.globals()["DB"]["debug"]["ahBrowse"]
+        self.assertEqual(rep["caps"], 3, "раскладка снимается только BROWSE_CAPS раз")
+        self.assertEqual(rep["events"], 6, "счётчик событий продолжает расти")
+
+    def test_capture_without_any_api_leaves_note(self):
+        lua = build()
+        lua.execute("""
+            C_AuctionHouse.GetBrowseResults = nil
+        """)
+        rep = self.capture(lua)
+        self.assertEqual(rep["note"], "no search-result API")
+
+    def test_watcher_installs_when_createframe_exists(self):
+        lua = build()
+        lua.execute("""
+            REGISTERED = {}
+            HANDLERS = {}
+            function CreateFrame(kind)
+                local f = {}
+                function f:RegisterEvent(ev) REGISTERED[#REGISTERED + 1] = ev end
+                function f:SetScript(name, fn) HANDLERS[name] = fn end
+                return f
+            end
+        """)
+        # файл уже загружен без CreateFrame — ставим наблюдатель вручную;
+        # split по строке вызова (определение функции его не содержит)
+        lua.execute("NSP_AH.watchFrame = nil")
+        lua.execute(SOURCE.read_text(encoding="utf-8").split("\ninstallWatcher()")[0]
+                    + "\ninstallWatcher()\nreturn NSP_AH")
+        g = lua.globals()
+        self.assertIsNotNone(g["NSP_AH"]["watchFrame"])
+        self.assertIn("AUCTION_ITEM_UPDATE", g["REGISTERED"].values())
+        # событие открытия аукциона пишет счётчик, не трогая capture
+        g["HANDLERS"]["OnEvent"](None, "AUCTION_HOUSE_SHOW")
+        rep = g["DB"]["debug"]["ahBrowse"]
+        self.assertEqual(rep["shown"], 1)
+        # событие страницы поиска уходит в Capture (наблюдатель без API — note)
+        g["HANDLERS"]["OnEvent"](None, "AUCTION_ITEM_UPDATE")
+        self.assertEqual(g["DB"]["debug"]["ahBrowse"]["events"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7224,8 +7224,9 @@ function NspPruneDebug(db)
         -- вне рамки» без скриншота и без копирования вывода из чата
         shellGeom = true, shellGeomAt = true,
         -- проба API аукциона (21.12.2026): инвентарь C_AuctionHouse, рост
-        -- GetNumReplicateItems, поля первых строк — всё для сканера АХ
-        ahProbe = true,
+        -- GetNumReplicateItems, поля первых строк — всё для сканера АХ;
+        -- ahBrowse — пассивный счёт страниц поиска, которые игрок открыл сам
+        ahProbe = true, ahBrowse = true,
         winListMs = true, winListN = true,
         winTabMs = true, winFilter = true, winShown = true,
         -- геометрия первого/последнего рендера списка (08.12.2026)

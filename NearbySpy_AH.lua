@@ -24,6 +24,9 @@ end
 
 local function getDB()
     local fn = NSP_AH.GetDB
+    -- Fallback to the global: the passive watcher must work before (and
+    -- without) any /nspy ahprobe call, which is what injects NSP_AH.GetDB.
+    if type(fn) ~= "function" then fn = _G.GetDB end
     if type(fn) == "function" then return fn() end
     return nil
 end
@@ -36,11 +39,14 @@ local FIELDS_MAX = 24       -- returns of GetReplicateItemInfo per row
 
 -- pcall over a vararg-returning client function: {pcall(fn, i)} shifts every
 -- return by one, so the values are packed by a receiver that counts them.
-local function packCall(fn, arg)
+local function packCall(fn, ...)
+    local args = { n = select("#", ...), ... }
     local function receiver(...)
         return { n = select("#", ...), ... }
     end
-    local ok, res = pcall(function() return receiver(fn(arg)) end)
+    local ok, res = pcall(function()
+        return receiver(fn(unpack(args, 1, args.n)))
+    end)
     if not ok then return false, tostring(res) end
     if type(res) ~= "table" then return true, { n = 0 } end
     return true, res
@@ -52,15 +58,36 @@ local function call0(fn)
     return true, res
 end
 
+-- One value as text; tables are expanded (browse results may come back as a
+-- single table) — an obfuscated "table: 0x…" would hide the very fields the
+-- probe exists to learn.
+local function fmtValue(v, depth)
+    if type(v) == "table" then
+        if (depth or 0) >= 2 then return "{…}" end
+        local parts, n = {}, 0
+        for k, val in pairs(v) do
+            n = n + 1
+            if n > 15 then
+                parts[#parts + 1] = "…"
+                break
+            end
+            local s = tostring(val)
+            if #s > 40 then s = s:sub(1, 40) .. "…" end
+            parts[#parts + 1] = tostring(k) .. "=" .. s
+        end
+        return "{" .. table.concat(parts, " ") .. "}"
+    end
+    local s = tostring(v)
+    if #s > 60 then s = s:sub(1, 60) .. "…" end
+    return s
+end
+
 -- "1=number:12345 2=string:…" — type AND value, truncated, never guessed.
 local function fmtFields(res)
     local parts = {}
     local n = math.min(tonumber(res.n) or 0, FIELDS_MAX)
     for i = 1, n do
-        local v = res[i]
-        local s = tostring(v)
-        if #s > 60 then s = s:sub(1, 60) .. "…" end
-        parts[#parts + 1] = i .. "=" .. type(v) .. ":" .. s
+        parts[#parts + 1] = i .. "=" .. type(res[i]) .. ":" .. fmtValue(res[i], 0)
     end
     return table.concat(parts, " ")
 end
@@ -219,5 +246,124 @@ function NSP_AH.Probe(mode)
     say("ahprobe: ReplicateItems sent — polling…")
     startPolling(rep, db)
 end
+
+-- ── Passive capture: what the player already browses (21.12.2026) ────────────
+-- Every search the player runs ships a page of results to the client anyway;
+-- reading it costs no extra request and no throttle risk. The probe dumps the
+-- field layout of the first few pages (BROWSE_CAPS) and keeps counters after
+-- that — the scanner phase will aggregate the same events into daily rows.
+local BROWSE_CAPS = 3
+
+local function ensureBrowse(db)
+    if type(db.debug) ~= "table" then db.debug = {} end
+    local rep = db.debug.ahBrowse
+    if type(rep) ~= "table" then
+        rep = { events = 0, caps = 0, rows = {} }
+        db.debug.ahBrowse = rep
+    end
+    return rep
+end
+
+local function tryNum(fn)
+    if type(fn) ~= "function" then return nil end
+    local ok, v = pcall(fn)
+    if not ok then return nil end
+    return tonumber(v)
+end
+
+local function dumpRows(fn, n)
+    local rows = {}
+    for i = 1, math.min(n, ROWS_MAX) do
+        local ok, res = packCall(fn, i)
+        rows[#rows + 1] = ok and fmtFields(res) or ("error " .. tostring(res))
+    end
+    return rows
+end
+
+function NSP_AH.Capture()
+    local db = getDB()
+    if type(db) ~= "table" then return nil end
+    local rep = ensureBrowse(db)
+    rep.events = (tonumber(rep.events) or 0) + 1
+    rep.lastAt = (type(time) == "function") and time() or 0
+    if (tonumber(rep.caps) or 0) >= BROWSE_CAPS then return rep end
+
+    local ah = _G.C_AuctionHouse
+    if type(ah) ~= "table" then
+        rep.note = "C_AuctionHouse missing"
+        return rep
+    end
+
+    local sources = {
+        { "itemSearch", tryNum(ah.GetNumItemSearchResults), ah.GetItemSearchResultInfo },
+        { "commodity", tryNum(ah.GetNumCommoditySearchResults), ah.GetCommoditySearchResultInfo },
+    }
+    for _, src in ipairs(sources) do
+        local name, n, fn = src[1], src[2], src[3]
+        if n and n > 0 and type(fn) == "function" then
+            rep.source = name
+            rep.n = n
+            rep.rows = dumpRows(fn, n)
+            rep.caps = (tonumber(rep.caps) or 0) + 1
+            rep.note = nil
+            return rep
+        end
+    end
+
+    -- Fallback: whatever GetBrowseResults returns with no arguments.
+    if type(ah.GetBrowseResults) == "function" then
+        local ok, res = packCall(ah.GetBrowseResults)
+        if ok and (tonumber(res.n) or 0) > 0 then
+            rep.source = "browse"
+            rep.n = res.n
+            rep.rows = { fmtFields(res) }
+            rep.caps = (tonumber(rep.caps) or 0) + 1
+            rep.note = nil
+            return rep
+        end
+        rep.note = ok and "browse empty" or ("browse error: " .. tostring(res))
+        return rep
+    end
+    rep.note = "no search-result API"
+    return rep
+end
+
+-- ── Watcher: the auction events of this build, registered once at load ───────
+-- Which of these names exist is exactly what the probe has to find out, so a
+-- rejected registration is swallowed and the counters tell the story.
+local EVENTS = { "AUCTION_ITEM_UPDATE", "AUCTION_ITEM_LIST_UPDATE",
+                 "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED" }
+
+local function installWatcher()
+    if NSP_AH.watchFrame then return end
+    if type(CreateFrame) ~= "function" then return end  -- test harness has none
+    local f = CreateFrame("Frame")
+    for _, ev in ipairs(EVENTS) do
+        pcall(function() f:RegisterEvent(ev) end)
+    end
+    f:SetScript("OnEvent", function(_, event)
+        local ok, err = pcall(function()
+            local db = getDB()
+            if type(db) ~= "table" then return end
+            local rep = ensureBrowse(db)
+            if event == "AUCTION_HOUSE_SHOW" then
+                rep.shown = (tonumber(rep.shown) or 0) + 1
+            elseif event == "AUCTION_HOUSE_CLOSED" then
+                rep.closed = (tonumber(rep.closed) or 0) + 1
+            else
+                NSP_AH.Capture()
+            end
+        end)
+        if not ok then
+            local db = getDB()
+            if type(db) == "table" then
+                ensureBrowse(db).err = event .. ": " .. tostring(err)
+            end
+        end
+    end)
+    NSP_AH.watchFrame = f
+end
+
+installWatcher()
 
 return NSP_AH
