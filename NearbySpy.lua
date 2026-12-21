@@ -1,5 +1,5 @@
 --[[
-    NearbySpy 1.7.8
+    NearbySpy 1.7.9
     Records players near you into SavedVariables (NearbySpy.lua).
 
     Data sources — passive, main mode (no user action required):
@@ -5251,11 +5251,14 @@ function PeerSelfProbe(db)
     if type(db) ~= "table" then return false end
     if peerStats.probeDone then return false end
     peerStats.probeDone = true
-    -- Самопроверка — СЛУЖЕБНОЕ сообщение (Z0): идёт в служебный постоянный
-    -- канал nspyexch (решение владельца 20.12.2026), а не в слоты данных.
-    local probeName = (type(NspServiceChannel) == "function") and NspServiceChannel()
-        or PeerChannelName()
+    -- Самопроверка (Z0) идёт в АКТИВНЫЙ слот данных (решение владельца
+    -- 21.12.2026): постоянный служебный nspyexch на Альянсе залипал (код 7),
+    -- а проба не должна зависеть от постоянного имени. Служебный канал
+    -- остаётся в членстве только ради приёма прежних сборок.
+    local probeName = (type(PeerChannelName) == "function") and PeerChannelName() or nil
+    if not probeName and type(NspServiceChannel) == "function" then probeName = NspServiceChannel() end
     local channel = GetChannelName(probeName)
+    peerStats.probeCh = channel
     local nonce = tostring(math.random(100000, 999999))
     peerStats.probeNonce = nonce
     peerStats.probeAt = GetTime()
@@ -5417,16 +5420,46 @@ function NspChanState()
     return NSP_CHAN
 end
 
--- NspChanActive() — имя канала, с которым работаем: первое НЕ «мёртвое»
--- (отказ на 30 минут) из трёх слотов; если мертвы все — тот, у кого срок
--- истекает раньше всех.
+-- NspSlotIndex(n) — личный слот отправителя (шардирование по трём каналам):
+-- hash(UnitGUID игрока) по модулю числа слотов. Один и тот же персонаж всегда
+-- шлёт в свой слот, остальные слоты держит в членстве и слушает; при отказе
+-- своего слота NspChanActive обходит слоты по кругу. Ключ — GUID (стабилен при
+-- переименовании); без GUID/имени (тесты, ранний вход) — первый слот.
+function NspSlotIndex(n)
+    if type(n) ~= "number" or n < 1 then n = 1 end
+    local key = nil
+    if type(UnitGUID) == "function" then
+        local ok, g = pcall(UnitGUID, "player")
+        if ok and type(g) == "string" and g ~= "" then key = g end
+    end
+    if not key and type(UnitName) == "function" then
+        local ok, nm, srv = pcall(UnitName, "player")
+        if ok and type(nm) == "string" and nm ~= "" then
+            key = nm .. ((type(srv) == "string") and ("-" .. srv) or "")
+        end
+    end
+    if not key then return 1 end
+    local h = 5381
+    for i = 1, #key do
+        h = (h * 33 + string.byte(key, i)) % 4294967296
+    end
+    return (h % n) + 1
+end
+
+-- NspChanActive() — имя канала, с которым работаем: СВОЙ слот (шардирование,
+-- NspSlotIndex), дальше по кругу первый не «мёртвый» (отказ на 30 минут);
+-- если мертвы все — тот, у кого срок истекает раньше всех.
 function NspChanActive()
     local st = NspChanState()
     local names = PeerChannelNames()
     local now = time()
-    for i = 1, #names do
-        local untilT = st.dead and st.dead[names[i]]
-        if not untilT or untilT <= now then return names[i] end
+    local n = #names
+    if n == 0 then return nil end
+    local start = NspSlotIndex(n)
+    for k = 0, n - 1 do
+        local nm = names[((start - 1 + k) % n) + 1]
+        local untilT = st.dead and st.dead[nm]
+        if not untilT or untilT <= now then return nm end
     end
     local best, bestT = names[1], nil
     for i = 1, #names do
@@ -5664,6 +5697,19 @@ function NspChanAfterJoin(db)
             pcall(NspShowPeerChannel, true)
         end
     end
+    -- Самопроверка приёма (Z0) — один раз за сессию, через 8 с после входа.
+    -- Раньше планировалась только в assume-ветке NspChanEnsure, но после
+    -- /reload подтверждение почти всегда приходит первым же send
+    -- (NspChanUp -> NspChanAfterJoin), assume не выполняется — и проба не
+    -- запускалась вовсе (живой SV 21.12.2026: selfProbe со старым nonce).
+    -- Here it is the common point: assume, join и up send.
+    if not peerStats.probeDone and type(PeerSelfProbe) == "function"
+        and type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(8, function()
+            local okP, errP = pcall(PeerSelfProbe, GetDB())
+            if not okP then DbgErr("selfProbe", errP) end
+        end)
+    end
 end
 
 -- NspChanEnsure(force) — единственная точка «поддерживаем канал».
@@ -5743,13 +5789,6 @@ function NspChanEnsure(force)
         peerStats.chanDay = (type(PeerDayKey) == "function") and PeerDayKey() or peerStats.chanDay
         NspChanLog("assume", "id=" .. tostring(idNow))
         NspChanAfterJoin(db)
-        if not peerStats.probeDone and type(PeerSelfProbe) == "function"
-            and type(C_Timer) == "table" and C_Timer.After then
-            C_Timer.After(8, function()
-                local okP, errP = pcall(PeerSelfProbe, GetDB())
-                if not okP then DbgErr("selfProbe", errP) end
-            end)
-        end
         return true, "assume"
     end
     -- 6. Фантомный id: клиент отдаёт номер канала, которого сервер не знает
@@ -14559,7 +14598,7 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
                     local okD0, db0 = pcall(GetDB)
                     if okD0 and type(db0) == "table" and type(db0.debug) == "table" then
                         local ms = peerStats.probeAt and math.floor((GetTime() - peerStats.probeAt) * 1000) or -1
-                        db0.debug.selfProbe = ("ok %d ms nonce=%s"):format(ms, tostring(text:sub(4, 12)))
+                        db0.debug.selfProbe = ("ok %d ms nonce=%s ch=%s"):format(ms, tostring(text:sub(4, 12)), tostring(peerStats.probeCh))
                     end
                     PeerSync()
                     return

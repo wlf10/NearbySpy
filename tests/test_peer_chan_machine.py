@@ -331,5 +331,36 @@ class ChannelMachineTest(unittest.TestCase):
         self.assertIn("no-confirm", sv, sv)
 
 
+
+class SelfProbeScheduledAfterJoinTest(unittest.TestCase):
+    """Самопроверка Z0 планируется после входа (assume/join/up send).
+
+    Раньше она стояла только в assume-ветке NspChanEnsure: после /reload
+    подтверждение почти всегда приходит первым же send, assume не выполняется —
+    и проба не запускалась вовсе (живой SV 21.12.2026: selfProbe со старым nonce).
+    """
+
+    EXTRA = """
+peerStats.probeDone = nil
+PROBES = 0
+function PeerSelfProbe() PROBES = PROBES + 1; peerStats.probeDone = true end
+"""
+
+    def test_first_up_schedules_probe_once(self):
+        m = Machine(self.EXTRA)
+        m.run('NspChanUp("send")')
+        m.fire(8)
+        self.assertEqual(1, int(m.lua.globals().PROBES), "после входа проба не запустилась")
+        m.run('NspChanUp("send")')
+        m.fire(8)
+        self.assertEqual(1, int(m.lua.globals().PROBES),
+                         "проба должна идти один раз за сессию (probeDone)")
+
+    def test_no_probe_timer_without_timer_api(self):
+        m = Machine(self.EXTRA)
+        m.run('C_Timer = nil')
+        m.run('NspChanUp("send")')
+        self.assertEqual(0, int(m.lua.globals().PROBES), "без C_Timer падать не должны")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

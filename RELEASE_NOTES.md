@@ -1,9 +1,18 @@
-## NearbySpy 1.7.8
+## NearbySpy 1.7.9
 
-### Changed: one exchange channel for everyone
+### Fixed
 
-- The addon now uses a common exchange channel that no longer depends on the
-  addon version, so players on different updates see each other; a
-  version-specific channel is kept as a spare.
-- A short pause before joining the channels after /reload gives the chat system
-  time to settle, so the first entry is confirmed instead of being refused.
+- Data exchange no longer stops when the server refuses an exchange channel
+  name: the addon switches to another channel by itself and comes back to the
+  refused one later.
+- The exchange channels are hidden everywhere now: no channel messages or join
+  notices in chat windows, and no entries in the chat channel lists.
+
+### Changed
+
+- Exchange channels are re-created for each session, so a stuck name can no
+  longer block sharing; players on older versions stay visible through the
+  common channel.
+- Each player now sends data into one of the three exchange channels picked by
+  character, while listening to all three, so the traffic is spread across the
+  channels.
