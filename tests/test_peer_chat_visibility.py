@@ -52,6 +52,17 @@ function AddChatWindowChannel(i, n) added[#added + 1] = i .. ":" .. n end
 -- старые FrameXML-хелперы: их быть не должно (клиент их блокирует)
 function ChatFrame_AddChannel(f, n) CHATFRAME_CALLS = CHATFRAME_CALLS + 1 end
 function ChatFrame_RemoveChannel(f, n) CHATFRAME_CALLS = CHATFRAME_CALLS + 1 end
+-- Фреймы чата с МЕТОДОМ RemoveChannel (путь LayerSwap: именно он реально
+-- снимает канал с окна в этом клиенте)
+FRAME_REMOVED = {}
+for fi = 1, 3 do
+    _G["ChatFrame" .. fi] = {
+        id = fi,
+        RemoveChannel = function(self, n)
+            FRAME_REMOVED[#FRAME_REMOVED + 1] = self.id .. ":" .. n
+        end,
+    }
+end
 DEBUG = {}
 peerStats = {}
 function GetDB() return { debug = DEBUG } end
@@ -85,6 +96,15 @@ function GetDB() return { debug = DEBUG } end
         # членство не тронуто: канал по-прежнему присоединён
         self.assertEqual(1, int(g.joined))
 
+    def test_frame_remove_channel_method_is_used_for_all_windows(self):
+        """Путь LayerSwap: frame.RemoveChannel(frame, name) по всем окнам и слотам."""
+        g = self.lua.globals()
+        g.SHOW(False)
+        got = [str(x) for x in g.FRAME_REMOVED.values()]
+        self.assertEqual(9, len(got), "метод фрейма не перебрал все окна×слоты: %s" % got)
+        self.assertIn("1:nspyexcha", got)
+        self.assertIn("3:nspyexch3a", got)
+
     def test_old_chatframe_helpers_are_never_called(self):
         """ChatFrame_AddChannel/RemoveChannel — FrameXML-хелперы: клиент их блокирует."""
         g = self.lua.globals()
@@ -96,6 +116,9 @@ function GetDB() return { debug = DEBUG } end
     def test_missing_remove_api_is_reported_not_crashed(self):
         g = self.lua.globals()
         g.RemoveChatWindowChannel = None
+        g.ChatFrame_RemoveChannel = None
+        for i in (1, 2, 3):
+            g["ChatFrame%d" % i]["RemoveChannel"] = None
         self.assertFalse(bool(g.SHOW(False)))
         got = str(g.DEBUG["chanVis"])
         self.assertIn("remove api missing", got)

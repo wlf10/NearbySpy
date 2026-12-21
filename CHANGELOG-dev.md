@@ -81,6 +81,13 @@
       Фолбэк: если RemoveChatWindowChannel не снял канал (left непуст) —
       ChatFrame_RemoveChannel по фреймам. Причина правки: живой случай, где
       chanVis показывал ok=true, а канал был виден в списке клиента.
+    - 20.12.2026: скрытие канала переведено на путь LayerSwap — МЕТОД ФРЕЙМА
+      frame.RemoveChannel(frame, name) по всем окнам и всем слотам (их канал
+      "layer" в списке «Чаты» не виден, а работает). RemoveChatWindowChannel
+      оставлен вторым, ChatFrame_RemoveChannel — последним резервом. Плюс
+      скрытие СРАЗУ на notice YOU_JOINED/входа (LayerSwap: hideHub на
+      YOU_JOINED) — клиент возвращает канал в окно чата именно на этом notice.
+      chanVis: frameRem=, fc= (вызовы метода), cf=, left=.
 
 ## 1.7.7 (2026-12-15, после выпущенной 1.7.6)
 

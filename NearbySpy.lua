@@ -5839,8 +5839,8 @@ end
 -- «подключаемся, а канала не видно»: после входа аддон прячет канал из всех окон
 -- (stealth), и debugMode на это не влиял до 12.12.2026.
 function NspShowPeerChannel(visible)
-    -- Имён может быть до трёх (nspyexch, nspyexch2, nspyexch3): в окне чата видны
-    -- ВСЕ, в которых состоим, поэтому и показываем/скрываем все разом.
+    -- Имён может быть до трёх (nspyexch1..3): в окне чата видны ВСЕ, в которых
+    -- состоим, поэтому и показываем/скрываем все разом.
     local names = {}
     if type(PeerChannelNames) == "function" then
         names = PeerChannelNames()
@@ -5857,28 +5857,36 @@ function NspShowPeerChannel(visible)
     local okAll = true
     local why = {}
     local dbgWin = ""
-    -- Прямое API (путь Mastercraft): окно чата адресуется НОМЕРОМ (индексом), а
-    -- не объектом-фреймом. FrameXML-хелперы ChatFrame_AddChannel/RemoveChannel
-    -- в этом клиенте ненадёжны: AddChannel отсутствует (add=nil), а вызов чужой
-    -- функции может отдаться блокировкой ADDON_ACTION_BLOCKED. Решение владельца
-    -- 20.12.2026: скрывать через GetChatWindowChannels + RemoveChatWindowChannel.
     local wins = tonumber(NUM_CHAT_WINDOWS) or 10
     local haveGet = type(GetChatWindowChannels) == "function"
     local haveRem = type(RemoveChatWindowChannel) == "function"
     local haveAdd = type(AddChatWindowChannel) == "function"
-    if visible and not haveAdd then
+    local haveCFAdd = type(ChatFrame_AddChannel) == "function"
+    local haveCFRem = type(ChatFrame_RemoveChannel) == "function"
+    -- Путь LayerSwap (20.12.2026): у фрейма чата есть МЕТОД RemoveChannel —
+    -- именно он в этом клиенте реально снимает канал с окна (их канал "layer"
+    -- в списке не виден, а работает). Зовём его ПЕРВЫМ, а RemoveChatWindowChannel
+    -- добавляем сверху; ChatFrame_RemoveChannel — только как последний резерв.
+    local frames = {}
+    local haveFrameRem = false
+    for i = 1, wins do
+        local f = _G["ChatFrame" .. i]
+        frames[i] = f
+        if f and type(f.RemoveChannel) == "function" then haveFrameRem = true end
+    end
+    local canRemove = haveFrameRem or haveRem or haveCFRem
+    local canAdd = haveAdd or haveCFAdd
+    local cfCalled = 0
+    local frameCalled = 0
+    if visible and not canAdd then
         okAll = false
         why[#why + 1] = "add api missing"
-    elseif (not visible) and not haveRem then
+    elseif (not visible) and not canRemove then
         okAll = false
         why[#why + 1] = "remove api missing"
     else
-        -- ⚠️ 20.12.2026: снимаем БЕЗ фильтра по GetChatWindowChannels. Живой SV
-        -- показал chanVis «show=false ok=true get=true rem=true», а каналы
-        -- остались в чате: список от этого API не совпал с именем (или формат
-        -- другой), фильтр молча пропускал все окна. RemoveChatWindowChannel для
-        -- неназначенного канала безвреден, поэтому зовём его на все окна.
         for i = 1, wins do
+            local f = frames[i]
             if haveGet then
                 local res = { pcall(GetChatWindowChannels, i) }
                 local parts = {}
@@ -5888,19 +5896,41 @@ function NspShowPeerChannel(visible)
             for k = 1, #names do
                 local name = names[k]
                 if visible then
-                    local ok, err = pcall(AddChatWindowChannel, i, name)
-                    okAll = okAll and ok
-                    if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
+                    if haveAdd then
+                        local ok, err = pcall(AddChatWindowChannel, i, name)
+                        okAll = okAll and ok
+                        if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
+                    elseif haveCFAdd and f then
+                        local ok, err = pcall(ChatFrame_AddChannel, f, name)
+                        okAll = okAll and ok
+                        if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
+                    end
                 else
-                    local ok = pcall(RemoveChatWindowChannel, i, name)
-                    okAll = okAll and ok
-                    if not ok then why[#why + 1] = "remove failed #" .. i end
+                    -- 1) метод фрейма (LayerSwap)
+                    if f and type(f.RemoveChannel) == "function" then
+                        local ok, err = pcall(f.RemoveChannel, f, name)
+                        okAll = okAll and ok
+                        frameCalled = frameCalled + 1
+                        if not ok then why[#why + 1] = tostring(err):sub(1, 40) end
+                    end
+                    -- 2) прямое API окна (Mastercraft)
+                    if haveRem then
+                        local ok = pcall(RemoveChatWindowChannel, i, name)
+                        okAll = okAll and ok
+                        if not ok then why[#why + 1] = "remove failed #" .. i end
+                    end
+                    -- 3) старый хелпер — только если ничего выше не было
+                    if (not (f and type(f.RemoveChannel) == "function")) and not haveRem
+                        and haveCFRem and f then
+                        local ok = pcall(ChatFrame_RemoveChannel, f, name)
+                        okAll = okAll and ok
+                        cfCalled = cfCalled + 1
+                    end
                 end
             end
         end
     end
-    -- Диагностика: ОСТАЛСЯ ли канал в окнах после снятия (20.12.2026). Раньше
-    -- писали ok=true и считали снятие успешным, хотя окно могло канал удержать.
+    -- Диагностика: ОСТАЛСЯ ли канал в окнах после снятия.
     local leftIn = ""
     if (not visible) and haveGet then
         local lf = {}
@@ -5918,30 +5948,13 @@ function NspShowPeerChannel(visible)
         end
         leftIn = table.concat(lf, ",")
     end
-    -- Фолбэк: если канал ВСЁ ЕЩЁ в окне (RemoveChatWindowChannel не снял),
-    -- пробуем старый хелпер ChatFrame_RemoveChannel по фреймам. Он в этом
-    -- клиенте есть (в отличие от AddChannel); зовём только когда без него
-    -- канал не снялся.
-    local cfCalled = 0
-    if (not visible) and leftIn ~= "" and type(ChatFrame_RemoveChannel) == "function" then
-        for i = 1, 12 do
-            local f = _G["ChatFrame" .. i]
-            if f then
-                for k = 1, #names do
-                    cfCalled = cfCalled + 1
-                    pcall(ChatFrame_RemoveChannel, f, names[k])
-                end
-            end
-        end
-    end
-    -- Диагностика видимости в SV: без неё «канала не видно» одинаково для
-    -- «API нет», «вызов упал» и «канал показан, но пуст».
     local db = GetDB()
     if type(db) == "table" and type(db.debug) == "table" then
-        db.debug.chanVis = ("show=%s ok=%s get=%s rem=%s add=%s wins=%d names=%s %s left=[%s] cf=%d %s"):format(
+        db.debug.chanVis = ("show=%s ok=%s get=%s rem=%s add=%s frameRem=%s wins=%d names=%s %s left=[%s] fc=%d cf=%d %s"):format(
             tostring(visible), tostring(okAll), tostring(haveGet), tostring(haveRem),
-            tostring(haveAdd), wins, table.concat(names, ","), table.concat(why, ";"),
-            leftIn, cfCalled, ("%s"):format(dbgWin):sub(1, 500))
+            tostring(haveAdd), tostring(haveFrameRem), wins, table.concat(names, ","),
+            table.concat(why, ";"), leftIn, frameCalled, cfCalled,
+            ("%s"):format(dbgWin):sub(1, 500))
     end
     return okAll
 end
@@ -14335,6 +14348,12 @@ chatFrame:SetScript("OnEvent", function(self, event, ...)
                             if type(NspChanDown) == "function" then NspChanDown("left") end
                         else
                             if type(NspChanUp) == "function" then NspChanUp("notice") end
+                            -- Скрыть канал сразу по факту входа (как LayerSwap:
+                            -- hideHub на YOU_JOINED) — клиент возвращает канал
+                            -- в окно чата именно на этом notice.
+                            if not peerChatVisible and type(NspShowPeerChannel) == "function" then
+                                pcall(NspShowPeerChannel, false)
+                            end
                         end
                     end
                     -- Сервер САМ сообщает, что канал не принимает сообщения
