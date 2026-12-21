@@ -88,6 +88,24 @@
       скрытие СРАЗУ на notice YOU_JOINED/входа (LayerSwap: hideHub на
       YOU_JOINED) — клиент возвращает канал в окно чата именно на этом notice.
       chanVis: frameRem=, fc= (вызовы метода), cf=, left=.
+    - 21.12.2026: каналы обмена больше не видны в СПИСКАХ каналов клиента.
+      Живой факт (SV + UI-код Forever из Blizzard_Channels/Blizzard_ChatFrame):
+      frame.RemoveChannel снимает канал только с ОКНА чата, а меню «Чаты»
+      (ChannelFrame) строится из GetChannelDisplayInfo(i), а «Параметры →
+      Каналы» (ChatConfigFrame) — из GetChannelList(); оба списка = членство,
+      поэтому nspyexch1h/2h/3h висели там всё время, пока мы в канале (прежнее
+      «раньше не было видно» совпадало с периодами, когда вход в канал был
+      сломан и членства не было). Прячем на отрисовке: hooksecurefunc на
+      ChannelFrame.ChannelList.Update (у фрейма своя копия методов из XML
+      mixin; NspHideOurChannelsInChannelFrame — скрыть свои
+      кнопки, переякорить оставшиеся, пересчитать полосу, а выбор с нашего
+      канала перевести на первый обычный) и на
+      CreateChatChannelList (NspHideOurChannelsInChatConfig — выкинуть свои
+      записи из CHAT_CONFIG_CHANNEL_LIST). Членство и обмен не тронуты.
+      chanVis дополнен замером «| disp=N ours=… cf=N/…» (что в списке «Чаты» и
+      в его кнопках). Хуки ставятся на ADDON_LOADED и PLAYER_LOGIN
+      (Blizzard_Channels может догружаться позже нас).
+      Тесты: tests/test_peer_chat_menu_hidden.py (5 кейсов).
 
 ## 1.7.7 (2026-12-15, после выпущенной 1.7.6)
 

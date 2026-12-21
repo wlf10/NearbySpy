@@ -5955,6 +5955,7 @@ function NspShowPeerChannel(visible)
             tostring(haveAdd), tostring(haveFrameRem), wins, table.concat(names, ","),
             table.concat(why, ";"), leftIn, frameCalled, cfCalled,
             ("%s"):format(dbgWin):sub(1, 500))
+            .. " | " .. ((type(NspChatUiDiag) == "function") and NspChatUiDiag() or "")
     end
     return okAll
 end
@@ -14232,6 +14233,155 @@ if addMessageFilter then
         return IsPeerChannel(rawChannel) or IsPeerChannel(channelName)
     end)
 end
+
+-- ===== Канал обмена в меню «Чаты» и «Параметры → Каналы» (21.12.2026) =====
+-- RemoveChatWindowChannel / frame.RemoveChannel снимают канал с ОКНА чата, но у
+-- клиента есть ещё два СПИСКА каналов, и они строятся не из окон:
+--   * меню «Чаты» (Blizzard_Channels, ChannelFrame) — из GetChannelDisplayInfo,
+--     то есть из всех каналов, в которых персонаж состоит;
+--   * «Параметры → Каналы» (ChatConfigFrame) — из GetChannelList, тоже членство.
+-- Поэтому при занятых слотах nspyexch1..3 наши имена всегда висели в списках
+-- (chanList в SV: 1:nspyexch1h, 7:nspyexch2h, 8:nspyexch3h). Прячем их на
+-- уровне отрисовки: после того как клиент перестроил список, выкидываем свои
+-- строки. Членство и обмен не трогаем.
+function NspChatUiDiag()
+    local parts = {}
+    if not NSP_CHAT_MENU_HOOKS and type(NspInstallChatMenuHooks) == "function" then
+        pcall(NspInstallChatMenuHooks)
+    end
+    if type(GetNumDisplayChannels) == "function" and type(GetChannelDisplayInfo) == "function" then
+        local okN, n = pcall(GetNumDisplayChannels)
+        if okN and type(n) == "number" then
+            local ours = {}
+            for i = 1, n do
+                local okI, nm = pcall(GetChannelDisplayInfo, i)
+                if okI and type(nm) == "string" and NspIsOurChannel(nm) then ours[#ours + 1] = nm end
+            end
+            parts[#parts + 1] = ("disp=%d ours=%s"):format(n, (#ours > 0) and table.concat(ours, ",") or "-")
+        end
+    end
+    if type(ChannelFrame) == "table" and ChannelFrame.ChannelList
+        and type(ChannelFrame.ChannelList.buttons) == "table" then
+        local btns = ChannelFrame.ChannelList.buttons
+        local ours = {}
+        for i = 1, #btns do
+            local b = btns[i]
+            local nm = nil
+            if b and type(b.GetChannelName) == "function" then
+                local okG, v = pcall(b.GetChannelName, b)
+                if okG then nm = v end
+            end
+            if type(nm) == "string" and NspIsOurChannel(nm) then ours[#ours + 1] = nm end
+        end
+        parts[#parts + 1] = ("cf=%d/%s"):format(#btns, (#ours > 0) and table.concat(ours, ",") or "-")
+    end
+    return table.concat(parts, " ")
+end
+
+-- NspHideOurChannelsInChannelFrame(list) — убрать наши строки из окна «Чаты»
+-- после того, как клиент его перестроил (ChannelListMixin:Update).
+function NspHideOurChannelsInChannelFrame(list)
+    local btns = list and list.buttons
+    if type(btns) ~= "table" then return 0 end
+    local kept, dropped = {}, 0
+    local sel = list.selectedChannelButton
+    local selDropped = false
+    for i = 1, #btns do
+        local b = btns[i]
+        local nm, isHeader = nil, false
+        if b and type(b.GetChannelName) == "function" then
+            local okG, v = pcall(b.GetChannelName, b)
+            if okG then nm = v end
+        end
+        if b and type(b.IsHeader) == "function" then
+            local okH, v = pcall(b.IsHeader, b)
+            if okH and v then isHeader = true end
+        end
+        if (not isHeader) and type(nm) == "string" and NspIsOurChannel(nm) then
+            if type(b.Hide) == "function" then pcall(b.Hide, b) end
+            if sel ~= nil and b == sel then selDropped = true end
+            dropped = dropped + 1
+        else
+            kept[#kept + 1] = b
+        end
+    end
+    if dropped == 0 then return 0 end
+    -- Выбранным был наш канал (он обычно первый): иначе справа останется
+    -- состав нашего канала. Переводим выбор на первый оставшийся.
+    if selDropped then
+        if kept[1] and type(list.SetSelectedChannel) == "function" then
+            pcall(list.SetSelectedChannel, list, kept[1])
+        else
+            list.selectedChannelButton = nil
+        end
+    end
+    -- Переякорить оставшиеся: иначе на месте убранной строки останется дыра.
+    if type(list.ResetChannelButtonAnchors) == "function" and type(list.AnchorChannelButton) == "function" then
+        pcall(list.ResetChannelButtonAnchors, list)
+        for i = 1, #kept do pcall(list.AnchorChannelButton, list, kept[i]) end
+    end
+    if type(list.UpdateScrollBar) == "function" then pcall(list.UpdateScrollBar, list) end
+    return dropped
+end
+
+-- NspHideOurChannelsInChatConfig() — то же для списка «Параметры → Каналы»:
+-- CreateChatChannelList кладёт построенный список в CHAT_CONFIG_CHANNEL_LIST, а
+-- следующий же вызов (ChatConfig_CreateCheckboxes) рисует чекбоксы по нему.
+function NspHideOurChannelsInChatConfig()
+    local lst = CHAT_CONFIG_CHANNEL_LIST
+    if type(lst) ~= "table" then return 0 end
+    local kept, dropped = {}, 0
+    for i = 1, #lst do
+        local e = lst[i]
+        local nm = (type(e) == "table") and e.channelName or nil
+        if type(nm) == "string" and NspIsOurChannel(nm) then
+            dropped = dropped + 1
+        else
+            kept[#kept + 1] = e
+        end
+    end
+    if dropped > 0 then
+        for i = 1, #kept do lst[i] = kept[i] end
+        for i = #kept + 1, #lst do lst[i] = nil end
+    end
+    return dropped
+end
+
+-- NspInstallChatMenuHooks() — перехватить перестроение обоих списков.
+-- Идемпотентна; звать на ADDON_LOADED/PLAYER_LOGIN и из NspChatUiDiag (если
+-- Blizzard_Channels догрузится позже нас).
+function NspInstallChatMenuHooks()
+    if NSP_CHAT_MENU_HOOKS then return true end
+    if type(hooksecurefunc) ~= "function" then return false end
+    local done = 0
+    -- «Чаты»: у фрейма СВОЯ копия методов (XML mixin="ChannelListMixin" копирует
+    -- таблицу в объект), поэтому хукаем сам ChannelFrame.ChannelList; миксин —
+    -- только если фрейма ещё нет (тогда копия получит уже обёрнутый Update).
+    local list = (type(ChannelFrame) == "table") and ChannelFrame.ChannelList or nil
+    if type(list) == "table" and type(list.Update) == "function" then
+        if not list.__nspChatListHooked then
+            local ok = pcall(hooksecurefunc, list, "Update", function(l)
+                pcall(NspHideOurChannelsInChannelFrame, l)
+            end)
+            if ok then list.__nspChatListHooked = true; done = done + 1 end
+        end
+    elseif type(ChannelListMixin) == "table" and type(ChannelListMixin.Update) == "function"
+        and not ChannelListMixin.__nspChatListHooked then
+        local ok = pcall(hooksecurefunc, ChannelListMixin, "Update", function(l)
+            pcall(NspHideOurChannelsInChannelFrame, l)
+        end)
+        if ok then ChannelListMixin.__nspChatListHooked = true; done = done + 1 end
+    end
+    if type(CreateChatChannelList) == "function" and not NSP_CHAT_CONFIG_HOOKED then
+        local ok = pcall(hooksecurefunc, "CreateChatChannelList", function()
+            pcall(NspHideOurChannelsInChatConfig)
+        end)
+        if ok then NSP_CHAT_CONFIG_HOOKED = true; done = done + 1 end
+    end
+    if done > 0 then NSP_CHAT_MENU_HOOKS = true end
+    return done > 0
+end
+
 -- Разгрузка очереди обмена. Сервер требует РЕАЛЬНОГО ввода для отправки в
 -- канал (hardware gate беты) — программный SendChatMessage в тишине не
 -- проходит. Обойти это нельзя, но можно ловить БОЛЬШЕ реальных вводов:
@@ -14636,6 +14786,9 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
                     end
                 end
             end
+            -- Списки каналов клиента («Чаты» / «Параметры → Каналы»): ставим
+            -- перехват сразу, если UI уже загружен (иначе — на PLAYER_LOGIN).
+            pcall(NspInstallChatMenuHooks)
         end
     elseif event == "ADDON_LOADED" and arg1 == "NearbySpy_Data" then
         -- Снимок сайта принёс карту «id мира -> имя мира» (30.11.2026). Аддон
@@ -14654,6 +14807,8 @@ frame:SetScript("OnEvent", function(self, event, arg1, arg2, arg3)
             end
         end
     elseif event == "PLAYER_LOGIN" then
+        -- Списки каналов клиента: перехват ставим, когда интерфейс уже поднят.
+        pcall(NspInstallChatMenuHooks)
         local db = GetDB()
         -- Счётчики блокировок ЗА СЕССИЮ (26.11.2026). Накопительные (peerGate,
         -- blocked) живут в SavedVariables годами и на вопрос «проблема сейчас
