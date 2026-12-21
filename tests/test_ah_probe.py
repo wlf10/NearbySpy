@@ -28,6 +28,8 @@ PRELUDE = """
 QUEUE, CLOCK, CALLS = {}, 0, 0
 MSGS = {}
 DB = {}
+NOW_T = 1700000000
+function time() return NOW_T end
 function GetDB() return DB end
 function P(m) MSGS[#MSGS + 1] = m end
 function GetTime() return CLOCK end
@@ -132,6 +134,33 @@ class ProbeRunTests(unittest.TestCase):
         self.assertIn("5=nil", row1, "nil в середине возвратов должен сохранять позицию")
         self.assertTrue(rep["link"].startswith("|Hitem:1|h"))
 
+    def test_cooldown_blocks_second_call_within_15_min(self):
+        lua = build()
+        lua.execute("NSP_AH.P, NSP_AH.GetDB = P, GetDB")
+        lua.execute("DB.debug = { ahGetAllAt = NOW_T - 100 }")   # вызов 100 с назад
+        lua.globals()["NSP_AH"].Probe(None)
+        rep = lua.globals()["DB"]["debug"]["ahProbe"]
+        self.assertIn("cooldown", rep["err"])
+        self.assertEqual(lua.globals()["CALLS"], 0,
+                         "внутри окна 15 минут ReplicateItems не вызывается")
+
+    def test_successful_call_stamps_cooldown_timestamp(self):
+        lua = build()
+        # счётчик должен стабилизироваться, иначе опрос упрётся в потолок шагов
+        lua.execute("""
+            local polls = 0
+            C_AuctionHouse.GetNumReplicateItems = function()
+                polls = polls + 1
+                if polls <= 1 then return 0 end
+                return 5
+            end
+        """)
+        rep, _ = self.run_probe(lua)
+        db = lua.globals()["DB"]
+        self.assertEqual(db["debug"]["ahGetAllAt"], lua.globals()["NOW_T"],
+                         "время вызова пишется для кулдауна 15 минут")
+        self.assertIsNone(rep["err"], "успешный вызов не должен нести ошибку")
+
     def test_replicate_error_is_recorded_not_raised(self):
         lua = build()
         lua.execute("""
@@ -235,14 +264,22 @@ class PassiveCaptureTests(unittest.TestCase):
                     + "\ninstallWatcher()\nreturn NSP_AH")
         g = lua.globals()
         self.assertIsNotNone(g["NSP_AH"]["watchFrame"])
-        self.assertIn("AUCTION_ITEM_UPDATE", g["REGISTERED"].values())
+        self.assertIn("REPLICATE_ITEM_LIST_UPDATE", g["REGISTERED"].values(),
+                       "ответ на ReplicateItems — измеренное событие FullScan")
         # событие открытия аукциона пишет счётчик, не трогая capture
         g["HANDLERS"]["OnEvent"](None, "AUCTION_HOUSE_SHOW")
         rep = g["DB"]["debug"]["ahBrowse"]
         self.assertEqual(rep["shown"], 1)
         # событие страницы поиска уходит в Capture (наблюдатель без API — note)
-        g["HANDLERS"]["OnEvent"](None, "AUCTION_ITEM_UPDATE")
+        g["HANDLERS"]["OnEvent"](None, "AUCTION_ITEM_LIST_UPDATE")
         self.assertEqual(g["DB"]["debug"]["ahBrowse"]["events"], 1)
+        # ответ репликата идёт в счётчик опроса, а не в browse-capture
+        # (poll создаём из Lua: Python-словарь в поле Lua-таблицы — не таблица)
+        lua.execute("NSP_AH.poll = {}")
+        g["HANDLERS"]["OnEvent"](None, "REPLICATE_ITEM_LIST_UPDATE")
+        self.assertEqual(g["NSP_AH"]["poll"]["repEvt"], 1)
+        self.assertIsNone(g["DB"]["debug"]["ahBrowse"]["repEvt"],
+                          "репликат-событие не должно попадать в browse-capture")
 
 
 if __name__ == "__main__":

@@ -31,9 +31,15 @@ local function getDB()
     return nil
 end
 
--- Polling: 40 steps x 0.3 s = 12 s ceiling for the server answer.
+-- Polling: 70 steps x 0.3 s ≈ 21 s ceiling — Mastercraft waits up to 20 s
+-- (GETALL_LIMIT) for the replicate list on this very client, and the answer
+-- arrives as REPLICATE_ITEM_LIST_UPDATE, which the watcher reports too.
 local POLL_STEP = 0.3
-local POLL_MAX = 40
+local POLL_MAX = 70
+-- ReplicateItems is allowed about once per 15 minutes per account and the
+-- server silently ignores the rest (measured on Forever by Mastercraft), so
+-- a re-probe inside the window would look like a dead API.
+local GETALL_COOLDOWN = 15 * 60
 local ROWS_MAX = 3          -- rows dumped to SV (field layout, not the data)
 local FIELDS_MAX = 24       -- returns of GetReplicateItemInfo per row
 
@@ -116,13 +122,18 @@ function NSP_AH.Inventory()
     end
     lines[#lines + 1] = "legacy: " .. table.concat(legacy, " ")
     -- Frame state is context for the result: the dump may require the window.
-    local frame = _G.AuctionFrame
-    if frame == nil then
-        lines[#lines + 1] = "AuctionFrame: MISSING"
-    else
-        local ok, shown = pcall(function() return frame:IsShown() end)
-        lines[#lines + 1] = "AuctionFrame: "
-            .. (ok and (shown and "shown" or "hidden") or ("error " .. tostring(shown)))
+    -- AuctionFrame does not exist on this build (first probe run) — the real
+    -- window global other addons use is AuctionHouseFrame.
+    for _, name in ipairs({ "AuctionFrame", "AuctionHouseFrame" }) do
+        local fr = _G[name]
+        if fr == nil then
+            lines[#lines + 1] = name .. ": MISSING"
+        else
+            local ok, shown = pcall(function() return fr:IsShown() end)
+            lines[#lines + 1] = name .. ": "
+                .. (ok and (shown and "shown" or "hidden")
+                    or ("error " .. tostring(shown)))
+        end
     end
     return table.concat(lines, "\n")
 end
@@ -132,9 +143,10 @@ local running = false
 
 local function finish(rep, db)
     running = false
+    NSP_AH.poll = nil
     db.debug.ahProbe = rep
-    say(("ahprobe: replicate n=%d after %.1fs (%d steps)"):format(
-        rep.n or 0, rep.elapsed or 0, rep.steps or 0))
+    say(("ahprobe: replicate n=%d after %.1fs (%d steps, %d replicate events)"):format(
+        rep.n or 0, rep.elapsed or 0, rep.steps or 0, rep.repEvt or 0))
     if rep.err then say("ahprobe: error: " .. tostring(rep.err)) end
     if rep.rows and rep.rows[1] then say("ahprobe: row1 " .. rep.rows[1]) end
     say("ahprobe: saved to db.debug.ahProbe — /reload to keep")
@@ -143,6 +155,8 @@ end
 local function startPolling(rep, db)
     local last, stable, steps = -1, 0, 0
     local t0 = GetTime()
+    rep.repEvt = tonumber(rep.repEvt) or 0
+    NSP_AH.poll = rep   -- the watcher counts REPLICATE_ITEM_LIST_UPDATE here
 
     local function step()
         steps = steps + 1
@@ -233,6 +247,20 @@ function NSP_AH.Probe(mode)
         return
     end
 
+    -- 15-minute per-account cooldown (measured by Mastercraft on Forever):
+    -- inside the window the server ignores the call and the probe would look
+    -- like a dead API, so ask once and remember when.
+    local nowT = (type(time) == "function") and time() or 0
+    local lastAt = tonumber(db.debug.ahGetAllAt) or 0
+    if lastAt > 0 and nowT >= lastAt and (nowT - lastAt) < GETALL_COOLDOWN then
+        rep.err = ("cooldown: %ds left of the 15 min per-account window"):format(
+            GETALL_COOLDOWN - (nowT - lastAt))
+        db.debug.ahProbe = rep
+        say("ahprobe: " .. rep.err)
+        say("ahprobe: saved to db.debug.ahProbe — /reload to keep")
+        return
+    end
+
     local ok, err = pcall(ah.ReplicateItems)
     if not ok then
         rep.err = tostring(err)
@@ -241,6 +269,7 @@ function NSP_AH.Probe(mode)
         say("ahprobe: saved to db.debug.ahProbe — /reload to keep")
         return
     end
+    db.debug.ahGetAllAt = nowT
 
     running = true
     say("ahprobe: ReplicateItems sent — polling…")
@@ -331,7 +360,10 @@ end
 -- ── Watcher: the auction events of this build, registered once at load ───────
 -- Which of these names exist is exactly what the probe has to find out, so a
 -- rejected registration is swallowed and the counters tell the story.
-local EVENTS = { "AUCTION_ITEM_UPDATE", "AUCTION_ITEM_LIST_UPDATE",
+-- REPLICATE_ITEM_LIST_UPDATE is the answer to ReplicateItems (seen in the
+-- Auctionator FullScan code on this client); there is no AUCTION_ITEM_UPDATE
+-- here — the browse list event is AUCTION_ITEM_LIST_UPDATE.
+local EVENTS = { "REPLICATE_ITEM_LIST_UPDATE", "AUCTION_ITEM_LIST_UPDATE",
                  "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED" }
 
 local function installWatcher()
@@ -350,6 +382,12 @@ local function installWatcher()
                 rep.shown = (tonumber(rep.shown) or 0) + 1
             elseif event == "AUCTION_HOUSE_CLOSED" then
                 rep.closed = (tonumber(rep.closed) or 0) + 1
+            elseif event == "REPLICATE_ITEM_LIST_UPDATE" then
+                -- The answer to ReplicateItems: counted into the running probe
+                -- (if any), never treated as a browse page.
+                if type(NSP_AH.poll) == "table" then
+                    NSP_AH.poll.repEvt = (tonumber(NSP_AH.poll.repEvt) or 0) + 1
+                end
             else
                 NSP_AH.Capture()
             end

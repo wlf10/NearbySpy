@@ -1974,6 +1974,82 @@ function PeerChanVersion()
     return digits
 end
 
+-- PeerAddonVersion() — своя версия АДДОНА строкой из TOC («1.7.9»). Для
+-- служебного hello (H;<версия>): PeerChanVersion() отдаёт только цифры, и по
+-- ним версии не сравнить («1710» vs «179»).
+function PeerAddonVersion()
+    local v
+    if type(GetAddOnMetadata) == "function" then
+        local ok, r = pcall(GetAddOnMetadata, "NearbySpy", "Version")
+        if ok then v = r end
+    end
+    if not v and C_AddOns and type(C_AddOns.GetAddOnMetadata) == "function" then
+        local ok, r = pcall(C_AddOns.GetAddOnMetadata, "NearbySpy", "Version")
+        if ok then v = r end
+    end
+    if type(v) ~= "string" or v == "" then v = "0" end
+    return (v:gsub("[^%w%.]", ""))
+end
+
+-- PeerSendHello(db) — служебный пакет H;<версия> в постоянный канал nspyexch.
+-- Один раз за сессию: по нему видно, кто онлайн и на какой версии аддона.
+-- Мимо PeerWireSend: у него фолбэк по слотам данных и счётчики обмена
+-- (e7/relogN), а hello — не данные и машину канала опускать не должно.
+-- Старые сборки пакет не понимают и молча отбрасывают.
+function PeerSendHello(db)
+    if type(db) ~= "table" or db.peerEnabled == false then return false end
+    if peerStats.helloDone then return true end
+    local svc = (type(NspServiceChannel) == "function") and NspServiceChannel() or nil
+    if not svc or type(GetChannelName) ~= "function" then return false end
+    local ch = tonumber((GetChannelName(svc)))
+    if not ch or ch == 0 then return false end
+    local payload = "H;" .. tostring((type(PeerAddonVersion) == "function") and PeerAddonVersion() or "0")
+    local ok, res = false, nil
+    local api = C_ChatInfo
+    if api and type(api.SendAddonMessage) == "function" then
+        ok, res = pcall(api.SendAddonMessage, NSP_CONST.PEER_PREFIX, payload, "CHANNEL", ch)
+    elseif type(SendAddonMessage) == "function" then
+        ok, res = pcall(SendAddonMessage, NSP_CONST.PEER_PREFIX, payload, "CHANNEL", ch)
+    end
+    local code = tonumber(res)
+    local good = ok and (res == nil or res == true or code == 0)
+    db.debug = db.debug or {}
+    db.debug.helloOut = payload
+    db.debug.helloAt = time()
+    db.debug.helloCode = tostring(res)
+    if good then
+        peerStats.helloDone = true
+        peerStats.helloQueued = false
+    end
+    return good
+end
+
+-- PeerHelloStart() — один раз за сессию: дождаться служебного канала (он
+-- входит с паузой 5 с) и отправить hello; до 7 попыток по 5 с.
+function PeerHelloStart()
+    if peerStats.helloDone or peerStats.helloQueued then return end
+    peerStats.helloQueued = true
+    local function attempt(n)
+        n = tonumber(n) or 0
+        local db = (type(GetDB) == "function") and GetDB() or nil
+        if not db or db.peerEnabled == false then
+            peerStats.helloQueued = false
+            return
+        end
+        if PeerSendHello(db) then return end
+        if n < 6 and type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+            C_Timer.After(5, function() attempt(n + 1) end)
+        else
+            peerStats.helloQueued = false
+        end
+    end
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(8, function() attempt(0) end)
+    else
+        attempt(0)
+    end
+end
+
 -- Слоты ПЕРЕДАЧИ ДАННЫХ — три ВРЕМЕННЫХ канала: nspyexch1, nspyexch2,
 -- nspyexch3 + суффикс фракции. Временного канала нет в меню клиента «Чаты»
 -- (там видны только постоянные), поэтому данные идут через них. Пробуем по
@@ -4487,8 +4563,7 @@ function ReceivePeerAsk(fields, sender)
     PeerSync()
 end
 
-local function ReceivePeerMessage(message, sender, fromBatch, fromAnswer)
-    -- fromBatch: строку вызвал разбор пачки N5. Счётчики сообщений и лимит
+local function ReceivePeerMessage(message, sender, fromBatch, fromAnswer)    -- fromBatch: строку вызвал разбор пачки N5. Счётчики сообщений и лимит
     -- частоты считаются ОДИН раз на сообщение, а не на каждую запись внутри
     -- него — иначе пачка из 5 человек съедала бы 5/120 минутного лимита.
     if not fromBatch then
@@ -7225,8 +7300,9 @@ function NspPruneDebug(db)
         shellGeom = true, shellGeomAt = true,
         -- проба API аукциона (21.12.2026): инвентарь C_AuctionHouse, рост
         -- GetNumReplicateItems, поля первых строк — всё для сканера АХ;
-        -- ahBrowse — пассивный счёт страниц поиска, которые игрок открыл сам
-        ahProbe = true, ahBrowse = true,
+        -- ahBrowse — пассивный счёт страниц поиска, которые игрок открыл сам;
+        -- ahGetAllAt — когда последний раз звали ReplicateItems (кулдаун 15 мин)
+        ahProbe = true, ahBrowse = true, ahGetAllAt = true,
         winListMs = true, winListN = true,
         winTabMs = true, winFilter = true, winShown = true,
         -- геометрия первого/последнего рендера списка (08.12.2026)
