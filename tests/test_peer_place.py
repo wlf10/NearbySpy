@@ -81,7 +81,10 @@ class PeerPlaceTests(unittest.TestCase):
                    coordsFromUnit=True)
         self.lua.execute("time = function() return 1100 end")
         self.lua.globals()["TestDrain"]()
-        sent = [str(p) for p in self.lua.globals()["QUEUED"].values()]
+        # служебный hello (H;<версия>) уходит в свой канал (21.12.2026) —
+        # здесь считаем только пакеты встреч
+        sent = [str(p) for p in self.lua.globals()["QUEUED"].values()
+                if not str(p).startswith("H;")]
         self.assertEqual(1, len(sent))
         parts = sent[0].split(";")
         # N7 = 13 полей: name;cls;lvl;race;fac;zoneId;x;y;time;хвост

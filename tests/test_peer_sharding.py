@@ -25,6 +25,13 @@ NAMES = { "nspyexch1h", "nspyexch2h", "nspyexch3h" }
 function PeerChannelNames() return NAMES end
 function time() return 5000 end
 NSP_CHAN = nil
+SLOT_IDS = {}
+function GetChannelName(nm)
+    for i = 1, #NAMES do
+        if NAMES[i] == nm then return SLOT_IDS[i] or 0 end
+    end
+    return 0
+end
 """ + block)
 
     def test_distribution_is_roughly_balanced(self):
@@ -84,6 +91,28 @@ NSP_CHAN.dead["nspyexch3h"] = 8000
         self.assertEqual("nspyexch2h", str(self.lua.eval("NspChanActive()")),
                          "все мертвы — берём тот, у кого срок истекает раньше")
 
+
+    def test_unjoined_own_slot_takes_next_joined(self):
+        g = self.lua.globals()
+        self.lua.execute('function UnitGUID() return "Player-1-0000000000000002" end')
+        own = int(self.lua.eval("NspSlotIndex(3)"))
+        ids = {1: 7, 2: 8, 3: 5}
+        ids[own] = 0                      # свой слот не вошёл
+        g.SLOT_IDS = self.lua.table_from(ids)
+        got = str(self.lua.eval("NspChanActive()"))
+        self.assertNotEqual(str(g.NAMES[own]), got,
+                            "свой слот не занят — должны взять следующий живой/занятый")
+        self.assertIn(got, [str(x) for x in g.NAMES.values()])
+
+    def test_unjoined_own_slot_picks_the_joined_one_in_ring_order(self):
+        g = self.lua.globals()
+        self.lua.execute('function UnitGUID() return "Player-1-0000000000000002" end')
+        own = int(self.lua.eval("NspSlotIndex(3)"))
+        nxt = (own % 3) + 1
+        ids = {1: 7, 2: 8, 3: 5}
+        ids[own] = 0
+        g.SLOT_IDS = self.lua.table_from(ids)
+        self.assertEqual(str(g.NAMES[nxt]), str(self.lua.eval("NspChanActive()")))
 
 if __name__ == "__main__":
     unittest.main()

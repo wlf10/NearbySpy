@@ -1974,6 +1974,132 @@ function PeerChanVersion()
     return digits
 end
 
+-- PeerAddonVersion() — своя версия АДДОНА строкой из TOC («1.7.9»). Для
+-- служебного hello (H;<версия>): PeerChanVersion() отдаёт только цифры, и по
+-- ним версии не сравнить («1710» vs «179»).
+function PeerAddonVersion()
+    local v
+    if type(GetAddOnMetadata) == "function" then
+        local ok, r = pcall(GetAddOnMetadata, "NearbySpy", "Version")
+        if ok then v = r end
+    end
+    if not v and C_AddOns and type(C_AddOns.GetAddOnMetadata) == "function" then
+        local ok, r = pcall(C_AddOns.GetAddOnMetadata, "NearbySpy", "Version")
+        if ok then v = r end
+    end
+    if type(v) ~= "string" or v == "" then v = "0" end
+    return (v:gsub("[^%w%.]", ""))
+end
+
+-- PeerSendHello(db) — служебный пакет H;<версия> в постоянный канал nspyexch,
+-- один раз за сессию: по нему видно, кто онлайн и на какой версии аддона.
+-- Пакет: H;<версия>;<слот отправки>;<занятые слоты>;<служебный занят 0/1>.
+-- Если служебный отбил (код 4/7 — на Альянсе его «залипает») или в него ещё
+-- не вошли — шлём в СВОЙ активный слот данных: новые клиенты состоят во всех
+-- трёх и слышат его; старые сборки пакет всё равно не понимают.
+-- Мимо PeerWireSend: у него фолбэк по слотам и счётчики обмена (e7/relogN),
+-- а hello — не данные и машину канала опускать не должно.
+function PeerSendHello(db)
+    if type(db) ~= "table" or db.peerEnabled == false then return false end
+    if peerStats.helloDone then return true end
+    local svc = (type(NspServiceChannel) == "function") and NspServiceChannel() or nil
+    local svcCh = 0
+    if svc and type(GetChannelName) == "function" then
+        local okS, idS = pcall(GetChannelName, svc)
+        if okS then svcCh = tonumber(idS) or 0 end
+    end
+    -- Что шлём: версия; номер слота, в который шлём; какие слоты заняты
+    -- (индексы 1..N через запятую); занят ли служебный канал.
+    local sendIdx, joinedStr = 0, ""
+    if type(PeerChannelNames) == "function" then
+        local names = PeerChannelNames()
+        local active = (type(PeerChannelName) == "function") and PeerChannelName() or nil
+        local list = {}
+        for i = 1, #names do
+            if names[i] == active then sendIdx = i end
+            local id = 0
+            if type(NspChanId) == "function" then
+                id = NspChanId(names[i]) or 0
+            elseif type(GetChannelName) == "function" then
+                local okI, cid = pcall(GetChannelName, names[i])
+                if okI then id = tonumber(cid) or 0 end
+            end
+            if id > 0 then list[#list + 1] = tostring(i) end
+        end
+        joinedStr = table.concat(list, ",")
+    end
+    local payload = "H;" .. tostring((type(PeerAddonVersion) == "function") and PeerAddonVersion() or "0")
+        .. ";" .. tostring(sendIdx) .. ";" .. joinedStr .. ";" .. ((svcCh > 0) and "1" or "0")
+    local function sendTo(ch)
+        local ok, res = false, nil
+        local api = C_ChatInfo
+        if api and type(api.SendAddonMessage) == "function" then
+            ok, res = pcall(api.SendAddonMessage, NSP_CONST.PEER_PREFIX, payload, "CHANNEL", ch)
+        elseif type(SendAddonMessage) == "function" then
+            ok, res = pcall(SendAddonMessage, NSP_CONST.PEER_PREFIX, payload, "CHANNEL", ch)
+        end
+        local code = tonumber(res)
+        return ok and (res == nil or res == true or code == 0), res
+    end
+    local good, res, via = false, nil, nil
+    if svcCh > 0 and not peerStats.helloSvcRefused then
+        good, res = sendTo(svcCh)
+        via = "svc"
+        if not good then
+            local num = tonumber(res)
+            if num == 7 or num == 4 then peerStats.helloSvcRefused = true end
+        end
+    end
+    if not good then
+        local aname = (type(PeerChannelName) == "function") and PeerChannelName() or nil
+        local aid = 0
+        if aname and type(GetChannelName) == "function" then
+            local okA, ca = pcall(GetChannelName, aname)
+            if okA then aid = tonumber(ca) or 0 end
+        end
+        if aid > 0 then
+            good, res = sendTo(aid)
+            via = "slot"
+        end
+    end
+    db.debug = db.debug or {}
+    db.debug.helloOut = payload
+    db.debug.helloAt = time()
+    db.debug.helloCode = tostring(res)
+    db.debug.helloVia = via
+    if good then
+        peerStats.helloDone = true
+        peerStats.helloQueued = false
+    end
+    return good
+end
+
+-- PeerHelloStart() — один раз за сессию: дождаться служебного канала (он
+-- входит с паузой 5 с) и отправить hello; до 7 попыток по 5 с.
+function PeerHelloStart()
+    if peerStats.helloDone or peerStats.helloQueued then return end
+    peerStats.helloQueued = true
+    local function attempt(n)
+        n = tonumber(n) or 0
+        local db = (type(GetDB) == "function") and GetDB() or nil
+        if not db or db.peerEnabled == false then
+            peerStats.helloQueued = false
+            return
+        end
+        if PeerSendHello(db) then return end
+        if n < 6 and type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+            C_Timer.After(5, function() attempt(n + 1) end)
+        else
+            peerStats.helloQueued = false
+        end
+    end
+    if type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(8, function() attempt(0) end)
+    else
+        attempt(0)
+    end
+end
+
 -- Слоты ПЕРЕДАЧИ ДАННЫХ — три ВРЕМЕННЫХ канала: nspyexch1, nspyexch2,
 -- nspyexch3 + суффикс фракции. Временного канала нет в меню клиента «Чаты»
 -- (там видны только постоянные), поэтому данные идут через них. Пробуем по
@@ -2341,6 +2467,8 @@ PeerSync = function()
         chanAny = peerStats.chanAny or 0, chanSeen = peerStats.chanSeen or 0,
         -- самопроверка приёма (12.12.2026): своя метка вернулась эхом или нет
         selfProbe = type(db.debug) == "table" and db.debug.selfProbe or nil,
+        -- служебное hello (21.12.2026): сколько чужих версий услышали за сессию
+        helloIn = peerStats.helloIn or 0,
         -- Состав канала (12.12.2026): без числа участников вопрос «мы правда в
         -- канале?» не решается — `channel=6` и `peerJoin ok=true` одинаковы и
         -- для живого канала, и для пустого. chanMembers=0 (или "?") при живом
@@ -4487,6 +4615,28 @@ function ReceivePeerAsk(fields, sender)
     PeerSync()
 end
 
+-- ReceivePeerHello(fields, sender) — служебный пакет H;<версия> (21.12.2026).
+-- Клиенты 1.7.9+ шлют свою версию аддона в постоянный канал nspyexch при
+-- входе: видно, кто онлайн и на какой версии. Храним только счётчики по
+-- версиям (без имён) + последнюю пару «кто=версия».
+function ReceivePeerHello(fields, sender)
+    local ver = PeerField(fields[2] or "", 20)
+    if not ver or ver == "" then return end
+    peerStats.helloIn = (peerStats.helloIn or 0) + 1
+    local okDb, db = pcall(GetDB)
+    if not okDb or type(db) ~= "table" then return end
+    db.debug = db.debug or {}
+    if type(db.debug.peerVersions) ~= "table" then db.debug.peerVersions = {} end
+    db.debug.peerVersions[ver] = (db.debug.peerVersions[ver] or 0) + 1
+    -- H;<версия>;<слот отправки>;<занятые слоты> — раскладка отправителя
+    local sendIdx = tonumber(fields[3]) or 0
+    local joined = PeerField(fields[4] or "-", 16) or "-"
+    local svcOn = PeerField(fields[5] or "0", 2) or "0"
+    db.debug.helloLast = PeerEsc(sender or "?", 40) .. "=" .. ver
+        .. " send=" .. tostring(sendIdx) .. " joined=" .. joined .. " svc=" .. svcOn
+    PeerSync()
+end
+
 local function ReceivePeerMessage(message, sender, fromBatch, fromAnswer)
     -- fromBatch: строку вызвал разбор пачки N5. Счётчики сообщений и лимит
     -- частоты считаются ОДИН раз на сообщение, а не на каждую запись внутри
@@ -4604,6 +4754,13 @@ local function ReceivePeerMessage(message, sender, fromBatch, fromAnswer)
         local kinds = peerStats.kinds
         if type(kinds) ~= "table" then kinds = {}; peerStats.kinds = kinds end
         kinds[kind] = (kinds[kind] or 0) + 1
+    end
+
+    -- Hello службы (21.12.2026): H;<версия> — кто онлайн и на какой версии
+    -- аддона (шлётся в служебный канал при входе). Проверяем ДО валидации
+    -- числа полей встреч: у H их 2.
+    if fields[1] == "H" then
+        return ReceivePeerHello(fields, sender)
     end
 
     -- Снапшот экипировки/билда — отдельный тип пакета G7 (20.11.2026). Разбор
@@ -5446,9 +5603,11 @@ function NspSlotIndex(n)
     return (h % n) + 1
 end
 
--- NspChanActive() — имя канала, с которым работаем: СВОЙ слот (шардирование,
--- NspSlotIndex), дальше по кругу первый не «мёртвый» (отказ на 30 минут);
--- если мертвы все — тот, у кого срок истекает раньше всех.
+-- NspChanActive() — имя канала для отправки: СВОЙ слот (шардирование,
+-- NspSlotIndex); если свой недоступен — помечен dead (отказ на 30 минут) или
+-- в него не вошли (GetChannelName = 0) — берём СЛЕДУЮЩИЙ по кругу: сначала
+-- среди живых и реально занятых, потом среди просто живых (ранний вход,
+-- членство ещё не подтверждено), в конце — с самым ранним сроком dead.
 function NspChanActive()
     local st = NspChanState()
     local names = PeerChannelNames()
@@ -5456,11 +5615,29 @@ function NspChanActive()
     local n = #names
     if n == 0 then return nil end
     local start = NspSlotIndex(n)
+    local function alive(nm)
+        local untilT = st.dead and st.dead[nm]
+        return not untilT or untilT <= now
+    end
+    local function joined(nm)
+        if type(NspChanId) == "function" then return (NspChanId(nm) or 0) > 0 end
+        if type(GetChannelName) == "function" then
+            local ok, id = pcall(GetChannelName, nm)
+            return ok and (tonumber(id) or 0) > 0
+        end
+        return false
+    end
+    -- 1) свой/следующий: живой и членство есть
     for k = 0, n - 1 do
         local nm = names[((start - 1 + k) % n) + 1]
-        local untilT = st.dead and st.dead[nm]
-        if not untilT or untilT <= now then return nm end
+        if alive(nm) and joined(nm) then return nm end
     end
+    -- 2) ни один живой не подтверждён членством (ранний вход) — первый живой
+    for k = 0, n - 1 do
+        local nm = names[((start - 1 + k) % n) + 1]
+        if alive(nm) then return nm end
+    end
+    -- 3) все мертвы — тот, у кого срок истекает раньше
     local best, bestT = names[1], nil
     for i = 1, #names do
         local t = (st.dead and st.dead[names[i]]) or 0
@@ -5710,6 +5887,9 @@ function NspChanAfterJoin(db)
             if not okP then DbgErr("selfProbe", errP) end
         end)
     end
+    -- Служебное hello (21.12.2026): своя версия аддона в постоянный канал
+    -- nspyexch, один раз за сессию (ждёт появления канала в членстве).
+    if type(PeerHelloStart) == "function" then pcall(PeerHelloStart) end
 end
 
 -- NspChanEnsure(force) — единственная точка «поддерживаем канал».
@@ -7232,6 +7412,10 @@ function NspPruneDebug(db)
         chanNames = true, chanRingN = true,
         -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
         selfProbe = true, chanVis = true,
+        -- служебное hello (21.12.2026): своя версия в nspyexch при входе и
+        -- услышанные версии других (H;<версия>)
+        helloOut = true, helloAt = true, helloCode = true, helloLast = true,
+        helloVia = true, peerVersions = true,
         joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
