@@ -22,6 +22,17 @@
       Тесты: tests/test_peer_hello.py (7 кейсов) и tests/test_peer_sharding.py
       (8 кейсов, +2 на «свой не занят → следующий»), мутации роняют;
       в test_peer_place.py счёт пакетов теперь без H;.
+    - 22.12.2026: троттл отправки — коды 3 (AddonMessageThrottle) и 8
+      (ChannelThrottle) из Enum.SendAddonMessageResult. Живой SV Альянса:
+      «Peer send error (addon): 8/3», таймер бил каждые 1.2 с (1012 тиков),
+      очередь стояла (queued=23, dropped=286, gearDropped=142) — потому что
+      DrainPeerTimer обнулял lastSend, и throttleUntil как пауза не работал.
+      Теперь: коды 3/8 ставят throttleUntil с нарастанием 15→30→60→90 с
+      (после успешной отправки счётчик сбрасывается), DrainPeerTimer в паузе
+      не сливает (throttleHeld), фолбэк-слоты считают успехом только код 0
+      (раньше код 8 в фолбэке засчитывался за viaBackup). В SV —
+      db.debug.peerThrottle = "code=N pause=Ns n=K". Тест:
+      tests/test_peer_send_throttle.py (5 кейсов, мутации роняют 4 и 1).
 
 ## 1.7.8 (2026-12-16, после выпущенной 1.7.7)
 

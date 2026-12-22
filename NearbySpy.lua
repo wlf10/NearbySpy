@@ -3493,7 +3493,7 @@ function PeerWireSend(db, payload, channel)
                         if bkId and bkId > 0 and bkId ~= channel then
                             local ok2, r2 = pcall(addon, NSP_CONST.PEER_PREFIX, payload, "CHANNEL", bkId)
                             local n2 = tonumber(r2)
-                            if ok2 and n2 ~= 4 and n2 ~= 7 then
+                            if ok2 and (r2 == nil or r2 == true or n2 == 0) then
                                 peerStats.viaBackup = (peerStats.viaBackup or 0) + 1
                                 peerStats.viaBackupName = names[si]
                                 return true, r2, "backup"
@@ -3514,6 +3514,23 @@ function PeerWireSend(db, payload, channel)
                         return true, wcode, "whisper"
                     end
                 end
+            elseif num == 3 or num == 8 then
+                -- 3 = AddonMessageThrottle, 8 = ChannelThrottle (Enum
+                -- SendAddonMessageResult). Сервер просит не частить. Раньше эти
+                -- коды просто возвращались, а таймер (раз в 1.2 с) бил снова и
+                -- не давал троттлу отпустить: Альянс 22.12.2026 — sendCode=8,
+                -- 1012 тиков, dropped=286, gearDropped=142. Теперь пауза с
+                -- нарастанием: 15 -> 30 -> 60 -> 90 с (потолок PEER_THROTTLE_TTL).
+                local n = (peerStats.throttleN or 0) + 1
+                peerStats.throttleN = n
+                local pause = math.min(PEER_THROTTLE_TTL or 90, 15 * (2 ^ math.min(3, n - 1)))
+                peerStats.throttleUntil = time() + pause
+                peerStats.throttleHits = (peerStats.throttleHits or 0) + 1
+                peerStats.throttleCode = num
+                if type(db) == "table" and type(db.debug) == "table" then
+                    db.debug.peerThrottle = ("code=%d pause=%ds n=%d"):format(num, pause, n)
+                end
+                D((("Peer send throttled by code %d, pause %ds (n=%d)"):format(num, pause, n)))
             end
             return false, tostring(code), "addon"
         end
@@ -3521,6 +3538,8 @@ function PeerWireSend(db, payload, channel)
             db.debug.peerTransport = "addon"
             peerStats.viaAddon = (peerStats.viaAddon or 0) + 1
         end
+        -- Успешная отправка — троттл отпустил: счётчик нарастания сбрасываем.
+        peerStats.throttleN = 0
         -- Успешная отправка (код 0) — подтверждение: сервер знает наш канал.
         if type(NspChanUp) == "function" then
             NspChanUp("send")
@@ -4143,6 +4162,13 @@ end
 -- безопасно: две отправки в одну секунду всё равно не сложатся, таймер идёт
 -- раз в PEER_TIMER_STEP.
 function DrainPeerTimer()
+    -- Пауза троттла (коды 3/8 или THROTTLED-нотис): тик НЕ должен сбрасывать
+    -- lastSend и бить снова каждые 1.2 с — иначе пауза не наступает никогда
+    -- (Альянс 22.12.2026: sendCode=8, 1012 тиков, очередь не уходит).
+    if peerStats.throttleUntil and time() < peerStats.throttleUntil then
+        peerStats.throttleHeld = (peerStats.throttleHeld or 0) + 1
+        return false
+    end
     peerStats.lastSend = 0
     -- Счётчик timerSent раньше жил в PeerWireTimerSend, но слив идёт через
     -- DrainPeerQueue → PeerWireSend, то есть мимо этой обёртки: в живом SV
@@ -7416,6 +7442,7 @@ function NspPruneDebug(db)
         -- услышанные версии других (H;<версия>)
         helloOut = true, helloAt = true, helloCode = true, helloLast = true,
         helloVia = true, peerVersions = true,
+        peerThrottle = true,
         joinWhy = true, joinAt = true, peerSendCode = true,
         -- passive inspects and gear snapshots
         inspectQueue = true, inspectTotal = true, gearSample = true,
