@@ -7438,6 +7438,13 @@ function NspPruneDebug(db)
         chanNames = true, chanRingN = true,
         -- самопроверка приёма: "ok <ms>", "sent …" или "NO ECHO"
         selfProbe = true, chanVis = true,
+        -- auction probe (21.12.2026, branch wip/ah-auction): inventory dump,
+        -- GetNumReplicateItems growth, first rows; ahBrowse — passive count of
+        -- auction house search pages the player opened; ahGetAllAt — last
+        -- ReplicateItems call (15 min cooldown)
+        ahProbe = true, ahBrowse = true, ahGetAllAt = true,
+        -- foreign-aura probe (22.12.2026): /nspy aura <1..5> ring
+        aura2 = true,
         -- служебное hello (21.12.2026): своя версия в nspyexch при входе и
         -- услышанные версии других (H;<версия>)
         helloOut = true, helloAt = true, helloCode = true, helloLast = true,
@@ -13719,6 +13726,18 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             else
                 P(L("SUGGEST_FAILED") .. tostring(info))
             end
+        end
+    elseif msg == "aura" or msg:match("^aura%s+") then
+        -- Foreign-aura probe (22.12.2026): /nspy aura <1..5>, one API per run
+        -- so a client block points at exactly one function. Report:
+        -- db.debug.aura2 (ring, whitelisted in NspPruneDebug) + one P() line.
+        if type(NSP_AURA) ~= "table" then
+            P("aura: module is missing (NearbySpy_AuraProbe.lua not loaded)")
+        else
+            NSP_AURA.P, NSP_AURA.GetDB = P, GetDB
+            local aKind = rawMsg:match("^[Aa][Uu][Rr][Aa]%s+(%S+)")
+            local okAu, errAu = pcall(NSP_AURA.Probe, aKind)
+            if not okAu then P("aura: " .. tostring(errAu)) end
         end
     elseif msg == "itemnames" or msg:match("^itemnames%s") then
         -- Имена предметов по ID: спрашиваются у клиента ПО ЗАПРОСУ, потому что
