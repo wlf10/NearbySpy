@@ -468,13 +468,29 @@ local function calDump()
                         if rep.events_total >= CAL_MAX_EVENTS then break end
                         local okE, e = calCall("GetDayEvent", off, day, i)
                         if okE and type(e) == "table" then
-                            evs[#evs + 1] = {
+                            local rec = {
                                 title = tostring(e.title or e.name or ""),
                                 calType = tostring(e.calendarType or ""),
                                 holiday = tostring(e.holiday or ""),
                                 startTime = tonumber(e.startTime) or 0,
                                 endTime = tonumber(e.endTime) or 0,
                             }
+                            -- Описание (25.12.2026): клиент может держать его в
+                            -- самой записи дня или отдавать отдельной таблицей
+                            -- праздника. Оба источника пробуем молча — если API
+                            -- нет, это не ошибка пробы, а «описания нет».
+                            local d = e.description or e.desc or e.text
+                            if type(d) == "string" and d ~= "" then rec.desc = d:sub(1, 400) end
+                            local okH, hi = calCall("GetHolidayInfo", off, day, i)
+                            if okH and type(hi) == "table" then
+                                local hd = hi.description or hi.desc
+                                if type(hd) == "string" and hd ~= "" then rec.hDesc = hd:sub(1, 400) end
+                                local hn = hi.name
+                                if type(hn) == "string" and hn ~= "" and hn ~= rec.title then
+                                    rec.hName = hn:sub(1, 120)
+                                end
+                            end
+                            evs[#evs + 1] = rec
                             rep.events_total = rep.events_total + 1
                         else
                             noteErr("GetDayEvent(" .. off .. "," .. day .. "," .. i .. ")", e)
