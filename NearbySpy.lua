@@ -7303,6 +7303,8 @@ function NspPruneDebug(db)
         -- ahBrowse — пассивный счёт страниц поиска, которые игрок открыл сам;
         -- ahGetAllAt — когда последний раз звали ReplicateItems (кулдаун 15 мин)
         ahProbe = true, ahBrowse = true, ahGetAllAt = true,
+        -- проба игрового календаря (25.12.2026): C_Calendar → даты событий /ah
+        calProbe = true,
         winListMs = true, winListN = true,
         winTabMs = true, winFilter = true, winShown = true,
         -- геометрия первого/последнего рендера списка (08.12.2026)
@@ -13601,6 +13603,27 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             local ahMode = rawMsg:match("^[Aa][Hh][Pp][Rr][Oo][Bb][Ee]%s+(%S+)")
             local okA, errA = pcall(NSP_AH.Probe, ahMode)
             if not okA then P("ahprobe: " .. tostring(errA)) end
+        end
+    elseif msg == "calprobe" then
+        -- Проба игрового календаря (25.12.2026): C_Calendar на Forever —
+        -- единственный точный источник дат событий. Отчёт — db.debug.calProbe,
+        -- оттуда его забирает parse_nearbyspy.py в раздел calendar.
+        if type(NSP_AH) ~= "table" then
+            P("calprobe: module is missing (NearbySpy_AH.lua not loaded)")
+        else
+            NSP_AH.P, NSP_AH.GetDB = P, GetDB
+            local okC, rep = pcall(NSP_AH.CalProbe)
+            if not okC then
+                P("calprobe: " .. tostring(rep))
+            elseif type(rep) == "table" then
+                if rep.err then P("calprobe: " .. tostring(rep.err)) end
+                P(("calprobe: months=%d events=%d errors=%d"):format(
+                    #(rep.months or {}), rep.events_total or 0, #(rep.errors or {})))
+                if rep.errors and rep.errors[1] then
+                    P("calprobe: first error — " .. tostring(rep.errors[1]))
+                end
+                P("calprobe: saved to db.debug.calProbe — /reload to keep")
+            end
         end
     elseif msg == "itemnames" or msg:match("^itemnames%s") then
         -- Имена предметов по ID: спрашиваются у клиента ПО ЗАПРОСУ, потому что

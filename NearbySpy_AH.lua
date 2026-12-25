@@ -402,6 +402,113 @@ local function installWatcher()
     NSP_AH.watchFrame = f
 end
 
+-- ── CalProbe: игровой календарь (25.12.2026) ────────────────────────────────
+--
+-- Зачем. Полоса событий на /ah держится на датах, а единственный точный их
+-- источник — календарь сервера (C_Calendar). В клиенте Forever API есть
+-- (GetMonthInfo, GetNumDayEvents, GetDayEvent — см. docs/client-api-inventory.md),
+-- но данные с сервера НЕ замерены: сервер может не присылать праздники вовсе.
+-- Поэтому проба максимально защитная:
+--   * каждый вызов в pcall — падение одного дня не роняет отчёт;
+--   * ошибки кладутся в rep.errors рядом с данными («пусто» и «сломалось» —
+--     разные вещи);
+--   * отчёт живёт в db.debug.calProbe (белый список NspPruneDebug);
+--   * SV пишется на /reload или выходе из игры.
+-- После OpenCalendar ответ сервера может прийти с задержкой, поэтому дамп
+-- делается дважды: сразу и через 1.5 с (второй помечен afterOpen).
+local CAL_MAX_MONTHS = 3      -- текущий + два следующих
+local CAL_MAX_ERRORS = 12
+local CAL_MAX_EVENTS = 200    -- потолок: календарь может быть забит событиями
+
+local function calCall(name, ...)
+    if type(C_Calendar) ~= "table" then return false, "no C_Calendar" end
+    local fn = C_Calendar[name]
+    if type(fn) ~= "function" then return false, "no C_Calendar." .. name end
+    local ok, res = pcall(fn, ...)
+    if not ok then return false, tostring(res) end
+    return true, res
+end
+
+local function calStore(rep)
+    local db = getDB()
+    if type(db) == "table" then
+        if type(db.debug) ~= "table" then db.debug = {} end
+        db.debug.calProbe = rep
+    end
+end
+
+local function calDump()
+    local rep = { at = time(), months = {}, errors = {}, events_total = 0 }
+    local function noteErr(what, e)
+        if #rep.errors < CAL_MAX_ERRORS then
+            rep.errors[#rep.errors + 1] = what .. ": " .. tostring(e)
+        end
+    end
+    if type(C_Calendar) ~= "table" then
+        rep.err = "C_Calendar отсутствует в клиенте"
+        return rep
+    end
+    for off = 0, CAL_MAX_MONTHS - 1 do
+        local okMi, mi = calCall("GetMonthInfo", off)
+        if not okMi or type(mi) ~= "table" then
+            noteErr("GetMonthInfo(" .. off .. ")", mi)
+        else
+            local m = {
+                off = off,
+                year = tonumber(mi.year) or 0,
+                month = tonumber(mi.month) or 0,
+                numDays = tonumber(mi.numDays) or 0,
+                days = {},
+            }
+            for day = 1, m.numDays do
+                local okN, n = calCall("GetNumDayEvents", off, day)
+                if okN and type(n) == "number" and n > 0 then
+                    local evs = {}
+                    for i = 1, n do
+                        if rep.events_total >= CAL_MAX_EVENTS then break end
+                        local okE, e = calCall("GetDayEvent", off, day, i)
+                        if okE and type(e) == "table" then
+                            evs[#evs + 1] = {
+                                title = tostring(e.title or e.name or ""),
+                                calType = tostring(e.calendarType or ""),
+                                holiday = tostring(e.holiday or ""),
+                                startTime = tonumber(e.startTime) or 0,
+                                endTime = tonumber(e.endTime) or 0,
+                            }
+                            rep.events_total = rep.events_total + 1
+                        else
+                            noteErr("GetDayEvent(" .. off .. "," .. day .. "," .. i .. ")", e)
+                        end
+                    end
+                    if #evs > 0 then
+                        m.days[#m.days + 1] = { d = day, events = evs }
+                    end
+                elseif not okN then
+                    noteErr("GetNumDayEvents(" .. off .. "," .. day .. ")", n)
+                end
+            end
+            rep.months[#rep.months + 1] = m
+        end
+    end
+    return rep
+end
+
+function NSP_AH.CalProbe()
+    local rep = calDump()
+    calStore(rep)
+    local okOpen = calCall("OpenCalendar")
+    if okOpen and type(C_Timer) == "table" and type(C_Timer.After) == "function" then
+        C_Timer.After(1.5, function()
+            local rep2 = calDump()
+            rep2.afterOpen = true
+            calStore(rep2)
+            say(("calprobe: after OpenCalendar months=%d events=%d errors=%d"):format(
+                #rep2.months, rep2.events_total or 0, #rep2.errors))
+        end)
+    end
+    return rep
+end
+
 installWatcher()
 
 return NSP_AH
