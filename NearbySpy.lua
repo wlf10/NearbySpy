@@ -13874,6 +13874,11 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         if ok and result and type(NspShowPeerChannel) == "function" then
             pcall(NspShowPeerChannel, visible)
         end
+        -- 26.12.2026: хук скрытия меню читает тот же флаг — перестраиваем
+        -- списки сразу, чтобы строки появились/исчезли без переоткрытия.
+        if ok and result and type(NspRefreshChatMenus) == "function" then
+            pcall(NspRefreshChatMenus)
+        end
         if ok and result then
             P("Peer channel visibility: " .. (visible and "ON" or "OFF") .. " (session only)")
         else
@@ -14436,6 +14441,10 @@ end
 -- NspHideOurChannelsInChannelFrame(list) — убрать наши строки из окна «Чаты»
 -- после того, как клиент его перестроил (ChannelListMixin:Update).
 function NspHideOurChannelsInChannelFrame(list)
+    -- 26.12.2026: явный показ (/nspy peer chat on) распространяется и на
+    -- список «Чаты». Раньше хук вырезал наши строки ВСЕГДА, и команда
+    -- выглядела как «ничего не появилось». По умолчанию флаг false → скрыто.
+    if peerChatVisible then return 0 end
     local btns = list and list.buttons
     if type(btns) ~= "table" then return 0 end
     local kept, dropped = {}, 0
@@ -14483,6 +14492,7 @@ end
 -- CreateChatChannelList кладёт построенный список в CHAT_CONFIG_CHANNEL_LIST, а
 -- следующий же вызов (ChatConfig_CreateCheckboxes) рисует чекбоксы по нему.
 function NspHideOurChannelsInChatConfig()
+    if peerChatVisible then return 0 end
     local lst = CHAT_CONFIG_CHANNEL_LIST
     if type(lst) ~= "table" then return 0 end
     local kept, dropped = {}, 0
@@ -14500,6 +14510,22 @@ function NspHideOurChannelsInChatConfig()
         for i = #kept + 1, #lst do lst[i] = nil end
     end
     return dropped
+end
+
+-- NspRefreshChatMenus() — перестроить списки клиента сразу после
+-- /nspy peer chat on/off: хук читает тот же флаг, но сам список клиент
+-- перестраивает только при открытии меню, поэтому без этого строки
+-- появились/исчезли бы лишь со следующего открытия.
+function NspRefreshChatMenus()
+    local n = 0
+    if type(ChannelFrame) == "table" and type(ChannelFrame.ChannelList) == "table"
+        and type(ChannelFrame.ChannelList.Update) == "function" then
+        if pcall(ChannelFrame.ChannelList.Update, ChannelFrame.ChannelList) then n = n + 1 end
+    end
+    if type(ChatConfigFrame) == "table" and type(ChatConfigFrame.Refresh) == "function" then
+        if pcall(ChatConfigFrame.Refresh, ChatConfigFrame) then n = n + 1 end
+    end
+    return n
 end
 
 -- NspInstallChatMenuHooks() — перехватить перестроение обоих списков.
