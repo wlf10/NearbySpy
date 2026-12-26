@@ -7443,6 +7443,8 @@ function NspPruneDebug(db)
         -- auction house search pages the player opened; ahGetAllAt — last
         -- ReplicateItems call (15 min cooldown)
         ahProbe = true, ahBrowse = true, ahGetAllAt = true,
+        -- проба игрового календаря (25.12.2026): C_Calendar → даты событий /ah
+        calProbe = true,
         -- foreign-aura probe (22.12.2026): /nspy aura <1..5> ring
         aura2 = true,
         -- служебное hello (21.12.2026): своя версия в nspyexch при входе и
@@ -13739,6 +13741,40 @@ SlashCmdList["NEARBYSPY"] = function(msg)
             local okAu, errAu = pcall(NSP_AURA.Probe, aKind)
             if not okAu then P("aura: " .. tostring(errAu)) end
         end
+    elseif msg == "ahprobe" or msg:match("^ahprobe%s") then
+        -- Проба API аукциона для сканера (21.12.2026): инвентарь C_AuctionHouse
+        -- и один вызов ReplicateItems с опросом. Отчёт — db.debug.ahProbe.
+        --   /nspy ahprobe       полная проба
+        --   /nspy ahprobe inv   только инвентарь, без вызовов
+        if type(NSP_AH) ~= "table" then
+            P("ahprobe: module is missing (NearbySpy_AH.lua not loaded)")
+        else
+            NSP_AH.P, NSP_AH.GetDB = P, GetDB
+            local ahMode = rawMsg:match("^[Aa][Hh][Pp][Rr][Oo][Bb][Ee]%s+(%S+)")
+            local okA, errA = pcall(NSP_AH.Probe, ahMode)
+            if not okA then P("ahprobe: " .. tostring(errA)) end
+        end
+    elseif msg == "calprobe" then
+        -- Проба игрового календаря (25.12.2026): C_Calendar на Forever —
+        -- единственный точный источник дат событий. Отчёт — db.debug.calProbe,
+        -- оттуда его забирает parse_nearbyspy.py в раздел calendar.
+        if type(NSP_AH) ~= "table" then
+            P("calprobe: module is missing (NearbySpy_AH.lua not loaded)")
+        else
+            NSP_AH.P, NSP_AH.GetDB = P, GetDB
+            local okC, rep = pcall(NSP_AH.CalProbe)
+            if not okC then
+                P("calprobe: " .. tostring(rep))
+            elseif type(rep) == "table" then
+                if rep.err then P("calprobe: " .. tostring(rep.err)) end
+                P(("calprobe: months=%d events=%d errors=%d"):format(
+                    #(rep.months or {}), rep.events_total or 0, #(rep.errors or {})))
+                if rep.errors and rep.errors[1] then
+                    P("calprobe: first error — " .. tostring(rep.errors[1]))
+                end
+                P("calprobe: saved to db.debug.calProbe — /reload to keep")
+            end
+        end
     elseif msg == "itemnames" or msg:match("^itemnames%s") then
         -- Имена предметов по ID: спрашиваются у клиента ПО ЗАПРОСУ, потому что
         -- в SavedVariables экипировка лежит числами, а имя есть только в игре.
@@ -13987,6 +14023,11 @@ SlashCmdList["NEARBYSPY"] = function(msg)
         -- показываем строки каналов во всех окнах чата немедленно.
         if ok and result and type(NspShowPeerChannel) == "function" then
             pcall(NspShowPeerChannel, visible)
+        end
+        -- 26.12.2026: хук скрытия меню читает тот же флаг — перестраиваем
+        -- списки сразу, чтобы строки появились/исчезли без переоткрытия.
+        if ok and result and type(NspRefreshChatMenus) == "function" then
+            pcall(NspRefreshChatMenus)
         end
         if ok and result then
             P("Peer channel visibility: " .. (visible and "ON" or "OFF") .. " (session only)")
@@ -14550,6 +14591,10 @@ end
 -- NspHideOurChannelsInChannelFrame(list) — убрать наши строки из окна «Чаты»
 -- после того, как клиент его перестроил (ChannelListMixin:Update).
 function NspHideOurChannelsInChannelFrame(list)
+    -- 26.12.2026: явный показ (/nspy peer chat on) распространяется и на
+    -- список «Чаты». Раньше хук вырезал наши строки ВСЕГДА, и команда
+    -- выглядела как «ничего не появилось». По умолчанию флаг false → скрыто.
+    if peerChatVisible then return 0 end
     local btns = list and list.buttons
     if type(btns) ~= "table" then return 0 end
     local kept, dropped = {}, 0
@@ -14597,6 +14642,7 @@ end
 -- CreateChatChannelList кладёт построенный список в CHAT_CONFIG_CHANNEL_LIST, а
 -- следующий же вызов (ChatConfig_CreateCheckboxes) рисует чекбоксы по нему.
 function NspHideOurChannelsInChatConfig()
+    if peerChatVisible then return 0 end
     local lst = CHAT_CONFIG_CHANNEL_LIST
     if type(lst) ~= "table" then return 0 end
     local kept, dropped = {}, 0
@@ -14614,6 +14660,22 @@ function NspHideOurChannelsInChatConfig()
         for i = #kept + 1, #lst do lst[i] = nil end
     end
     return dropped
+end
+
+-- NspRefreshChatMenus() — перестроить списки клиента сразу после
+-- /nspy peer chat on/off: хук читает тот же флаг, но сам список клиент
+-- перестраивает только при открытии меню, поэтому без этого строки
+-- появились/исчезли бы лишь со следующего открытия.
+function NspRefreshChatMenus()
+    local n = 0
+    if type(ChannelFrame) == "table" and type(ChannelFrame.ChannelList) == "table"
+        and type(ChannelFrame.ChannelList.Update) == "function" then
+        if pcall(ChannelFrame.ChannelList.Update, ChannelFrame.ChannelList) then n = n + 1 end
+    end
+    if type(ChatConfigFrame) == "table" and type(ChatConfigFrame.Refresh) == "function" then
+        if pcall(ChatConfigFrame.Refresh, ChatConfigFrame) then n = n + 1 end
+    end
+    return n
 end
 
 -- NspInstallChatMenuHooks() — перехватить перестроение обоих списков.

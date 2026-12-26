@@ -162,6 +162,51 @@ ChannelFrame = { ChannelList = LIST }
         g.NspInstallChatMenuHooks()
         self.assertEqual(first, int(g.HOOKS), "хуки ставятся дважды")
 
+    def test_visible_flag_keeps_our_channels_in_both_lists(self):
+        """Правило 26.12.2026: /nspy peer chat on показывает каналы и в списках.
+
+        Раньше хук вырезал наши строки ВСЕГДА, поэтому команда выглядела как
+        «ничего не появилось» (живой вопрос владельца 26.12.2026).
+        """
+        g = self.lua.globals()
+        g.NspInstallChatMenuHooks()
+        g.peerChatVisible = True
+        g.LIST.Update(g.LIST)
+        names = [str(b.name) for b in g.LIST.buttons.values()]
+        self.assertIn("nspyexch1h", names,
+                      "при peerChatVisible строки каналов должны остаться в «Чаты»: %s" % names)
+        self.assertEqual(6, len(names), "вырезаны обычные каналы: %s" % names)
+        self.assertEqual("nspyexch1h", str(g.LIST.selectedChannelButton.name),
+                         "выбор перескочил на «Общий», хотя показ включён")
+        g.CreateChatChannelList(None)
+        got = [str(e.channelName) for e in g.CHAT_CONFIG_CHANNEL_LIST.values()]
+        self.assertIn("nspyexch2h", got,
+                      "при peerChatVisible канал должен остаться в «Параметры → Каналы»: %s" % got)
+        self.assertEqual(6, len(got))
+
+    def test_flag_off_hides_our_channels_again(self):
+        g = self.lua.globals()
+        g.NspInstallChatMenuHooks()
+        g.peerChatVisible = True
+        g.LIST.Update(g.LIST)
+        g.peerChatVisible = False
+        g.LIST.Update(g.LIST)
+        names = [str(b.name) for b in g.LIST.buttons.values()]
+        self.assertEqual(["Общий", "Торговля", "ОборонаЛокальный"], names,
+                         "после снятия флага наши строки не скрылись: %s" % names)
+
+    def test_refresh_rebuilds_the_menu_immediately(self):
+        """Команда обязана перестроить список сама, а не ждать открытия меню."""
+        g = self.lua.globals()
+        g.NspInstallChatMenuHooks()
+        g.peerChatVisible = True
+        g.LIST.buttons = self.lua.table_from([])
+        n = int(g.NspRefreshChatMenus())
+        self.assertGreaterEqual(n, 1, "перестроение списка не вызвано")
+        names = [str(b.name) for b in g.LIST.buttons.values()]
+        self.assertIn("nspyexch1h", names,
+                      "после перестроения строки канала не появились: %s" % names)
+
 
 if __name__ == "__main__":
     unittest.main()
