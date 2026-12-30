@@ -271,13 +271,56 @@ end
                              "под подписью карточки нет разделителя")
 
 
-    def test_chart_matches_two_cards(self):
-        """График выровнен по ширине двух верхних карточек (08.12.2026)."""
+    def test_chart_and_cap_card_fill_two_cards(self):
+        """График 1-59 + карточка «на капе» вместе = ширина двух карточек."""
         lua, g = self.build(876, 817)
         card = float(lua.eval("tactical.total.w"))
         chart = float(lua.eval("tactical.chartW"))
-        self.assertAlmostEqual(chart, card * 2 + 8, delta=1,
-                               msg=f"график {chart} не равен двум карточкам {card}")
+        cap = float(lua.eval("tactical.capW"))
+        self.assertAlmostEqual(chart + 8 + cap, card * 2 + 8, delta=1,
+                               msg=f"график {chart} + кап {cap} не равны двум карточкам {card}")
+        self.assertLess(chart, card * 2 - 100,
+                        "график не сжат под карточку «на капе»")
+
+    def test_cap_card_sits_right_of_the_chart(self):
+        """Карточка «на капе» — справа от графика, между ним и классами."""
+        lua, g = self.build(876, 817)
+        x0 = float(lua.eval("tactical.total.points[1][2]"))
+        chart = float(lua.eval("tactical.chartW"))
+        cap = float(lua.eval("tactical.capW"))
+        cap_x = float(lua.eval("tactical.capX"))
+        classes_x = float(lua.eval("tactical.classesX"))
+        self.assertGreaterEqual(cap_x, x0 + chart + 6, "кап налезает на график")
+        self.assertLessEqual(cap_x + cap, classes_x - 6, "кап налезает на классы")
+        # тот же верх, что у графика и панели классов
+        chart_y = float(lua.eval("tactical.cap.points[1][3]"))
+        self.assertEqual(chart_y, -91, f"верх карточки кап не на ряду 2: {chart_y}")
+
+    def test_cap_class_columns_use_the_free_height(self):
+        """Столбики классов занимают высоту карточки до строки с числом."""
+        lua, g = self.build(876, 817)
+        col_h = float(lua.eval("function(c) return c.h end")(g.tactical.capCols[1]))
+        top = 3 + col_h
+        self.assertGreaterEqual(col_h, 60, "столбики классов всё ещё низкие")
+        self.assertLessEqual(top, 76, "столбики залезают на строку с числом")
+
+    def test_cap_card_has_count_share_and_nine_class_columns(self):
+        lua, g = self.build(876, 817)
+        self.assertIsNotNone(g.tactical.capCount)
+        self.assertIsNotNone(g.tactical.capShare)
+        self.assertIsNotNone(g.tactical.capLabel,
+                             "нет правого «ур. 60» в карточке капа")
+        self.assertIsNotNone(g.tactical.capTip,
+                             "нет подсказки с полной формулировкой доли")
+        self.assertEqual(int(lua.eval("#tactical.capCols")), 9,
+                         "столбиков классов должно быть 9")
+        # столбики не вылезают за карточку
+        cap_x = float(lua.eval("tactical.capX"))
+        cap_w = float(lua.eval("tactical.capW"))
+        right = float(lua.eval(
+            "function(c) return c.points[1][2] + c.w end")(g.tactical.capCols[9]))
+        self.assertLessEqual(cap_x + right, cap_x + cap_w - 4,
+                             f"последний столбик классов вылез за карточку: {right} из {cap_w}")
 
     def test_classes_block_matches_the_third_card(self):
         """Панель классов — ровно под карточкой «Фракции» и её шириной."""
@@ -290,10 +333,12 @@ end
                                msg="панель классов начинается не под карточкой «Фракции»")
 
     def test_chart_bars_fill_the_new_width(self):
-        """Столбцы гистограммы заполняют панель, а не оставляют дырку справа."""
+        """Столбцы 1-59 заполняют панель, а 60-го столбца на графике нет."""
         lua, g = self.build(876, 817)
         chart = float(lua.eval("tactical.chartW"))
-        last = lua.eval("tactical.bars[60]")
+        last = lua.eval("tactical.bars[59]")
+        self.assertIsNone(lua.eval("tactical.bars[60]"),
+                          "60-й столбец остался на графике")
         left = float(lua.eval("function(b) return b.points[1][2] end")(last))
         right = left + float(lua.eval("function(b) return b.w end")(last))
         self.assertLessEqual(right, chart, f"столбцы вылезают за панель: {right} > {chart}")
@@ -301,14 +346,14 @@ end
                              f"справа пустует {chart - right:.0f}px — шаг занижен")
 
     def test_second_row_does_not_overlap(self):
-        """График и классы не налезают друг на друга."""
+        """График, кап и классы не налезают друг на друга."""
         lua, g = self.build(876, 817)
         # поле берём у карточек, а не литералом: оно одно на всю страницу
         card_x = float(lua.eval("tactical.total.points[1][2]"))
-        chart_right = card_x + float(lua.eval("tactical.chartW"))
+        cap_right = float(lua.eval("tactical.capX")) + float(lua.eval("tactical.capW"))
         classes_x = float(lua.eval("tactical.classesX"))
-        self.assertGreaterEqual(classes_x, chart_right,
-                                "панель классов налезает на график")
+        self.assertGreaterEqual(classes_x, cap_right,
+                                "панель классов налезает на карточку кап")
         right = classes_x + float(lua.eval("tactical.classesW"))
         # правый край второго ряда совпадает с правым краем карточек (поле 7 px)
         self.assertEqual(right, 876 - 7,

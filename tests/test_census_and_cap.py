@@ -107,6 +107,35 @@ class CensusTests(unittest.TestCase):
         top = self.lua.globals()["NspCensusClasses"](self.census("forever"))
         self.assertEqual(0, len(top))
 
+    def test_max_level_by_class_is_passed_through(self):
+        """Разрез 60-го уровня по классам идёт из снимка без своей арифметики."""
+        self.lua.execute("""
+NearbySpyData = { games = { forever = { total = 100,
+    maxLevelByClass = { PALADIN = 30, MAGE = 20, HUNTER = 50 } } } }
+""")
+        c = self.census("forever")
+        raw = c["maxLevelByClass"]
+        self.assertIsNotNone(raw, "NspCensus потерял maxLevelByClass")
+        self.assertEqual(50, int(raw["HUNTER"]))
+
+    def test_cap_classes_sorted_descending_and_zero_dropped(self):
+        self.lua.execute("""
+NearbySpyData = { games = { forever = { total = 100,
+    maxLevelByClass = { PALADIN = 30, MAGE = 0, HUNTER = 50, ROGUE = 30 } } } }
+""")
+        list_ = self.lua.globals()["NspCapClasses"](self.census("forever"))
+        names = [str(list_[i]["file"]) for i in range(1, len(list_) + 1)]
+        counts = [int(list_[i]["count"]) for i in range(1, len(list_) + 1)]
+        self.assertEqual(["HUNTER", "PALADIN", "ROGUE"], names)
+        self.assertEqual([50, 30, 30], counts)
+        self.assertNotIn("MAGE", names, "нулевой класс попал в столбики")
+
+    def test_cap_classes_reader_survives_a_snapshot_without_the_slice(self):
+        self.lua.execute('NearbySpyData = { games = { forever = { total = 5 } } }')
+        list_ = self.lua.globals()["NspCapClasses"](self.census("forever"))
+        self.assertEqual(0, len(list_))
+        self.assertEqual(0, len(self.lua.globals()["NspCapClasses"](None)))
+
     def test_the_display_path_uses_the_snapshot(self):
         """Проводка: карточка и график обязаны брать снимок, а не st.total."""
         src = SOURCE.read_text(encoding="utf-8")
@@ -117,6 +146,17 @@ class CensusTests(unittest.TestCase):
                       "карточка ОБНАРУЖЕНО не берёт total из снимка")
         self.assertIn("cen and cen.levels", block, "график уровней не берёт снимок")
         self.assertIn("st.censusTop or st.top", block, "классы не берут снимок")
+        # карточка «на капе» справа от графика (29.12.2026): 60-й уровень
+        # вынесен из гистограммы (столбцы 1..59) в отдельный блок
+        self.assertIn("NspCapClasses(cen)", block,
+                      "карточка капа не берёт разрез по классам из снимка")
+        self.assertIn('L("CHART_CAP_LABEL")', block, "нет подписи карточки капа")
+        self.assertIn('L("CHART_CAP_SHARE")', block, "нет доли в карточке капа")
+        self.assertIn('L("CHART_CAP_SHARE_D")', block,
+                      "нет полной формулировки доли для подсказки")
+        self.assertIn("for levelNum = 1, 59 do", block,
+                      "гистограмма всё ещё рисует 60-й уровень")
+        self.assertNotIn("for levelNum = 1, 60 do\n            local bar = tactical.bars", block)
 
     def test_the_card_label_shows_the_snapshot_date(self):
         """Число от сайта — данные НА ДАТУ; дата должна быть видна."""
@@ -174,6 +214,18 @@ class ShippedDataTests(unittest.TestCase):
         self.assertGreater(len(top), 0, "в снимке нет классов")
         self.assertLessEqual(sum(int(top[i]["count"]) for i in range(1, len(top) + 1)),
                              int(c["total"]))
+
+    def test_max_level_classes_are_in_the_shipped_snapshot(self):
+        """В снимке есть разрез 60-го по классам — без него карточка капа пустая."""
+        self.lua.execute(self.src)
+        c = self.lua.globals()["NspCensus"]("forever")
+        cap = self.lua.globals()["NspCapClasses"](c)
+        self.assertEqual(9, len(cap), "в снимке не все 9 классов на капе")
+        total = sum(int(cap[i]["count"]) for i in range(1, len(cap) + 1))
+        at60 = int(c["levels"][60])
+        self.assertGreater(total, 0)
+        self.assertLessEqual(total, at60,
+                             "60-х по классам больше, чем 60-х всего")
 
     def test_the_toc_version_matches_the_snapshot_date(self):
         """Версия аддона данных — дата снимка: по ней видно, насколько он стар."""

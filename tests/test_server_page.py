@@ -233,23 +233,20 @@ NspBuildServerContent(ROOT, {W}, {H}, -8, true)
 """)
         return lua, svr
 
-    def test_the_heat_grid_fills_the_panel_width(self):
+    def test_no_heat_grid_after_removal(self):
+        """Теплокарты «Прайм-тайм» в окне сервера больше нет (29.12.2026).
+
+        Её убрали и с главной сайта: карта показывала расписание сборщика,
+        а не онлайн. Вместе с ней ушли часы и строка пика, а колонки
+        классы|уровни поднялись под фракции.
+        """
         lua, svr = self.build(876, 809)
-        small_lua, small_svr = self.build(460, 620)
-        cell_big = svr.heatCells[1][23]
-        cell_small = small_svr.heatCells[1][23]
-        self.assertGreater(float(cell_big.w), float(cell_small.w),
-                           "клетки сетки не растут вместе с окном")
-        # правый край последней клетки не выходит за панель (W - 2*16)
-        offset = float(cell_big.points[1][2])
-        right_edge = offset + float(cell_big.w)
-        self.assertLessEqual(right_edge, 876 - 16,
-                             f"сетка вылезает за панель: {right_edge} > {876 - 16}")
-        self.assertEqual(int(lua.eval("#SVR.heatCells")), 7)
-        # часы нумеруются с 0: в ряду 24 клетки (0..23)
-        self.assertTrue(bool(lua.eval("SVR.heatCells[1][0] ~= nil")))
-        self.assertTrue(bool(lua.eval("SVR.heatCells[1][23] ~= nil")))
-        self.assertTrue(bool(lua.eval("SVR.heatCells[1][24] == nil")))
+        self.assertIsNone(svr.heatCells, "сетка теплокарты всё ещё строится")
+        self.assertIsNone(svr.heatTitle, "заголовок теплокарты на месте")
+        self.assertIsNone(svr.peak, "строка пика на месте")
+        panel = svr.classRows[1].parent0
+        y = float(panel.points[1][3])
+        self.assertGreater(y, -140, f"колонки не поднялись под фракции: y={y}")
 
     def test_class_rows_follow_the_column_width(self):
         """Классы живут в половине панели: ширина строки следует за окном."""
@@ -327,7 +324,6 @@ FILL_PRELUDE = r"""
 function L(key)
     if key == "SVR_LVL_STATS" then return "%s|%s|%s" end
     if key == "SVR_LOCAL" then return "rec=%s snap=%s" end
-    if key == "SVR_PEAK" then return "peak %s %s %s" end
     return "L:" .. tostring(key)
 end
 function PlayerRealm() return "?" end
@@ -376,7 +372,7 @@ NearbySpyData = {
                 return t
             end)(),
             zones = { { "Zone A", 50 }, { "Zone B", 30 }, { "Zone C", 20 } },
-            heat = { [1] = { [1] = 10 } },
+            maxLevelByClass = { MAGE = 30, HUNTER = 20 },
         },
     },
 }
@@ -432,11 +428,10 @@ NearbySpyData = {
         self.assertEqual(str(svr.lvlStats.text), "")
         self.assertEqual(str(svr.localLine.text), "")
 
-    def test_peak_and_first_class_row_match_the_snapshot(self):
+    def test_first_class_row_matches_the_snapshot(self):
         """Перенос проверок из снятого теста окна сервера (08.12.2026)."""
         lua, svr = self.build(self.PACK)
         self.assertEqual(str(svr.total.text), "100", "итог не из снимка")
-        self.assertIn("10", str(svr.peak.text), f"пик не найден: {svr.peak.text}")
         # классы сортируются по числу: MAGE 60 выше HUNTER 40
         self.assertEqual(str(svr.classRows[1].label.text), "Mage")
         self.assertIn("60", str(svr.classRows[1].value.text))

@@ -176,7 +176,6 @@ local function StackWindow(f, level)
     if f.SetFrameLevel then pcall(f.SetFrameLevel, f, level) end
 end
 function GetLocale() return "ruRU" end
-local function HeatOffsetHours() return 4 end -- system clock stub: UTC+4
 
 -- UIDropDownMenu stubs: init fn captured on the frame, menu items collected
 DD_INFOS = {}

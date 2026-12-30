@@ -10319,6 +10319,10 @@ local function TacticalRows()
         tactical.listCache = { key = cacheKey, list = list }
         tactical.cacheMiss = (tactical.cacheMiss or 0) + 1
     end
+    -- Поиск по ПОЛНОМУ списку сервера (29.12.2026): локальная база под
+    -- потолком REC_CAP, поэтому поиск по имени находил только своих встреченных.
+    -- Совпадения из NearbySpyCensus дописываются в конец (функция ниже).
+    list = NspCensusMerge(list, tactical.search)
     -- ── Пул строк вместо фрейма на запись (04.12.2026) ──────────────────────
     -- Раньше на КАЖДУЮ запись создавался свой фрейм, и именно поэтому список был
     -- ограничен 500 строками: тысяча записей = тысяча фреймов и мёртвое окно.
@@ -10519,11 +10523,29 @@ function NspCensus(game)
     return {
         total = total,
         levels = (type(g.levels) == "table") and g.levels or nil,
+        maxLevelByClass = (type(g.maxLevelByClass) == "table") and g.maxLevelByClass or nil,
         classes = (type(g.classes) == "table") and g.classes or nil,
         factions = (type(g.factions) == "table") and g.factions or nil,
         generated = tonumber(d.generated) or 0,
         source = tostring(d.source or "foragerstats.com"),
     }
+end
+
+-- NspCapClasses(c) — игроки максимального уровня по классам из снимка
+-- (поле maxLevelByClass датапака, 29.12.2026), отсортированные по числу:
+-- {file, count}. Пустой/отсутствующий разрез — пустой список, не ошибка.
+function NspCapClasses(c)
+    local out = {}
+    if type(c) ~= "table" or type(c.maxLevelByClass) ~= "table" then return out end
+    for file, n in pairs(c.maxLevelByClass) do
+        local count = tonumber(n) or 0
+        if count > 0 then out[#out + 1] = { file = tostring(file), count = count } end
+    end
+    table.sort(out, function(a, b)
+        if a.count == b.count then return a.file < b.file end
+        return a.count > b.count
+    end)
+    return out
 end
 
 -- NspCensusClasses(c) — отсортированный список классов из снимка в том же виде,
@@ -10605,6 +10627,37 @@ local function TacticalStats()
     tactical.statsCache = { key = cacheKey, st = st }
     tactical.statsMiss = (tactical.statsMiss or 0) + 1
     return st
+end
+
+-- NspCensusMerge(list, searchTxt) — дописать к списку окна совпадения из
+-- ПОЛНОГО списка сервера (аддон NearbySpyCensus, NSP_CENSUS: блоки строк,
+-- бинарный поиск). Возвращает НОВУЮ таблицу, если что-то добавилось: список
+-- из кэша (tactical.listCache) мутировать нельзя — иначе на следующем поиске
+-- в кэше останутся чужие строки. Без аддона данных — возвращает список как есть.
+-- ⚠️ Стоит ПОСЛЕ TacticalRows/TacticalStats: срез TacticalRows..TacticalStats
+-- проверяется тестом test_window_perf (строки — пул по слотам, циклов по
+-- #list внутри отрисовки быть не должно).
+function NspCensusMerge(list, searchTxt)
+    if type(searchTxt) ~= "string" or searchTxt == "" then return list end
+    if type(NSP_CENSUS) ~= "table" or type(NSP_CENSUS.Find) ~= "function" then return list end
+    local okF, extra = pcall(NSP_CENSUS.Find, searchTxt, 200)
+    if not okF or type(extra) ~= "table" or #extra == 0 then return list end
+    local seen = {}
+    for i = 1, #list do
+        local p = list[i]
+        if p and p.name then seen[NspFoldCase(p.name)] = true end
+    end
+    local merged = {}
+    for i = 1, #list do merged[i] = list[i] end
+    for i = 1, #extra do
+        local e = extra[i]
+        local k = NspFoldCase(e.name)
+        if not seen[k] then
+            seen[k] = true
+            merged[#merged + 1] = e
+        end
+    end
+    return merged
 end
 
 local function TacticalSources()
@@ -10792,7 +10845,7 @@ TacticalUpdate = function()
         -- Дата снимка прямо в подписи карточки: число от сайта — это данные на
         -- дату, а не живой счётчик, и игрок должен видеть, на какую.
         tactical.total.label:SetText(cen and cen.generated > 0
-            and (L("UI_DETECTED") .. " · " .. date("%d.%m", cen.generated))
+            and (L("UI_DETECTED") .. " - " .. date("%d.%m", cen.generated))
             or L("UI_DETECTED"))
         tactical.total.detail:SetText("+" .. NspShortNum(tabN.newAll) .. " " .. L("UI_NEW_SHORT"))
         tactical.fresh.value:SetText(NspShortNum(tabN.freshWin or tabN.fresh))
@@ -10812,33 +10865,85 @@ TacticalUpdate = function()
         tactical.factions.detail:SetText(nUnknown > 0 and ("? " .. NspShortNum(nUnknown)) or "")
 
         -- График уровней: массив снимка (60 значений, индекс = уровень).
-        local level, levelN, levelSum = st.level, st.levelN, st.levelSum
+        local level, levelN = st.level, st.levelN
         if cen and cen.levels then
-            level, levelN, levelSum = {}, 0, 0
+            level, levelN = {}, 0
             for i = 1, 60 do
                 local n = tonumber(cen.levels[i]) or 0
                 level[i] = n
                 levelN = levelN + n
-                levelSum = levelSum + n * i
+            end
+        end
+
+        -- Максимальный уровень (обычно 60) уходит с гистограммы в карточку
+        -- «на капе» справа — как на сайте (29.12.2026).
+        local capLevel, capCount = 0, 0
+        for levelNum = 1, 60 do
+            local count = level[levelNum] or 0
+            if count > 0 and levelNum > capLevel then
+                capLevel, capCount = levelNum, count
             end
         end
 
         local maxCount, peakLevel = 0, 0
-        for levelNum = 1, 60 do
-            local count = level[levelNum] or 0
-            if count > maxCount then maxCount, peakLevel = count, levelNum end
+        for levelNum = 1, 59 do
+            if levelNum ~= capLevel then
+                local count = level[levelNum] or 0
+                if count > maxCount then maxCount, peakLevel = count, levelNum end
+            end
         end
-        for levelNum = 1, 60 do
-            local bar, count = tactical.bars[levelNum], level[levelNum] or 0
-            bar:SetHeight(maxCount > 0 and math.max(1, math.floor(NSP_CONST.LEVEL_CHART_H * count / maxCount + 0.5)) or 1)
-            if levelNum == peakLevel then bar:SetColorTexture(0.98, 0.8, 0.35, 1)
-            else bar:SetColorTexture(0.12, 0.55 + levelNum / 400, 0.42 + levelNum / 500, 0.92) end
+        for levelNum = 1, 59 do
+            local bar = tactical.bars[levelNum]
+            local count = levelNum == capLevel and 0 or (level[levelNum] or 0)
+            if bar then
+                bar:SetHeight(maxCount > 0 and math.max(1, math.floor(NSP_CONST.LEVEL_CHART_H * count / maxCount + 0.5)) or 1)
+                if levelNum == peakLevel then bar:SetColorTexture(0.98, 0.8, 0.35, 1)
+                else bar:SetColorTexture(0.12, 0.55 + levelNum / 400, 0.42 + levelNum / 500, 0.92) end
+            end
         end
+        -- Подпись короткая (30.12.2026): график сжался под карточку капа, и
+        -- длинная строка «макс … ср. …» в панель не влезала — только итог.
         if maxCount > 0 then
-            tactical.chartLabel:SetText(L("CHART_LABEL"):format(
-                NspShortNum(levelN), NspShortNum(maxCount),
-                peakLevel, levelSum / math.max(1, levelN)))
+            tactical.chartLabel:SetText(L("CHART_LABEL"):format(NspShortNum(levelN)))
         else tactical.chartLabel:SetText(L("CHART_EMPTY")) end
+
+        -- Карточка «на капе»: число игроков максимального уровня, доля от
+        -- игроков с известным уровнем и столбики по классам (maxLevelByClass
+        -- из датапака). Доли классов — от capCount, как на сайте.
+        if tactical.cap then
+            local capLv = capLevel > 0 and capLevel or 60
+            local capPct = capCount > 0 and levelN > 0 and 100 * capCount / levelN or nil
+            tactical.capCount:SetText(capCount > 0 and NspShortNum(capCount) or "-")
+            tactical.capShare:SetText(capPct
+                and L("CHART_CAP_SHARE"):format(("%.1f"):format(capPct))
+                or L("CHART_EMPTY"))
+            tactical.capLabel:SetText(L("CHART_CAP_LABEL"):format(capLv))
+            if tactical.capTip then
+                tactical.capTip.capTipText = capPct
+                    and L("CHART_CAP_SHARE_D"):format(("%.1f"):format(capPct), NspShortNum(levelN))
+                    or nil
+            end
+            local capCls = NspCapClasses(cen)
+            local topCls = 0
+            for i = 1, #capCls do
+                if capCls[i].count > topCls then topCls = capCls[i].count end
+            end
+            for i = 1, #tactical.capCols do
+                local col, item = tactical.capCols[i], capCls[i]
+                if item and topCls > 0 and capCount > 0 then
+                    col:Show()
+                    col.bar:SetHeight(math.max(2, math.floor(50 * item.count / topCls + 0.5)))
+                    local r, g, b = ClassColorRGB(item.file)
+                    col.bar:SetColorTexture(r, g, b, 0.92)
+                    TacticalClassIcon(col.icon, item.file)
+                    col.capName = ClassDisplayName(item.file)
+                    col.capValue = ("%s (%s%%)"):format(NspShortNum(item.count),
+                        ("%.1f"):format(100 * item.count / capCount))
+                else
+                    col:Hide()
+                end
+            end
+        end
 
         local top = st.censusTop or st.top
         for i = 1, NSP_CONST.CLASS_BARS do
@@ -10990,19 +11095,27 @@ local function NspBuildPlayersContent(parent)
     -- Второй ряд выровнен по верхним карточкам (замечание владельца 08.12.2026):
     -- график занимает ширину ДВУХ карточек с зазором, панель классов — ровно
     -- ширину третьей и начинается там же, где карточка «Фракции».
-    local chartW = cardW * 2 + gap
+    local areaW = cardW * 2 + gap
     local classesX = x0 + 2 * (cardW + gap)
     local classesW = cardLastW
-    tactical.chartW, tactical.classesW, tactical.classesX = chartW, classesW, classesX
+    -- Карточка «на капе» справа от графика (29.12.2026, как на главной сайта):
+    -- 60-й уровень снят с гистограммы и вынесен в отдельный блок. На бывшей
+    -- площади графика (две карточки) пропорция 2:1 — уровни 1..59 | кап.
+    local capW = math.floor(areaW / 3)
+    local capX = x0 + areaW - capW
+    local chartW = areaW - capW - gap
+    tactical.chartW, tactical.capW, tactical.capX = chartW, capW, capX
+    tactical.classesW, tactical.classesX = classesW, classesX
     local chart = TacticalPanel(parent)
     chart:SetPoint("TOPLEFT", x0, chartTop); chart:SetSize(chartW, 100)
     tactical.chartLabel = NewText(chart, 9, 0.62, 0.55, 0.42)
     tactical.chartLabel:SetPoint("TOPLEFT", 9, -7)
     -- Шаг столбцов считается от ширины панели: при выравнивании по карточкам
-    -- она изменилась, и константа оставляла бы дырку справа.
-    local chartStep = (chartW - 22) / 60
+    -- она изменилась, и константа оставляла бы дырку справа. Столбцов 59:
+    -- 60-й уровень уехал в карточку «на капе» справа.
+    local chartStep = (chartW - 22) / 59
     tactical.chartStep = chartStep
-    for level = 1, 60 do
+    for level = 1, 59 do
         local bar = chart:CreateTexture(nil, "ARTWORK")
         bar:SetPoint("BOTTOMLEFT", 9 + (level - 1) * chartStep, 10)
         bar:SetWidth(math.max(2, chartStep - 1.5)); bar:SetHeight(1)
@@ -11014,6 +11127,66 @@ local function NspBuildPlayersContent(parent)
     local axis = chart:CreateTexture(nil, "ARTWORK")
     axis:SetPoint("BOTTOMLEFT", 8, 9)
     axis:SetSize(chartW - 20, 1); axis:SetColorTexture(0.3, 0.24, 0.12, 1)
+
+    -- Карточка «на капе» (справа от графика): сколько игроков на максимальном
+    -- уровне, какая это доля от игроков с известным уровнем и как они
+    -- разложены по классам — как карточка на главной сайта (29.12.2026).
+    local cap = TacticalPanel(parent)
+    cap:SetPoint("TOPLEFT", capX, chartTop); cap:SetSize(capW, 100)
+    tactical.cap = cap
+    tactical.capCount = NewText(cap, 18, 0.94, 0.73, 0.04)
+    tactical.capCount:SetPoint("TOPLEFT", 8, -4)
+    -- Верх карточки в три колонки (30.12.2026): число слева, доля по центру,
+    -- «ур. 60» справа. Разделители не нужны — блоки и так разнесены.
+    -- Полная формулировка доли — в подсказке наведения.
+    tactical.capShare = NewText(cap, 9, 0.72, 0.68, 0.58)
+    tactical.capShare:SetPoint("TOP", 0, -9)
+    tactical.capShare:SetWidth(capW - 16); tactical.capShare:SetJustifyH("CENTER")
+    pcall(tactical.capShare.SetWordWrap, tactical.capShare, false)
+    tactical.capLabel = NewText(cap, 9, 0.72, 0.68, 0.58)
+    tactical.capLabel:SetPoint("TOPRIGHT", -8, -9)
+    tactical.capLabel:SetWidth(math.max(40, capW / 3)); tactical.capLabel:SetJustifyH("RIGHT")
+    pcall(tactical.capLabel.SetWordWrap, tactical.capLabel, false)
+    local capTip = CreateFrame("Button", nil, cap)
+    capTip:SetPoint("TOPLEFT", 4, -2); capTip:SetSize(capW - 8, 26)
+    capTip:SetScript("OnEnter", function(self)
+        if not GameTooltip or not self.capTipText then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine(self.capTipText, 0.9, 0.86, 0.72)
+        GameTooltip:Show()
+    end)
+    capTip:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    tactical.capTip = capTip
+    -- 9 столбиков классов: сам столбец и иконка класса снизу. Проценты над
+    -- столбцами не пишем (30.12.2026) — они есть в подсказке при наведении,
+    -- а без строки процентов столбцы стали выше. Имена классов в такую ширину
+    -- не влезают, иконки классов клиент знает.
+    tactical.capCols = {}
+    local capGap = 2
+    local capColW = math.max(10, math.floor((capW - 16 - 8 * capGap) / 9))
+    for i = 1, 9 do
+        local col = CreateFrame("Button", nil, cap)
+        col:SetSize(capColW, 66)
+        col:SetPoint("BOTTOMLEFT", 8 + (i - 1) * (capColW + capGap), 3)
+        col.icon = col:CreateTexture(nil, "ARTWORK")
+        col.icon:SetSize(12, 12); col.icon:SetPoint("BOTTOM", 0, 0)
+        col.bar = col:CreateTexture(nil, "ARTWORK")
+        col.bar:SetPoint("BOTTOMLEFT", 0, 15); col.bar:SetWidth(capColW); col.bar:SetHeight(1)
+        col.bar:SetColorTexture(0.5, 0.5, 0.5, 0.9)
+        col:Hide()
+        col:SetScript("OnEnter", function(self)
+            local name, value = self.capName, self.capValue
+            if not name or not GameTooltip then return end
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine(name, 1, 1, 1)
+            if value then GameTooltip:AddLine(value, 0.82, 0.88, 0.88) end
+            GameTooltip:Show()
+        end)
+        col:SetScript("OnLeave", function()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
+        tactical.capCols[i] = col
+    end
 
     local classes = TacticalPanel(parent)
     classes:SetPoint("TOPLEFT", classesX, chartTop)
@@ -11203,21 +11376,6 @@ end
 -- sessions is picked up without a rebuild.
 local svr = {}
 
-local function HeatOffsetHours()
-    local okDb, db = pcall(GetDB)
-    if okDb and type(db) == "table"
-        and type(db.tzOffset) == "number" and db.tzOffset >= -12 and db.tzOffset <= 14 then
-        return db.tzOffset
-    end
-    local okOff, off = pcall(function()
-        local diff = os.difftime and os.difftime(os.time(os.date("*t")), os.time(os.date("!*t")))
-            or (os.time(os.date("*t")) - os.time(os.date("!*t")))
-        return math.floor(diff / 3600 + 0.5)
-    end)
-    if okOff and type(off) == "number" and math.abs(off) <= 14 then return off end
-    return 0
-end
-
 -- ── Содержимое «Сервера» от РЕАЛЬНОГО размера родителя ──────────────────────
 -- Раньше раскладка была жёсткой под окно 460x620 с панелями 428 px, поэтому в
 -- оболочке (страница ~884x817) данные занимали четверть ширины, а окно висело
@@ -11285,59 +11443,28 @@ function NspBuildServerContent(parent, W, H, top, heading)
         return panel
     end
 
-    -- ── Теплокарта 7×24 на всю ширину ───────────────────────────────────────
-    local stepX = math.max(12, math.floor((panelW - 44) / 24))
-    local cellW = math.max(8, stepX - 2)
-    local stepY = math.max(12, math.min(26, math.floor(stepX * 0.8)))
-    local cellH = math.max(8, stepY - 2)
-    local gridLeft = 32
-    local heatH = 24 + 7 * stepY + 22
-    local heatPanel = Panel(y, heatH)
-    local ht = NewText(heatPanel, 9, 0.62, 0.55, 0.42); ht:SetPoint("TOPLEFT", 8, -7)
-    ht:SetText(L("SVR_PRIME"))
-    svr.heatTitle = ht
-    svr.heatCells = {}
-    for d = 1, 7 do
-        local dl = NewText(heatPanel, 8, 0.55, 0.47, 0.32)
-        dl:SetPoint("TOPLEFT", 8, -27 - (d - 1) * stepY); dl:SetWidth(20)
-        dl:SetText(L("SVR_D" .. d))
-        svr.heatCells[d] = {}
-        for h = 0, 23 do
-            local cell = heatPanel:CreateTexture(nil, "ARTWORK")
-            cell:SetPoint("TOPLEFT", gridLeft + h * stepX, -24 - (d - 1) * stepY)
-            cell:SetSize(cellW, cellH)
-            cell:SetColorTexture(0.94, 0.73, 0.04, 0.04)
-            svr.heatCells[d][h] = cell
-        end
-    end
-    for h = 0, 23 do
-        local hl = NewText(heatPanel, 7, 0.4, 0.36, 0.26)
-        hl:SetPoint("TOPLEFT", gridLeft + h * stepX - 2, -(24 + 7 * stepY + 4))
-        hl:SetWidth(math.max(14, stepX + 2)); hl:SetJustifyH("CENTER")
-        hl:SetText(tostring(h))
-    end
-    svr.peak = NewText(heatPanel, 8, 0.55, 0.47, 0.32); svr.peak:SetPoint("BOTTOMLEFT", 8, 6)
-    y = y - heatH - 8
-
+    -- Теплокарты «Прайм-тайм» здесь больше нет (29.12.2026): её убрали и с
+    -- главной сайта — карта показывала расписание сборщика, а не онлайн.
+    -- Колонки классы|уровни начинаются сразу под фракциями.
     -- ── Две колонки: классы | уровни; ниже зоны и подвал с локальной базой ──
     local colGap = 8
     local colW = math.floor((panelW - colGap) / 2)
     local zoneRows = 10
-    local zoneH = 24 + zoneRows * 20 + 6
     local footerH = 16
-    -- Низ страницы: подвал прижат к кромке, панель зон стоит НАД подвалом,
-    -- колонки занимают остаток. Все три числа выводятся из высоты, иначе на
-    -- высокой странице панель зон уезжала за нижний край (08.12.2026).
+    -- Низ страницы: подвал прижат к кромке. Колонки берут удобную высоту
+    -- (строки классов до 34 px), а панель зон тянется от их низа до подвала —
+    -- иначе на высокой странице под панелью зон оставалась бы дыра.
     local bottom = -(H - pad)
     local footerY = bottom + footerH
-    local zonesTop = footerY + 6 + zoneH
-    local colH = math.max(110, y - zonesTop - 8)
+    local colH = math.max(110, math.min(y - footerY - 6 - 230 - 8, 26 + 9 * 35))
+    local zonesTop = y - colH - 8
+    local zoneH = math.max(118, zonesTop - footerY - 6)
 
     -- Классы: все 9 с полосами и долями (было топ-3 без процентов)
     local classPanel = Panel(y, colH, colW)
     local ct = NewText(classPanel, 9, 0.62, 0.55, 0.42); ct:SetPoint("TOPLEFT", 8, -7)
     ct:SetText(L("SVR_CLASSES"))
-    local classRowH = math.max(14, math.min(24, math.floor((colH - 26) / 9) - 1))
+    local classRowH = math.max(14, math.min(34, math.floor((colH - 26) / 9) - 1))
     local classRowW = colW - 16
     -- 96, а не 74: подпись класса по-русски («Чернокнижник») занимает ~76 px,
     -- при 74 она упиралась в полосу
@@ -11394,15 +11521,19 @@ function NspBuildServerContent(parent, W, H, top, heading)
     local lvlBarW = math.max(40, lvlRowW - lvlBarLeft - lvlValueW - 6)
     svr.lvlRows = {}
     local lvlTop = -46
+    -- Шаг строк уровней делит высоту панели (6 декад): без теплокарты
+    -- панели стало выше, и жёсткие 20 px оставляли бы пустое дно.
+    local lvlStep = math.max(20, math.min(40, math.floor((colH - 52) / 6)))
+    local lvlBarH = math.max(9, math.min(16, lvlStep - 14))
     for i = 1, 6 do
         local row = CreateFrame("Frame", nil, lvlPanel)
-        row:SetSize(lvlRowW, 18)
-        row:SetPoint("TOPLEFT", 8, lvlTop - (i - 1) * 20)
+        row:SetSize(lvlRowW, lvlStep - 2)
+        row:SetPoint("TOPLEFT", 8, lvlTop - (i - 1) * lvlStep)
         row.label = NewText(row, 9, 0.8, 0.76, 0.66); row.label:SetPoint("LEFT")
         row.label:SetWidth(lvlBarLeft - 6); row.label:SetJustifyH("LEFT")
         local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
         if okBar and bar and bar.SetMinMaxValues then
-            bar:SetPoint("LEFT", lvlBarLeft, 0); bar:SetSize(lvlBarW, 9)
+            bar:SetPoint("LEFT", lvlBarLeft, 0); bar:SetSize(lvlBarW, lvlBarH)
             bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
             bar:SetMinMaxValues(0, 1); bar:SetValue(0)
             bar:SetStatusBarColor(0.78, 0.62, 0.24, 0.95)
@@ -11434,15 +11565,17 @@ function NspBuildServerContent(parent, W, H, top, heading)
     local zoneValueW = 78
     local zoneBarW = math.max(60, zoneRowW - zoneBarLeft - zoneValueW - 6)
     svr.zoneRows = {}
+    local zoneStep = math.max(20, math.min(30, math.floor((zoneH - 34) / zoneRows)))
+    local zoneBarH = math.max(7, math.min(16, zoneStep - 12))
     for i = 1, zoneRows do
         local row = CreateFrame("Frame", nil, zonePanel)
-        row:SetSize(zoneRowW, 18)
-        row:SetPoint("TOPLEFT", 8, -24 - (i - 1) * 20)
+        row:SetSize(zoneRowW, zoneStep - 2)
+        row:SetPoint("TOPLEFT", 8, -24 - (i - 1) * zoneStep)
         row.label = NewText(row, 9, 0.85, 0.82, 0.75); row.label:SetPoint("LEFT")
         row.label:SetWidth(zoneBarLeft - 8); row.label:SetJustifyH("LEFT")
         local okBar, bar = pcall(CreateFrame, "StatusBar", nil, row)
         if okBar and bar and bar.SetMinMaxValues then
-            bar:SetPoint("LEFT", zoneBarLeft, 0); bar:SetSize(zoneBarW, 9)
+            bar:SetPoint("LEFT", zoneBarLeft, 0); bar:SetSize(zoneBarW, zoneBarH)
             bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8x8")
             bar:SetMinMaxValues(0, 1); bar:SetValue(0)
             bar:SetStatusBarColor(0.42, 0.62, 0.42, 0.95)
@@ -11504,18 +11637,11 @@ local function FillServerWindow()
     end
     local titleText = svr.title
     if titleText and titleText.SetText then
-        titleText:SetText(L("SVR_TITLE") .. " — " .. (scope or L("SVR_SCOPE_ALL")))
-    end
-    if svr.heatTitle then
-        svr.heatTitle:SetText(L("SVR_PRIME") .. " — " .. (scope or L("SVR_SCOPE_ALL")))
+        titleText:SetText(L("SVR_TITLE") .. " - " .. (scope or L("SVR_SCOPE_ALL")))
     end
     if not g then
         svr.nodata:SetText(L("SVR_NODATA")); svr.nodata:Show()
-        -- drop the previous scope too: a stale "— <realm>" over an empty grid
-        -- would claim data the module does not have
-        if svr.heatTitle then svr.heatTitle:SetText(L("SVR_PRIME")) end
         svr.date:SetText(""); svr.stale:SetText(""); svr.total:SetText(""); svr.factions:SetText("")
-        svr.peak:SetText("")
         if svr.lvlStats then svr.lvlStats:SetText("") end
         if svr.localLine then svr.localLine:SetText("") end
         for i = 1, #(svr.lvlRows or {}) do
@@ -11534,7 +11660,6 @@ local function FillServerWindow()
         end
         if svr.facH then svr.facH:SetWidth(1) end
         if svr.facA then svr.facA:SetWidth(1) end
-        for d = 1, 7 do for h = 0, 23 do svr.heatCells[d][h]:SetColorTexture(0.94, 0.73, 0.04, 0.04) end end
         for i = 1, 9 do
             local row = svr.classRows[i]
             row.label:SetText(""); row.value:SetText("")
@@ -11574,48 +11699,6 @@ local function FillServerWindow()
         if hW < 1 then hW = 1 end
         svr.facH:SetWidth(hW)
         svr.facA:SetWidth(math.max(1, barW - hW))
-    end
-
-    -- datapack heat is UTC; rotate into the display timezone (settings
-    -- override, else system clock) so the map matches the site
-    local offset = HeatOffsetHours()
-    local heat = g.heat
-    local flat = nil
-    if type(heat) == "table" then
-        flat = {}
-        for d = 1, 7 do
-            local row = heat[d]
-            for h = 0, 23 do
-                flat[(d - 1) * 24 + h] = (type(row) == "table" and tonumber(row[h + 1])) or 0
-            end
-        end
-    end
-    local max, peakD, peakH = 0, nil, nil
-    if flat then
-        for i = 0, 167 do
-            if (flat[i] or 0) > max then max = flat[i] end
-        end
-    end
-    for d = 1, 7 do
-        for h = 0, 23 do
-            local v = 0
-            if flat then
-                v = flat[((d - 1) * 24 + h - offset) % 168] or 0
-            end
-            -- visibility floor: the snapshot is sparse and the log scale against
-            -- the upload-hour spike made ordinary cells nearly invisible at 13px
-            local a = 0.04
-            if max > 0 and v > 0 then
-                a = 0.2 + (math.log(1 + 9 * v / max) / math.log(10)) * 0.75
-                if v == max then peakD, peakH = d, h end
-            end
-            svr.heatCells[d][h]:SetColorTexture(0.94, 0.73, 0.04, math.min(a, 1))
-        end
-    end
-    if peakD then
-        svr.peak:SetText(L("SVR_PEAK"):format(L("SVR_D" .. peakD), peakH, max))
-    else
-        svr.peak:SetText("")
     end
 
     local cls = {}
@@ -13014,13 +13097,6 @@ local function LangEntries()
     end
     return t
 end
-local function TzEntries()
-    local t = { { value = "AUTO", text = L("SET_AUTO"):format(("UTC%+d"):format(HeatOffsetHours())) } }
-    for h = -12, 14 do
-        t[#t + 1] = { value = h, text = ("UTC%+d"):format(h) }
-    end
-    return t
-end
 
 -- ── Строки настроек: ОДНА таблица, ДВА места показа ─────────────────────────
 -- Опции показываются в собственном окне аддона (/nspy settings, плитка hub) и
@@ -13086,15 +13162,6 @@ function NspSetRows()
               P(L("SET_RELOAD"))
           end },
 
-        { kind = "select", key = "tz", ddName = "NearbySpyTzDD", width = 190,
-          label = "SET_TZ", desc = "SET_TZ_D", entries = TzEntries,
-          getter = function()
-              local off = GetDB().tzOffset
-              return (type(off) == "number") and off or "AUTO"
-          end,
-          setter = function(v)
-              GetDB().tzOffset = (v ~= "AUTO") and v or nil
-          end },
     }
 end
 
