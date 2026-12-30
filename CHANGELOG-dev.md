@@ -1,5 +1,13 @@
 # NearbySpy: internal version history
 
+## В работе (после выпущенной 1.7.10)
+
+    - 30.12.2026: иконки для аддонов-компаньонов — DataIcon.tga (столбики,
+      NearbySpy_Data) и CensusIcon.tga (лупа, NearbySpyCensus) в стиле
+      NearbySpyIcon.tga, `## IconTexture` в их TOC; иконка данных добавлена в
+      RUNTIME pack_addon.py и в refresh_datapack.sh (деплой и zip данных),
+      иконка ценза — в TOC-шаблон и --deploy gen_players_datapack.py.
+
 ## 1.7.10 (2026-12-30, после выпущенной 1.7.9)
 
     Дельта к 1.7.9 — служебное hello и троттл отправки, пробы аукциона и
