@@ -11364,35 +11364,27 @@ function NspSvrGameSnapshot()
     return data.games[game] or data.games.forever
 end
 
--- Выбранный срез: «all» / «pve» / «pvp» / имя мира. Ничего не выбрано —
--- срез текущего мира, если он есть в снимке, иначе общий агрегат игры.
+-- Выбранный срез: «all» / «pve» / «pvp». Ничего не выбрано — все миры.
+-- Поштучный выбор мира убран 30.12.2026 по просьбе владельца: для выбора
+-- достаточно режимов (Hardcore добавим, когда режим появится в realm_modes).
 function NspSvrEffectiveChoice()
     if svr.choice then return svr.choice end
-    local g = NspSvrGameSnapshot()
-    local realm = type(PlayerRealm) == "function" and PlayerRealm() or nil
-    if type(g) == "table" and type(g.realms) == "table" and realm and realm ~= "?"
-        and type(g.realms[realm]) == "table" then
-        return realm
-    end
     return "all"
 end
 
 function NspSvrScopeEntries()
     local entries = { { value = "all", text = L("SVR_SCOPE_ALL") } }
     local g = NspSvrGameSnapshot()
-    local pve, pvp = {}, {}
+    local hasPve, hasPvp = false, false
     if type(g) == "table" and type(g.realms) == "table" then
         for name in pairs(g.realms) do
             local m = NspSvrRealmMode(name)
-            if m == "pve" then pve[#pve + 1] = name
-            elseif m == "pvp" then pvp[#pvp + 1] = name end
+            if m == "pve" then hasPve = true
+            elseif m == "pvp" then hasPvp = true end
         end
-        table.sort(pve); table.sort(pvp)
     end
-    if #pve > 0 then entries[#entries + 1] = { value = "pve", text = L("SVR_SCOPE_PVE") } end
-    if #pvp > 0 then entries[#entries + 1] = { value = "pvp", text = L("SVR_SCOPE_PVP") } end
-    for i = 1, #pve do entries[#entries + 1] = { value = pve[i], text = pve[i] } end
-    for i = 1, #pvp do entries[#entries + 1] = { value = pvp[i], text = pvp[i] } end
+    if hasPve then entries[#entries + 1] = { value = "pve", text = L("SVR_SCOPE_PVE") } end
+    if hasPvp then entries[#entries + 1] = { value = "pvp", text = L("SVR_SCOPE_PVP") } end
     return entries
 end
 
@@ -11797,10 +11789,7 @@ local function FillServerWindow()
     local scope, realmNote = nil, nil
     if gameG then
         local choice = NspSvrEffectiveChoice()
-        if choice == "all" then
-            g = gameG
-            scope = L("SVR_SCOPE_ALL")
-        elseif choice == "pve" or choice == "pvp" then
+        if choice == "pve" or choice == "pvp" then
             g = NspSvrAggregate(gameG, choice)
             scope = L(choice == "pve" and "SVR_SCOPE_PVE" or "SVR_SCOPE_PVP")
             if not g then
@@ -11808,15 +11797,9 @@ local function FillServerWindow()
                 scope = L("SVR_SCOPE_ALL")
                 realmNote = L("SVR_NO_REALM"):format(choice)
             end
-        elseif type(gameG.realms) == "table" and type(gameG.realms[choice]) == "table" then
-            g = gameG.realms[choice]
-            scope = choice
         else
-            -- выбранный мир пропал из снимка (данные обновились) или это
-            -- снимок формата 1 без разрезов вовсе
             g = gameG
             scope = L("SVR_SCOPE_ALL")
-            if choice ~= "all" then realmNote = L("SVR_NO_REALM"):format(tostring(choice)) end
         end
     end
     if svr.scopeDD and svr.scopeDD.Refresh then pcall(svr.scopeDD.Refresh) end

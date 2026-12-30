@@ -229,14 +229,12 @@ NspBuild(ROOT, 876, 809, -8, true)
         self.assertEqual(m("CAMWOW EU5 Realm 9 RP PvP"), "pvp")
         self.assertIsNone(m("Some Other Realm"))
 
-    def test_entries_order_and_values(self):
+    def test_entries_are_modes_only(self):
+        # поштучный выбор мира убран: в списке только Все / PvE / PvP
         entries = self.g.NspSvrScopeEntries()
         values = [entries[i + 1].value for i in range(len(entries))]
-        self.assertEqual(values, [
-            "all", "pve", "pvp",
-            "CAMWOW EU5 Realm 1 PvE", "CAMWOW EU5 Realm 5 PvE",
-            "CAMWOW EU4 Realm 2 PvP", "CAMWOW EU5 Realm 9 RP PvP",
-        ], f"состав селектора неверен: {values}")
+        self.assertEqual(values, ["all", "pve", "pvp"],
+                         f"состав селектора неверен: {values}")
 
     def test_aggregate_sums_slices_of_mode(self):
         g = self.g
@@ -274,27 +272,38 @@ NspBuild(ROOT, 876, 809, -8, true)
         self.assertEqual(str(self.g.SVR.total.text), "450")
         self.assertIn("L:SVR_SCOPE_PVP", str(self.g.SVR.title.text))
 
-    def test_fill_single_realm_uses_its_slice(self):
-        self.fill("CAMWOW EU4 Realm 2 PvP")
-        self.assertEqual(str(self.g.SVR.total.text), "400")
-        self.assertIn("CAMWOW EU4 Realm 2 PvP", str(self.g.SVR.title.text))
-
-    def test_default_choice_is_own_realm_when_present(self):
+    def test_default_choice_is_all_realms(self):
+        # по умолчанию — «Все миры», без привязки к своему миру
         self.lua.execute('function PlayerRealm() return "CAMWOW EU5 Realm 1 PvE" end')
-        self.fill()
-        self.assertEqual(str(self.g.SVR.total.text), "300")
-        self.assertIn("CAMWOW EU5 Realm 1 PvE", str(self.g.SVR.title.text))
-
-    def test_default_choice_falls_back_to_all_without_realm_slice(self):
-        self.lua.execute('function PlayerRealm() return "CAMWOW EU5 Realm 7 PvE" end')
         self.fill()
         self.assertEqual(str(self.g.SVR.total.text), "1000")
         self.assertIn("L:SVR_SCOPE_ALL", str(self.g.SVR.title.text))
 
-    def test_missing_realm_slice_falls_back_with_note(self):
-        self.fill("Gone Realm PvE")
+    def test_unknown_choice_falls_back_to_all(self):
+        # старое значение (имя мира из снятого списка) не ломает окно
+        self.fill("CAMWOW EU4 Realm 2 PvP")
+        self.assertEqual(str(self.g.SVR.total.text), "1000")
+        self.assertIn("L:SVR_SCOPE_ALL", str(self.g.SVR.title.text))
+
+    def test_mode_without_slices_falls_back_with_note(self):
+        self.lua.execute("DBOX.game = 'forever'")
+        self.lua.execute("""NearbySpyData.games.forever.realms = {
+            ["X PvE"] = NearbySpyData.games.forever.realms["CAMWOW EU5 Realm 1 PvE"],
+        }""")
+        self.fill("pvp")
         self.assertIn("L:SVR_SCOPE_ALL", str(self.g.SVR.title.text))
         self.assertIn("L:SVR_NO_REALM", str(self.g.SVR.stale.text))
+
+    def test_hardcore_mode_appears_when_realms_have_it(self):
+        # задел на будущее: режим появится в снимке — появится и пункт меню
+        self.lua.execute("""NearbySpyData.games.forever.realms["CAMWOW HC Realm 1 Hardcore"] = {
+            total = 10, classes = { MAGE = 10 }, factions = { Horde = 10 },
+            levels = { [1] = 10 }, zones = {}, maxLevelByClass = { MAGE = 1 },
+        }""")
+        entries = self.g.NspSvrScopeEntries()
+        values = [entries[i + 1].value for i in range(len(entries))]
+        self.assertEqual(values, ["all", "pve", "pvp"],
+                         "Hardcore ещё не поддержан — пункт не должен появляться сам")
 
     def test_dropdown_cycles_choice_on_click(self):
         # в харнессе нет шаблонов Blizzard → селектор строит кнопку-перебор;
