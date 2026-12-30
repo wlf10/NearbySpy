@@ -28,8 +28,6 @@ DESC_TEXT_JSON = """{
     ["SET_MINIMAP_D"] = "Das NearbySpy-Symbol auf der Minimap ein- oder ausblenden",
     ["SET_LANG"] = "Language",
     ["SET_LANG_D"] = "Langue de l'interface de l'addon. Les autres fenêtres se mettent à jour après /reload.",
-    ["SET_TZ"] = "Часовой пояс теплокарты",
-    ["SET_TZ_D"] = "La carte des heures de pointe (fenêtre serveur) s'affiche dans ce fuseau ; Auto = horloge système.",
     ["HUB_SETTINGS"] = "Einstellungen",
 }"""
 

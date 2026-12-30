@@ -81,7 +81,8 @@ class PeerPlaceTests(unittest.TestCase):
                    coordsFromUnit=True)
         self.lua.execute("time = function() return 1100 end")
         self.lua.globals()["TestDrain"]()
-        sent = [str(p) for p in self.lua.globals()["QUEUED"].values()]
+        sent = [str(p) for p in self.lua.globals()["QUEUED"].values()
+                if not str(p).startswith("H;")]  # служебное hello — не встреча
         self.assertEqual(1, len(sent))
         parts = sent[0].split(";")
         # N7 = 13 полей: name;cls;lvl;race;fac;zoneId;x;y;time;хвост
@@ -151,7 +152,8 @@ class PeerPlaceTests(unittest.TestCase):
         self.queue(**fields)
         self.lua.execute("time = function() return 1100 end")
         self.lua.globals()["TestDrain"]()
-        sent = [str(p) for p in self.lua.globals()["QUEUED"].values()]
+        sent = [str(p) for p in self.lua.globals()["QUEUED"].values()
+                if not str(p).startswith("H;")]  # служебное hello — не встреча
         return sent[0].split(";")
 
     def test_packet_never_exceeds_the_chat_byte_limit(self):

@@ -19,4 +19,5 @@ NearbySpy_Inspect.lua
 NearbySpy_Items.lua
 NearbySpy_AH.lua
 NearbySpy_Card.lua
+NearbySpy_Census.lua
 NearbySpy.lua

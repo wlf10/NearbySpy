@@ -103,16 +103,15 @@ class RenderedNumbersTests(unittest.TestCase):
                       "подпись графика печатает счётчики сырыми")
 
     def test_locales_match_the_placeholders(self):
-        """Шесть локалей: два счётчика стали %s, остальные подстановки целы."""
+        """Шесть локалей: в компактной подписи («Уровни 1-59: 378k») один %s."""
         loc = LOCALE.read_text(encoding="utf-8")
         lines = [l for l in loc.splitlines() if "CHART_LABEL" in l]
         self.assertEqual(6, len(lines))
         for line in lines:
             with self.subTest(line=line.strip()[:40]):
-                # уровень и среднее остаются числовыми, счётчики — строковые
-                self.assertEqual(2, line.count("%s"), line.strip())
-                self.assertEqual(1, line.count("%d"), line.strip())
-                self.assertEqual(1, line.count("%.1f"), line.strip())
+                self.assertEqual(1, line.count("%s"), line.strip())
+                self.assertNotIn("%d", line, line.strip())
+                self.assertNotIn("%.1f", line, line.strip())
 
 
 if __name__ == "__main__":
