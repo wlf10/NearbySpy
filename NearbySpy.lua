@@ -11611,14 +11611,16 @@ function NspBuildServerContent(parent, W, H, top, heading)
     -- Теплокарты «Прайм-тайм» здесь больше нет (29.12.2026): её убрали и с
     -- главной сайта — карта показывала расписание сборщика, а не онлайн.
     -- Колонки классы|уровни начинаются сразу под фракциями.
-    -- ── Две колонки: классы | уровни; ниже зоны и подвал с локальной базой ──
+    -- ── Две колонки: классы | уровни; ниже зоны до кромки страницы ──────────
+    -- Строка «моя база: N записей - M снимков» убрана 30.12.2026 по просьбе
+    -- владельца; footerH = 4 даёт только зазор до кромки.
     local colGap = 8
     local colW = math.floor((panelW - colGap) / 2)
     local zoneRows = 10
-    local footerH = 16
-    -- Низ страницы: подвал прижат к кромке. Колонки берут удобную высоту
-    -- (строки классов до 34 px), а панель зон тянется от их низа до подвала —
-    -- иначе на высокой странице под панелью зон оставалась бы дыра.
+    local footerH = 4
+    -- Колонки берут удобную высоту (строки классов до 34 px), а панель зон
+    -- тянется от их низа до кромки — иначе на высокой странице под панелью
+    -- зон оставалась бы дыра.
     local bottom = -(H - pad)
     local footerY = bottom + footerH
     local colH = math.max(110, math.min(y - footerY - 6 - 230 - 8, 26 + 9 * 35))
@@ -11763,11 +11765,6 @@ function NspBuildServerContent(parent, W, H, top, heading)
         svr.zoneRows[i] = row
     end
 
-    -- Подвал: локальная база (свои данные, не сайт)
-    svr.localLine = NewText(parent, 8, 0.55, 0.5, 0.4)
-    svr.localLine:SetPoint("BOTTOMLEFT", pad, -footerY)
-    svr.localLine:SetWidth(panelW); svr.localLine:SetJustifyH("LEFT")
-
     svr.nodata = NewText(parent, 11, 0.9, 0.85, 0.7)
     svr.nodata:SetPoint("CENTER"); svr.nodata:SetWidth(math.max(240, W - 80))
     svr.nodata:SetJustifyH("CENTER")
@@ -11811,7 +11808,6 @@ local function FillServerWindow()
         svr.nodata:SetText(L("SVR_NODATA")); svr.nodata:Show()
         svr.date:SetText(""); svr.stale:SetText(""); svr.total:SetText(""); svr.factions:SetText("")
         if svr.lvlStats then svr.lvlStats:SetText("") end
-        if svr.localLine then svr.localLine:SetText("") end
         for i = 1, #(svr.lvlRows or {}) do
             local row = svr.lvlRows[i]
             if row then
@@ -11965,13 +11961,6 @@ local function FillServerWindow()
             if row.bar then row.bar:SetValue(0) elseif row.fill then row.fill:SetWidth(1) end
             row:Hide()
         end
-    end
-
-    -- ── Подвал: локальная база (свои данные, не снимок сайта) ───────────────
-    if svr.localLine then
-        local records = tonumber(db.nPlayers) or 0
-        local snaps = type(db.gearRing) == "table" and #db.gearRing or 0
-        svr.localLine:SetText(L("SVR_LOCAL"):format(fmt(records), fmt(snaps)))
     end
 end
 

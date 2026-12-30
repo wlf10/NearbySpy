@@ -14,6 +14,9 @@
       NspSvrScopeEntries, NspSvrAggregate, NspSvrEffectiveChoice, NspScopeSelect
       (modern DropdownButton → UIDropDownMenu → кнопка-перебор); локали
       SVR_SCOPE_PVE/PVP в 6 языках; тест tests/test_server_scope.py.
+    - 30.12.2026: из «Статистики» убрана строка «моя база: N записей -
+      M снимков экипировки» (ключ SVR_LOCAL удалён из 6 локалей, подвал 16→4 px,
+      панель зон тянется до кромки) — просьба владельца.
 
 ## 1.7.10 (2026-12-30, после выпущенной 1.7.9)
 

@@ -289,7 +289,6 @@ NspBuildServerContent(ROOT, {W}, {H}, -8, true)
         self.assertIsNotNone(svr.lvlStats, "нет строки статистики уровней")
         self.assertEqual(len(svr.lvlRows), 6, "декад должно быть шесть")
         self.assertEqual(len(svr.zoneRows), 10, "зон должно быть десять строк")
-        self.assertIsNotNone(svr.localLine, "нет строки локальной базы")
 
     def _no_overlap(self, rows, row_w):
         """Число прижато к правому краю строки, полоса кончается перед ним."""
@@ -323,7 +322,6 @@ FILL_PRELUDE = r"""
 -- тексты с ПЛЕЙСХОЛДЕРАМИ: проверяем не «какая строка подставилась», а числа
 function L(key)
     if key == "SVR_LVL_STATS" then return "%s|%s|%s" end
-    if key == "SVR_LOCAL" then return "rec=%s snap=%s" end
     return "L:" .. tostring(key)
 end
 function PlayerRealm() return "?" end
@@ -417,16 +415,11 @@ NearbySpyData = {
         self.assertFalse(bool(lua.eval("SVR.zoneRows[4]:IsShown()")),
                          "пустая строка зон осталась видимой")
 
-    def test_local_base_line_counts_records_and_snapshots(self):
-        lua, svr = self.build(self.PACK)
-        self.assertEqual(str(svr.localLine.text), "rec=1234 snap=3",
-                         f"локальная база посчитана неверно: {svr.localLine.text}")
-
     def test_no_datapack_reports_and_does_not_crash(self):
         lua, svr = self.build("NearbySpyData = nil")
         self.assertTrue(bool(lua.eval("SVR.nodata:IsShown()")), "нет сообщения об отсутствии данных")
         self.assertEqual(str(svr.lvlStats.text), "")
-        self.assertEqual(str(svr.localLine.text), "")
+        self.assertIsNone(lua.eval("SVR.localLine"), "строка моей базы осталась")
 
     def test_first_class_row_matches_the_snapshot(self):
         """Перенос проверок из снятого теста окна сервера (08.12.2026)."""
