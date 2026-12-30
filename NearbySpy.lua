@@ -10319,10 +10319,6 @@ local function TacticalRows()
         tactical.listCache = { key = cacheKey, list = list }
         tactical.cacheMiss = (tactical.cacheMiss or 0) + 1
     end
-    -- Поиск по ПОЛНОМУ списку сервера (29.12.2026): локальная база под
-    -- потолком REC_CAP, поэтому поиск по имени находил только своих встреченных.
-    -- Совпадения из NearbySpyCensus дописываются в конец (функция ниже).
-    list = NspCensusMerge(list, tactical.search)
     -- ── Пул строк вместо фрейма на запись (04.12.2026) ──────────────────────
     -- Раньше на КАЖДУЮ запись создавался свой фрейм, и именно поэтому список был
     -- ограничен 500 строками: тысяча записей = тысяча фреймов и мёртвое окно.
@@ -10627,37 +10623,6 @@ local function TacticalStats()
     tactical.statsCache = { key = cacheKey, st = st }
     tactical.statsMiss = (tactical.statsMiss or 0) + 1
     return st
-end
-
--- NspCensusMerge(list, searchTxt) — дописать к списку окна совпадения из
--- ПОЛНОГО списка сервера (аддон NearbySpyCensus, NSP_CENSUS: блоки строк,
--- бинарный поиск). Возвращает НОВУЮ таблицу, если что-то добавилось: список
--- из кэша (tactical.listCache) мутировать нельзя — иначе на следующем поиске
--- в кэше останутся чужие строки. Без аддона данных — возвращает список как есть.
--- ⚠️ Стоит ПОСЛЕ TacticalRows/TacticalStats: срез TacticalRows..TacticalStats
--- проверяется тестом test_window_perf (строки — пул по слотам, циклов по
--- #list внутри отрисовки быть не должно).
-function NspCensusMerge(list, searchTxt)
-    if type(searchTxt) ~= "string" or searchTxt == "" then return list end
-    if type(NSP_CENSUS) ~= "table" or type(NSP_CENSUS.Find) ~= "function" then return list end
-    local okF, extra = pcall(NSP_CENSUS.Find, searchTxt, 200)
-    if not okF or type(extra) ~= "table" or #extra == 0 then return list end
-    local seen = {}
-    for i = 1, #list do
-        local p = list[i]
-        if p and p.name then seen[NspFoldCase(p.name)] = true end
-    end
-    local merged = {}
-    for i = 1, #list do merged[i] = list[i] end
-    for i = 1, #extra do
-        local e = extra[i]
-        local k = NspFoldCase(e.name)
-        if not seen[k] then
-            seen[k] = true
-            merged[#merged + 1] = e
-        end
-    end
-    return merged
 end
 
 local function TacticalSources()

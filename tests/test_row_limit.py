@@ -99,18 +99,12 @@ class RowLimitTests(unittest.TestCase):
         # без них чанк падает «attempt to call global 'NspSetText'».
         set_start = source.index("function NspSetText(")
         set_end = source.index("local function TacticalRows()", set_start)
-        # TacticalRows зовёт NspCensusMerge (полный список сервера), а она
-        # объявлена НИЖЕ среза — без неё чанк падает «attempt to call global
-        # 'NspCensusMerge' (a nil value)». Берём настоящую, из файла.
-        mg_start = source.index("function NspCensusMerge(")
-        mg_end = source.index("local function TacticalSources()", mg_start)
         self.lua = LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute(
             CONST_PRELUDE + "\n" + STUBS
             + source[top_start:top_end]
             + source[set_start:set_end]
-            + source[start:end]
-            + source[mg_start:mg_end] + "\nTestRows = TacticalRows\n"
+            + source[start:end] + "\nTestRows = TacticalRows\n"
         )
         self.g = self.lua.globals()
 
