@@ -1,18 +1,16 @@
-## NearbySpy 1.7.9
-
-### Fixed
-
-- Data exchange no longer stops when the server refuses an exchange channel
-  name: the addon switches to another channel by itself and comes back to the
-  refused one later.
-- The exchange channels are hidden everywhere now: no channel messages or join
-  notices in chat windows, and no entries in the chat channel lists.
+## NearbySpy 1.7.10
 
 ### Changed
 
-- Exchange channels are re-created for each session, so a stuck name can no
-  longer block sharing; players on older versions stay visible through the
-  common channel.
-- Each player now sends data into one of the three exchange channels picked by
-  character, while listening to all three, so the traffic is spread across the
-  channels.
+- The Server page is now called **Statistics**. The prime-time heat map is gone;
+  the level chart covers levels 1-59, and level-60 players are shown in a
+  separate card beside it with a class breakdown. Hovering a class column shows
+  its count and share.
+- Exchange channels show up in the chat channel lists again after
+  `/nspy peer chat on` (they stay hidden otherwise).
+
+### Fixed
+
+- Data exchange no longer stalls for minutes when the server starts throttling
+  the exchange channel: the addon pauses and resumes as soon as the server
+  allows messages again, so records keep flowing instead of piling up.
