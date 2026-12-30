@@ -4,7 +4,7 @@
 
     - 30.12.2026: иконки для аддонов-компаньонов — DataIcon.tga (столбики,
       NearbySpy_Data) и CensusIcon.tga (лупа, NearbySpyCensus) в стиле
-      NearbySpyIcon.tga, `## IconTexture` в их TOC; иконка данных добавлена в
+      золотой палитре NearbySpyIcon.tga, `## IconTexture` в их TOC; иконка данных добавлена в
       RUNTIME pack_addon.py и в refresh_datapack.sh (деплой и zip данных),
       иконка ценза — в TOC-шаблон и --deploy gen_players_datapack.py.
     - 30.12.2026: в шапке «Статистики» селектор среза: все миры, PvE-миры,
