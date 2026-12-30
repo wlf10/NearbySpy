@@ -7,6 +7,12 @@
       NearbySpyIcon.tga, `## IconTexture` в их TOC; иконка данных добавлена в
       RUNTIME pack_addon.py и в refresh_datapack.sh (деплой и zip данных),
       иконка ценза — в TOC-шаблон и --deploy gen_players_datapack.py.
+    - 30.12.2026: в шапке «Статистики» селектор среза: все миры, PvE-миры,
+      PvP-миры (сумма срезов миров режима по суффиксу имени мира) и каждый мир
+      снимка; срез своего мира — выбор по умолчанию. NspSvrRealmMode,
+      NspSvrScopeEntries, NspSvrAggregate, NspSvrEffectiveChoice, NspScopeSelect
+      (modern DropdownButton → UIDropDownMenu → кнопка-перебор); локали
+      SVR_SCOPE_PVE/PVP в 6 языках; тест tests/test_server_scope.py.
 
 ## 1.7.10 (2026-12-30, после выпущенной 1.7.9)
 

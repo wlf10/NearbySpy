@@ -11341,6 +11341,200 @@ end
 -- sessions is picked up without a rebuild.
 local svr = {}
 
+-- ── Выбор среза «Статистики» (30.12.2026) ───────────────────────────────────
+-- Раньше страница показывала только срез своего мира (или общий агрегат, если
+-- среза не было). Теперь в шапке есть селектор: все миры, PvE-миры, PvP-миры
+-- или конкретный мир. PvE/PvP — не готовые поля снимка: аддон суммирует
+-- срезы миров, у которых имя заканчивается на PvE / PvP (так миры названы в
+-- realm_modes на сайте: «CAMWOW EU5 Realm 1 PvE», «CAMWOW EU5 Realm 9 RP PvP»).
+-- Global, не local: главный чанк стоит у потолка Lua 5.1 в 200 локалов.
+
+function NspSvrRealmMode(name)
+    if type(name) ~= "string" then return nil end
+    if name:match("[Pp][Vv][Pp]%s*$") then return "pvp" end
+    if name:match("[Pp][Vv][Ee]%s*$") then return "pve" end
+    return nil
+end
+
+function NspSvrGameSnapshot()
+    local data = NearbySpyData
+    if type(data) ~= "table" or type(data.games) ~= "table" then return nil end
+    local db = GetDB()
+    local game = type(db) == "table" and db.game or nil
+    return data.games[game] or data.games.forever
+end
+
+-- Выбранный срез: «all» / «pve» / «pvp» / имя мира. Ничего не выбрано —
+-- срез текущего мира, если он есть в снимке, иначе общий агрегат игры.
+function NspSvrEffectiveChoice()
+    if svr.choice then return svr.choice end
+    local g = NspSvrGameSnapshot()
+    local realm = type(PlayerRealm) == "function" and PlayerRealm() or nil
+    if type(g) == "table" and type(g.realms) == "table" and realm and realm ~= "?"
+        and type(g.realms[realm]) == "table" then
+        return realm
+    end
+    return "all"
+end
+
+function NspSvrScopeEntries()
+    local entries = { { value = "all", text = L("SVR_SCOPE_ALL") } }
+    local g = NspSvrGameSnapshot()
+    local pve, pvp = {}, {}
+    if type(g) == "table" and type(g.realms) == "table" then
+        for name in pairs(g.realms) do
+            local m = NspSvrRealmMode(name)
+            if m == "pve" then pve[#pve + 1] = name
+            elseif m == "pvp" then pvp[#pvp + 1] = name end
+        end
+        table.sort(pve); table.sort(pvp)
+    end
+    if #pve > 0 then entries[#entries + 1] = { value = "pve", text = L("SVR_SCOPE_PVE") } end
+    if #pvp > 0 then entries[#entries + 1] = { value = "pvp", text = L("SVR_SCOPE_PVP") } end
+    for i = 1, #pve do entries[#entries + 1] = { value = pve[i], text = pve[i] } end
+    for i = 1, #pvp do entries[#entries + 1] = { value = pvp[i], text = pvp[i] } end
+    return entries
+end
+
+-- Сумма срезов миров одного режима. Зоны сливаются по имени и сортируются по
+-- числу (в снимке у каждого мира свой топ-10, поэтому сумма по одинаковым
+-- зонам — единственный честный способ показать «топ зон PvE»).
+function NspSvrAggregate(baseG, mode)
+    if type(baseG) ~= "table" or type(baseG.realms) ~= "table" then return nil end
+    local out = { total = 0, levels = {}, classes = {}, factions = {}, zones = {}, maxLevelByClass = {} }
+    local zoneMap, zoneOrder = {}, {}
+    local any = false
+    for name, r in pairs(baseG.realms) do
+        if type(r) == "table" and NspSvrRealmMode(name) == mode then
+            any = true
+            out.total = out.total + (tonumber(r.total) or 0)
+            if type(r.levels) == "table" then
+                for i = 1, 60 do
+                    local v = tonumber(r.levels[i])
+                    if v then out.levels[i] = (out.levels[i] or 0) + v end
+                end
+            end
+            for k, v in pairs(r.classes or {}) do
+                out.classes[k] = (out.classes[k] or 0) + (tonumber(v) or 0)
+            end
+            for k, v in pairs(r.factions or {}) do
+                out.factions[k] = (out.factions[k] or 0) + (tonumber(v) or 0)
+            end
+            for k, v in pairs(r.maxLevelByClass or {}) do
+                out.maxLevelByClass[k] = (out.maxLevelByClass[k] or 0) + (tonumber(v) or 0)
+            end
+            local zs = r.zones
+            if type(zs) == "table" then
+                for i = 1, #zs do
+                    local z = zs[i]
+                    local zn = type(z) == "table" and z[1] or nil
+                    if zn then
+                        if not zoneMap[zn] then zoneMap[zn] = 0; zoneOrder[#zoneOrder + 1] = zn end
+                        zoneMap[zn] = zoneMap[zn] + (tonumber(z[2]) or 0)
+                    end
+                end
+            end
+        end
+    end
+    if not any then return nil end
+    table.sort(zoneOrder, function(a, b)
+        if zoneMap[a] ~= zoneMap[b] then return zoneMap[a] > zoneMap[b] end
+        return a < b
+    end)
+    for i = 1, math.min(10, #zoneOrder) do
+        out.zones[i] = { zoneOrder[i], zoneMap[zoneOrder[i]] }
+    end
+    return out
+end
+
+-- Компактный селектор среза: три уровня (modern DropdownButton → классический
+-- UIDropDownMenu → простая кнопка-перебор), как у селекторов настроек.
+function NspScopeSelect(parent, width, entriesFn, getCurrent, onPick)
+    width = tonumber(width) or 210
+    local function currentText()
+        local cur = getCurrent()
+        local entries = entriesFn()
+        for i = 1, #entries do
+            if entries[i].value == cur then return entries[i].text end
+        end
+        return entries[1] and entries[1].text or ""
+    end
+
+    local function menuGen(dropdown, rootDescription)
+        local entries = entriesFn()
+        for i = 1, #entries do
+            local e = entries[i]
+            rootDescription:CreateRadio(e.text,
+                function() return getCurrent() == e.value end,
+                function() onPick(e.value) end,
+                e.value)
+        end
+    end
+
+    -- tier 1: современный DropdownButton
+    local mdd
+    local okModern = pcall(function()
+        mdd = CreateFrame("DropdownButton", "NearbySpyScopeDD", parent, "WowStyle2DropdownTemplate")
+        if not (mdd.SetupMenu and mdd.SetWidth) then error("WowStyle2 dropdown mixin missing") end
+        mdd:SetWidth(width)
+        mdd:SetupMenu(menuGen)
+    end)
+    if okModern and mdd then
+        return { kind = "modern", dd = mdd,
+            Refresh = function() pcall(mdd.SetupMenu, mdd, menuGen) end }
+    end
+    if mdd and mdd.Hide then mdd:Hide() end
+
+    -- tier 2: классический UIDropDownMenu
+    local dd
+    local okDD = pcall(function()
+        if type(UIDropDownMenu_Initialize) ~= "function" then error("dropdown api missing") end
+        dd = CreateFrame("Frame", "NearbySpyScopeDD", parent, "UIDropDownMenuTemplate")
+        UIDropDownMenu_SetWidth(dd, width)
+        UIDropDownMenu_Initialize(dd, function()
+            local entries = entriesFn()
+            local cur = getCurrent()
+            for i = 1, #entries do
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = entries[i].text
+                info.value = entries[i].value
+                info.checked = (entries[i].value == cur)
+                info.func = function(btn)
+                    onPick(btn.value)
+                    UIDropDownMenu_SetText(dd, currentText())
+                end
+                UIDropDownMenu_AddButton(info)
+            end
+        end)
+        UIDropDownMenu_SetText(dd, currentText())
+    end)
+    if okDD and dd then
+        return { kind = "classic", dd = dd,
+            Refresh = function() UIDropDownMenu_SetText(dd, currentText()) end }
+    end
+    if dd and dd.Hide then dd:Hide() end
+
+    -- tier 3: кнопка, клик перебирает значения по кругу
+    local btn = CreateFrame("Button", "NearbySpyScopeDD", parent)
+    btn:SetSize(width, 20)
+    local lbl = NewText(btn, 10, 0.9, 0.86, 0.76)
+    lbl:SetPoint("LEFT", 4, 0)
+    lbl:SetText(currentText())
+    local handle = { kind = "button", dd = btn, label = lbl,
+        Refresh = function() lbl:SetText(currentText()) end }
+    btn:SetScript("OnClick", function()
+        local entries = entriesFn()
+        local cur = getCurrent()
+        local idx = 1
+        for i = 1, #entries do
+            if entries[i].value == cur then idx = i end
+        end
+        local nx = entries[idx % #entries + 1]
+        if nx then onPick(nx.value); handle.Refresh() end
+    end)
+    return handle
+end
+
 -- ── Содержимое «Сервера» от РЕАЛЬНОГО размера родителя ──────────────────────
 -- Раньше раскладка была жёсткой под окно 460x620 с панелями 428 px, поэтому в
 -- оболочке (страница ~884x817) данные занимали четверть ширины, а окно висело
@@ -11357,11 +11551,25 @@ function NspBuildServerContent(parent, W, H, top, heading)
     local pad = 16
     local panelW = W - pad * 2
     local y = tonumber(top) or -16
+    local scopeY = y
 
     if heading then
         svr.title = NewText(parent, 13, 0.93, 0.88, 0.78)
         svr.title:SetPoint("TOPLEFT", pad, y)
         y = y - 26
+    else
+        y = y - 24
+    end
+
+    -- Селектор среза: все миры / PvE-миры / PvP-миры / конкретный мир.
+    svr.scopeDD = NspScopeSelect(parent, 210, NspSvrScopeEntries,
+        function() return NspSvrEffectiveChoice() end,
+        function(value)
+            svr.choice = value
+            if type(NspServerRefresh) == "function" then pcall(NspServerRefresh) end
+        end)
+    if svr.scopeDD and svr.scopeDD.dd and svr.scopeDD.dd.SetPoint then
+        pcall(svr.scopeDD.dd.SetPoint, svr.scopeDD.dd, "TOPRIGHT", -pad, scopeY)
     end
 
     -- ── Шапка: дата снимка, свежесть, всего игроков, фракции полосой ─────────
@@ -11581,25 +11789,37 @@ local function FillServerWindow()
     if type(data) == "table" and type(data.games) == "table" then
         g = data.games[db.game] or data.games.forever
     end
-    -- datapack format 2: предпочитаем срез текущего мира (мегасерверы
-    -- Forever разделены по realm), иначе — общий агрегат игры.
-    -- Prime time is a per-realm number: two realms of one cluster peak at
-    -- different hours, so an aggregate heat map is a different statistic, not a
-    -- coarser one. It is still shown as a fallback, but always labelled with its
-    -- scope and, when the datapack has per-realm slices but not ours, said out
-    -- loud instead of quietly mixing realms.
+    -- Срез выбирается в шапке: все миры (общий агрегат игры), PvE-миры,
+    -- PvP-миры (сумма срезов миров режима) или конкретный мир. Срез своего
+    -- мира остаётся выбором по умолчанию, пока игрок ничего не переключил.
+    local gameG = g
+    g = nil
     local scope, realmNote = nil, nil
-    local realm = PlayerRealm()
-    if g and type(g.realms) == "table" and realm and realm ~= "?" and type(g.realms[realm]) == "table" then
-        g = g.realms[realm]
-        scope = realm
-    elseif g and type(g.realms) == "table" and realm and realm ~= "?" then
-        realmNote = L("SVR_NO_REALM"):format(realm)
-    elseif g and realm and realm ~= "?" then
-        -- format 1 snapshot: it has no realms at all, so this is a stale data
-        -- module rather than a missing realm
-        realmNote = L("SVR_NO_REALM"):format(realm)
+    if gameG then
+        local choice = NspSvrEffectiveChoice()
+        if choice == "all" then
+            g = gameG
+            scope = L("SVR_SCOPE_ALL")
+        elseif choice == "pve" or choice == "pvp" then
+            g = NspSvrAggregate(gameG, choice)
+            scope = L(choice == "pve" and "SVR_SCOPE_PVE" or "SVR_SCOPE_PVP")
+            if not g then
+                g = gameG
+                scope = L("SVR_SCOPE_ALL")
+                realmNote = L("SVR_NO_REALM"):format(choice)
+            end
+        elseif type(gameG.realms) == "table" and type(gameG.realms[choice]) == "table" then
+            g = gameG.realms[choice]
+            scope = choice
+        else
+            -- выбранный мир пропал из снимка (данные обновились) или это
+            -- снимок формата 1 без разрезов вовсе
+            g = gameG
+            scope = L("SVR_SCOPE_ALL")
+            if choice ~= "all" then realmNote = L("SVR_NO_REALM"):format(tostring(choice)) end
+        end
     end
+    if svr.scopeDD and svr.scopeDD.Refresh then pcall(svr.scopeDD.Refresh) end
     local titleText = svr.title
     if titleText and titleText.SetText then
         titleText:SetText(L("SVR_TITLE") .. " - " .. (scope or L("SVR_SCOPE_ALL")))
