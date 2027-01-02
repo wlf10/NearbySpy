@@ -2534,6 +2534,8 @@ PeerSync = function()
         leaveDbg = peerStats.leaveDbg,
         chanLegacy = (type(PeerChannelLegacy) == "function") and PeerChannelLegacy() or nil,
         chanNoticeN = peerStats.noticeN or 0,
+        -- сколько раз сторож неподтверждённого входа гнал перецикл
+        noticeGuard = peerStats.noticeGuard or 0,
         -- сколько раз делали полный перецикл канала и когда последний раз
         relogN = peerStats.relogN or 0,
         chanNoticeLast = peerStats.noticeLast,
@@ -4646,8 +4648,14 @@ end
 -- входе: видно, кто онлайн и на какой версии. Храним только счётчики по
 -- версиям (без имён) + последнюю пару «кто=версия».
 function ReceivePeerHello(fields, sender)
-    local ver = PeerField(fields[2] or "", 20)
-    if not ver or ver == "" then return end
+    -- PeerField — ПРОВЕРКА (true/false), а не нормализованное значение.
+    -- Раньше результат присваивался как строка, и первый же чужой hello
+    -- ронял обработчик на конкатенации: «attempt to concatenate local
+    -- 'svcOn' (a boolean value)» (живой SV 02.01.2027: errCount.peerAddon=12,
+    -- в peerVersions один ключ [true]=12). Значение берём из поля, а
+    -- PeerField спрашиваем только «годится ли».
+    local ver = fields[2] or ""
+    if not PeerField(ver, 20) then return end
     peerStats.helloIn = (peerStats.helloIn or 0) + 1
     local okDb, db = pcall(GetDB)
     if not okDb or type(db) ~= "table" then return end
@@ -4656,8 +4664,13 @@ function ReceivePeerHello(fields, sender)
     db.debug.peerVersions[ver] = (db.debug.peerVersions[ver] or 0) + 1
     -- H;<версия>;<слот отправки>;<занятые слоты> — раскладка отправителя
     local sendIdx = tonumber(fields[3]) or 0
-    local joined = PeerField(fields[4] or "-", 16) or "-"
-    local svcOn = PeerField(fields[5] or "0", 2) or "0"
+    -- «Занятые слоты» — список через запятую (1,2,3), а PeerField запятую
+    -- запрещает (он для полей, которые сами едут через разделители), поэтому
+    -- проверка здесь своя — по алфавиту и длине.
+    local joined = tostring(fields[4] or "-")
+    if #joined > 16 or joined:find("[^%d,%-]") then joined = "-" end
+    local svcOn = tostring(fields[5] or "0")
+    if not svcOn:find("^[01]$") then svcOn = "0" end
     db.debug.helloLast = PeerEsc(sender or "?", 40) .. "=" .. ver
         .. " send=" .. tostring(sendIdx) .. " joined=" .. joined .. " svc=" .. svcOn
     PeerSync()
@@ -5591,6 +5604,18 @@ NSP_CHAN_BACKOFF = { 2, 5, 10, 30, 60 }
 -- Пауза перед ПЕРВЫМ входом после загрузки/перезагрузки UI, сек: чат-подсистема
 -- клиента ещё дособирается, и мгновенный вход после /reload попадает в отказ.
 NSP_CHAN_BOOT_DELAY = 5
+-- Сторож неподтверждённого входа (02.01.2027), сек: «up send» поднимает
+-- членство по коду возврата 0, но SendAddonMessage в разрушенный временный
+-- канал тоже отвечает 0 — сессия считает себя в канале, а сервер не прислал
+-- ни одного notice (chanNoticeN=0) и чужие пакеты не приходят. Столько секунд
+-- после первого входа ждём notice по нашему имени (или чужой пакет), иначе
+-- полный перецикл канала (PeerRejoin). Живой замер 02.01.2027: 15 минут
+-- joinedSrc=send / chanNoticeN=0 / received=0, после переключения обмена —
+-- chanNoticeN=4 и канал ожил.
+NSP_CHAN_NOTICE_GRACE = 120
+-- Сколько перециклов по сторожу делаем за сессию: дальше канал не дёргаем
+-- (иначе сервер получает Leave/Join каждые две минуты).
+NSP_CHAN_NOTICE_GUARD_MAX = 3
 -- Пауза перед входом в ЗАПАСНОЙ канал (после основного), сек: два Join* подряд
 -- без паузы клиент может счесть частой сменой каналов и отбить.
 NSP_CHAN_BACKUP_DELAY = 5
@@ -5743,6 +5768,9 @@ function NspChanUp(src)
     st.joined = true
     st.joinedAt = now
     st.joinedSrc = tostring(src or "?")
+    -- notice по нашему имени — подтверждение членства от СЕРВЕРА; «send»
+    -- им не считается (см. NSP_CHAN_NOTICE_GRACE и NspChanNoticeGuard).
+    if st.joinedSrc == "notice" then st.noticeOk = true end
     st.tries = 0
     st.nextTry = 0
     st.why = nil
@@ -5918,6 +5946,37 @@ function NspChanAfterJoin(db)
     if type(PeerHelloStart) == "function" then pcall(PeerHelloStart) end
 end
 
+-- NspChanNoticeGuard(now) — сторож неподтверждённого входа (02.01.2027).
+-- Оракулы членства — notice сервера по НАШЕМУ имени (peerStats.noticeN) и
+-- пришедший чужой пакет (peerStats.received). «up send» (код возврата 0)
+-- оракулом НЕ является: SendAddonMessage в разрушенный временный канал тоже
+-- отвечает 0, и сессия молчит часами (живой SV 02.01.2027: joinedSrc=send,
+-- chanNoticeN=0, received=0 — 15 минут тишины при sent=81). Если за
+-- NSP_CHAN_NOTICE_GRACE секунд после первого входа нет ни notice, ни чужого
+-- пакета — полный перецикл (PeerRejoin), но не больше NSP_CHAN_NOTICE_GUARD_MAX
+-- раз за сессию. Возврат true, если сторож сработал.
+function NspChanNoticeGuard(now)
+    local st = NspChanState()
+    if not st.joined then st.noNoticeSince = 0; return false end
+    if st.noticeOk or (peerStats.noticeN or 0) > 0 or (peerStats.received or 0) > 0 then
+        st.noticeOk = true
+        return false
+    end
+    if (st.noNoticeSince or 0) <= 0 then
+        st.noNoticeSince = now
+        return false
+    end
+    if now - st.noNoticeSince < (NSP_CHAN_NOTICE_GRACE or 120) then return false end
+    if (st.noticeGuardN or 0) >= (NSP_CHAN_NOTICE_GUARD_MAX or 3) then return false end
+    local waited = now - st.noNoticeSince
+    st.noNoticeSince = 0
+    st.noticeGuardN = (st.noticeGuardN or 0) + 1
+    peerStats.noticeGuard = (peerStats.noticeGuard or 0) + 1
+    NspChanLog("notice-guard", tostring(waited) .. "s")
+    if type(PeerRejoin) == "function" then PeerRejoin() end
+    return true
+end
+
 -- NspChanEnsure(force) — единственная точка «поддерживаем канал».
 -- Возврат: ok(boolean), причина(string).
 function NspChanEnsure(force)
@@ -5974,7 +6033,12 @@ function NspChanEnsure(force)
         end
     end
     -- 2. Подтверждено и это сегодняшний канал — работы нет.
-    if st.joined and st.name == own then return true, st.joinedSrc end
+    if st.joined and st.name == own then
+        -- Но «joined» по коду отправки ещё не значит, что сервер нас слышит:
+        -- сторож ждёт notice (или чужой пакет) и при тишине гонит перецикл.
+        if NspChanNoticeGuard(now) then return false, "notice-guard" end
+        return true, st.joinedSrc
+    end
     -- 3. Backoff между попытками.
     if not force and now < (st.nextTry or 0) then return false, "wait" end
     -- 4. Бой: клиент не даёт трогать каналы.

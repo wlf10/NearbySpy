@@ -49,9 +49,11 @@ function PeerChannelNames() return { "nspyexch1h", "nspyexch2h", "nspyexch3h" } 
 function PeerChannelName() return "nspyexch3h" end
 function PeerSync() end
 function PeerEsc(s, max) s = tostring(s or ""); if #s > max then s = s:sub(1, max) end; return s end
+-- Как в продакшене: PeerField — ПРОВЕРКА и возвращает true/false, а не
+-- строку. Мок, возвращавший строку, прятал баг обработчика hello
+-- (PeerField(...) присваивался как значение) и оставался зелёным.
 function PeerField(v, max)
-    if type(v) ~= "string" or v == "" or #v > max then return nil end
-    return v
+    return type(v) == "string" and #v > 0 and #v <= max and not v:find("[%c|;,~]")
 end
 C_ChatInfo = { SendAddonMessage = function(prefix, text, chatType, chan)
     SENT[#SENT + 1] = prefix .. "|" .. text .. "|" .. chatType .. "|" .. tostring(chan)

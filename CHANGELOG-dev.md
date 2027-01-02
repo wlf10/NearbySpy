@@ -2,6 +2,26 @@
 
 ## В работе (после выпущенной 1.7.10)
 
+    - 02.01.2027: фикс обработчика служебного hello (ReceivePeerHello):
+      PeerField — ПРОВЕРКА (boolean), а его результат присваивался как
+      значение, поэтому первый же чужой hello падал «attempt to concatenate
+      local 'svcOn' (a boolean value)» (живой SV: errCount.peerAddon=12,
+      peerVersions[true]=12 вместо версии, helloIn в SV всегда 0 — PeerSync
+      после ошибки не доходил). Теперь значение берётся из поля, «занятые
+      слоты» (1,2,3) проверяются своей узкой проверкой (PeerField запрещает
+      запятую), svc — по ^[01]$. Мок PeerField в tests/test_peer_hello.py
+      приведён к продакшен-семантике (возвращал строку и прятал баг).
+    - 02.01.2027: сторож неподтверждённого входа в канал обмена
+      (NspChanNoticeGuard): «up send» (код 0) поднимает joined, но отправка в
+      разрушенный временный канал тоже отвечает 0 — сессия часами считает себя
+      в канале (живой SV 02.01.2027: joinedSrc=send, chanNoticeN=0, received=0
+      при sent=81 за 15 минут; после переключения обмена chanNoticeN=4 и канал
+      ожил). Оракулы членства — notice по нашему имени и пришедший чужой
+      пакет: если за NSP_CHAN_NOTICE_GRACE=120 с после входа не было ни того,
+      ни другого — полный перецикл (PeerRejoin), не более
+      NSP_CHAN_NOTICE_GUARD_MAX=3 раз за сессию. Счётчик noticeGuard в
+      db.debug.peer, строка notice-guard в chanLog; тесты в
+      tests/test_peer_chan_machine.py (класс NoticeGuardTest).
     - 30.12.2026: иконки для аддонов-компаньонов — DataIcon.tga (столбики,
       NearbySpy_Data) и CensusIcon.tga (лупа, NearbySpyCensus) в стиле
       золотой палитре NearbySpyIcon.tga, `## IconTexture` в их TOC; иконка данных добавлена в

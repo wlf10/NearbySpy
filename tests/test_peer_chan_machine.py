@@ -362,5 +362,70 @@ function PeerSelfProbe() PROBES = PROBES + 1; peerStats.probeDone = true end
         m.run('NspChanUp("send")')
         self.assertEqual(0, int(m.lua.globals().PROBES), "без C_Timer падать не должны")
 
+class NoticeGuardTest(unittest.TestCase):
+    """Сторож неподтверждённого входа (02.01.2027).
+
+    «up send» (код возврата 0) поднимает joined, но отправка в разрушенный
+    временный канал тоже отвечает 0 — сессия считает себя в канале, а сервер
+    не прислал ни одного notice и чужие пакеты не приходят (живой SV
+    02.01.2027: chanNoticeN=0, received=0, sent=81 за 15 минут)."""
+
+    def test_guard_waits_grace_then_rejoins_without_notice(self):
+        m = Machine()
+        m.run("NspChanUp('send')")          # joined по коду отправки, notice не было
+        ok, why = m.ensure()
+        self.assertTrue(ok, why)
+        self.assertNotIn("leave:nspyg1ua", m.calls(), "перецикл раньше срока")
+        m.run("NOW = NOW + 130")
+        ok, why = m.ensure()
+        self.assertFalse(ok, why)
+        self.assertEqual("notice-guard", why)
+        self.assertIn("leave:nspyg1ua", m.calls(),
+                      "сторож не сделал перецикл: %s" % m.calls())
+        self.assertEqual(1, int(m.lua.globals().peerStats["noticeGuard"]))
+
+    def test_guard_stays_quiet_when_notice_arrived(self):
+        m = Machine()
+        m.run("NspChanUp('notice')")
+        m.run("NOW = NOW + 500")
+        ok, why = m.ensure()
+        self.assertTrue(ok, why)
+        self.assertNotIn("leave:nspyg1ua", m.calls(),
+                         "notice был — перецикл не нужен")
+
+    def test_guard_counts_noticeN_even_without_noticeOk(self):
+        """Счётчик noticeN (его пишет обработчик CHAT_MSG_CHANNEL_NOTICE) — оракул."""
+        m = Machine()
+        m.run("NspChanUp('send')")
+        m.run("peerStats.noticeN = 2")
+        m.run("NOW = NOW + 500")
+        ok, why = m.ensure()
+        self.assertTrue(ok, why)
+        self.assertNotIn("leave:nspyg1ua", m.calls())
+
+    def test_guard_stays_quiet_when_foreign_packet_arrived(self):
+        m = Machine()
+        m.run("NspChanUp('send')")
+        m.run("peerStats.received = 3")
+        m.run("NOW = NOW + 500")
+        ok, why = m.ensure()
+        self.assertTrue(ok, why)
+        self.assertNotIn("leave:nspyg1ua", m.calls(),
+                         "чужой пакет пришёл — канал точно живой")
+
+    def test_guard_gives_up_after_max_rejoins(self):
+        m = Machine()
+        rejoins = 0
+        for _ in range(4):
+            m.run("NspChanUp('send')")
+            m.ensure()                      # старт окна ожидания
+            m.run("NOW = NOW + 130")
+            _, why = m.ensure()
+            if why == "notice-guard":
+                rejoins += 1
+        self.assertEqual(3, rejoins,
+                         "сторож должен гнать перецикл не больше 3 раз за сессию")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
